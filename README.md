@@ -74,6 +74,8 @@ The response shows right away whether the check passed (`status: "online"`, with
 
 The full reference is served by the API itself: a single page at **`/docs`**, rendered from the OpenAPI document, where you can also try requests, and the document itself at `/docs/json` and `/docs/yaml`. Neither needs credentials. The document is built from the zod schemas the handlers validate with ([service/src/docs/](service/src/docs/)), and it quotes the deployment's own limits and timeouts. [test/docs.test.ts](service/test/docs.test.ts) fails if a route is undocumented or a response does not match its schema.
 
+**`/`** is the public website for machine owners ([service/src/web/site/](service/src/web/site/)): what enrolling a machine involves, how tokens are metered, and the controls an owner keeps. A browser, whose `Accept` header prefers `text/html`, gets the website; everything else gets the JSON service info, as before. The site has no script: its animations are CSS, and they stop when the system asks for reduced motion. It shows token counts only, no prices or earnings, and says payout terms will be published before payouts begin.
+
 People use the account pages ([service/src/web/account/](service/src/web/account/)), which call the same API:
 
 - **`/signup`**: an email address, a password (at least 10 characters) and its confirmation. Each problem is shown beside its field.
@@ -81,7 +83,7 @@ People use the account pages ([service/src/web/account/](service/src/web/account
 - **`/account`**: verify the address (with a button to send the link again), create the first API key (shown once), and the next steps. It notices when the link was opened in another tab.
 - **`/verify-email`**: where the emailed link leads.
 
-The session is kept for the browser tab, so the docs page's Try it works too. The pages and the docs share a strict content security policy: no inline code, requests only to the same origin, no framing ([service/src/routes/pages.ts](service/src/routes/pages.ts)).
+The session is kept for the browser tab, so the docs page's Try it works too. The website, the pages and the docs share a strict content security policy: no inline code, requests only to the same origin, no framing ([service/src/routes/pages.ts](service/src/routes/pages.ts)).
 
 Emails are sent with Amazon SES from `EMAIL_FROM`, and their links point to `PUBLIC_URL` ([service/src/email/](service/src/email/)).
 
@@ -113,6 +115,7 @@ Send a session token or an API key as `Authorization: Bearer <token>`. Errors us
 | `GET /v1/usage?from=&to=` | either | Account totals by day, plus each machine's share of the range. |
 | `POST /v1/chat/completions`, `POST /v1/completions` | either | Proxied to a machine serving `model` (`"auto"` or no model: any machine). The response has `x-ndexed-machine-id`. |
 | `GET /v1/models` | either | Models served by the account's online machines. |
+| `GET /` | none | The website for a browser; otherwise the service's name and its main links, as JSON. |
 | `GET /healthz` | none | Load balancer check. Does not touch DynamoDB. |
 | `GET /docs`, `GET /docs/json`, `GET /docs/yaml` | none | API reference page and the OpenAPI 3.1 document. |
 | `GET /signup`, `/login`, `/account`, `/verify-email`, `/reset-password` | none | Account pages. |
@@ -132,8 +135,8 @@ Requires Node 24 or newer. No AWS account is needed: `npm run dev` runs an in-pr
 ```sh
 cd service
 npm install
-npm test                 # 130 tests: unit, HTTP API, proxying, multi-task leasing, mTLS, docs, account pages, email links, usage reports
-npm run dev              # http://127.0.0.1:8080 (docs at /docs, sign-up at /signup), accepts local http:// machines
+npm test                 # 136 tests: unit, HTTP API, proxying, multi-task leasing, mTLS, docs, account pages, website, email links, usage reports
+npm run dev              # http://127.0.0.1:8080 (website at /, docs at /docs, sign-up at /signup), accepts local http:// machines
 ```
 
 `npm run dev` sends no email: it prints each message, links included, to the terminal, so a verification or reset link can be opened from there.
@@ -194,6 +197,8 @@ The workflow stores no AWS keys. Its deploy job swaps a GitHub OIDC token for an
    ```
 
    An account can hold GitHub's OIDC provider only once. If yours already has it, add `-c githubOidcProviderArn=arn:aws:iam::ACCOUNT:oidc-provider/token.actions.githubusercontent.com`. The command prints `DeployRoleArn`.
+
+   The role trusts the name that GitHub's OIDC tokens give the repository. Repositories with immutable subjects are named with the owner's and repository's IDs too, as in `repo:theonej@5897043/n-dexed-cloud@1494451350`. The command asks GitHub for that name with the `gh` CLI. If `gh` is not logged in, it assumes `repo:OWNER/NAME` and warns; then pass the name yourself: `-c githubSubjectPrefix=$(gh api repos/OWNER/NAME/actions/oidc/customization/sub --jq .sub_claim_prefix)`. A role with the wrong name fails the deploy with `Not authorized to perform sts:AssumeRoleWithWebIdentity`.
 2. In GitHub, go to **Settings → Environments** and create **`production`**. Under **Deployment branches and tags**, choose **Selected branches and tags** and add `main`. Without that rule, a workflow on any branch could use the environment, and with it the AWS role. To approve each deploy by hand, also add **Required reviewers**.
 3. Add these variables to the environment (they are not secrets):
 

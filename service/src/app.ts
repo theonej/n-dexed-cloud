@@ -10,6 +10,7 @@ import { accountPageRoutes } from './routes/accountPages.js';
 import { docsRoutes } from './routes/docs.js';
 import { inferenceRoutes } from './routes/inference.js';
 import { machineRoutes } from './routes/machines.js';
+import { siteRoutes } from './routes/site.js';
 import { type Services, createServices } from './services.js';
 import { newId } from './util.js';
 
@@ -69,7 +70,8 @@ export function buildApp(opts: BuildOptions) {
     return { status: 'ok', activeLeases: services.scheduler.activeLeases };
   });
 
-  app.get('/', async () => ({
+  // The website for browsers; for programs, the service information.
+  siteRoutes(app, config, {
     name: 'n-dexed cloud control plane',
     docs: '/docs',
     signup: '/signup',
@@ -100,7 +102,7 @@ export function buildApp(opts: BuildOptions) {
       ],
       inference: ['POST /v1/chat/completions', 'POST /v1/completions', 'GET /v1/models'],
     },
-  }));
+  });
 
   accountRoutes(app, services);
   machineRoutes(app, services);

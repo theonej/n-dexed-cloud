@@ -808,7 +808,8 @@ export function buildOperations(config: Config): Operation[] {
       operationId: 'serviceInfo',
       tag: 'Service',
       summary: 'Service information',
-      description: 'The service name, where the documentation is, and a list of endpoints.',
+      description:
+        'The service name, where the documentation is, and a list of endpoints. A browser, whose `Accept` header prefers `text/html`, gets the website instead.',
       auth: 'none',
       responses: { '200': { description: 'About the service.', schema: S.ServiceInfo } },
     },

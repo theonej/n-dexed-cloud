@@ -1,7 +1,7 @@
-// Serves the HTML pages (the docs at /docs, the account pages) and their
-// files, built once at startup.
+// Serves the HTML pages (the website at /, the docs at /docs, the account
+// pages) and their files, built once at startup.
 
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { version } from '../web/shared.js';
 
 // People type passwords and paste tokens into these pages, so they get a
@@ -33,13 +33,18 @@ export function asset(path: string, body: string): PageFile & { href: string } {
   return { type, body, cache: 'public, max-age=86400', href: `${path}?v=${version(body)}` };
 }
 
+/** The headers every page and page file is sent with. */
+export function setPageHeaders(reply: FastifyReply) {
+  reply.header('content-security-policy', CSP);
+  reply.header('x-content-type-options', 'nosniff');
+  reply.header('referrer-policy', 'no-referrer');
+}
+
 /** Serves each file at its path, and redirects `${path}/` to the path for each HTML page. */
 export function servePages(app: FastifyInstance, files: Record<string, PageFile>) {
   app.register(async (pages) => {
     pages.addHook('onSend', async (_req, reply, payload) => {
-      reply.header('content-security-policy', CSP);
-      reply.header('x-content-type-options', 'nosniff');
-      reply.header('referrer-policy', 'no-referrer');
+      setPageHeaders(reply);
       return payload;
     });
     for (const [url, file] of Object.entries(files)) {
