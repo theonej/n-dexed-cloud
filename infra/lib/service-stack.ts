@@ -21,6 +21,7 @@ import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import type * as kms from 'aws-cdk-lib/aws-kms';
 import * as logs from 'aws-cdk-lib/aws-logs';
+import * as route53 from 'aws-cdk-lib/aws-route53';
 import type * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import type { Construct } from 'constructs';
 
@@ -28,9 +29,17 @@ export interface ServiceStackProps extends StackProps {
   readonly table: dynamodb.ITableV2;
   readonly credentialsKey: kms.IKey;
   readonly sessionSecret: secretsmanager.ISecret;
-  /** ACM certificate for HTTPS. Without one the API is served over plain HTTP, for testing only. */
+  /**
+   * The API's DNS name, such as api.example.com, in a Route 53 hosted zone of
+   * this account. The stack points it at the load balancer and, unless
+   * certificateArn is given, creates its certificate, validated through DNS.
+   */
+  readonly domainName?: string;
+  /** The hosted zone of domainName; default the domain without its first label. */
+  readonly hostedZoneName?: string;
+  /** ACM certificate for HTTPS. Without one (or a domainName) the API is served over plain HTTP, for testing only. */
   readonly certificateArn?: string;
-  /** The address people use, such as https://api.example.com. Links in emails point to it. */
+  /** The address people use, such as https://api.example.com; default https://<domainName>. Links in emails point to it. */
   readonly publicUrl?: string;
   /** Verification and password-reset emails, sent through SES. */
   readonly email: {
@@ -88,13 +97,23 @@ export class ServiceStack extends Stack {
       removalPolicy: RemovalPolicy.DESTROY,
     });
 
+    const domainName = props.domainName?.replace(/\.$/, '').toLowerCase();
+    if (domainName !== undefined && !/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(domainName)) {
+      throw new Error(`domainName must be a DNS name, such as api.example.com; got ${JSON.stringify(props.domainName)}`);
+    }
+    const zone = domainName
+      ? route53.HostedZone.fromLookup(this, 'Zone', { domainName: props.hostedZoneName ?? domainName.slice(domainName.indexOf('.') + 1) })
+      : undefined;
+
     const certificate = props.certificateArn
       ? acm.Certificate.fromCertificateArn(this, 'Certificate', props.certificateArn)
-      : undefined;
+      : domainName && zone
+        ? new acm.Certificate(this, 'DomainCertificate', { domainName, validation: acm.CertificateValidation.fromDns(zone) })
+        : undefined;
     if (!certificate) {
       Annotations.of(this).addWarningV2(
         'ndexed:no-certificate',
-        'No certificateArn given: the API is served over plain HTTP, so passwords and tokens cross the internet unencrypted. Use only for testing; deploy with -c certificateArn=arn:aws:acm:...',
+        'No domainName or certificateArn given: the API is served over plain HTTP, so passwords and tokens cross the internet unencrypted. Use only for testing; deploy with -c domainName=api.example.com',
       );
     }
 
@@ -103,10 +122,11 @@ export class ServiceStack extends Stack {
     if (props.publicUrl !== undefined && !/^https?:\/\/[^/?#\s]+$/.test(props.publicUrl.replace(/\/$/, ''))) {
       throw new Error(`publicUrl must be a scheme and host, such as https://api.example.com; got ${JSON.stringify(props.publicUrl)}`);
     }
-    if (!props.publicUrl) {
+    const publicUrl = props.publicUrl?.replace(/\/$/, '') ?? (domainName ? `${certificate ? 'https' : 'http'}://${domainName}` : undefined);
+    if (!publicUrl) {
       Annotations.of(this).addWarningV2(
         'ndexed:no-public-url',
-        "No publicUrl given: links in verification and password-reset emails point at the load balancer's DNS name. Deploy with -c publicUrl=https://api.example.com once a DNS name points at it.",
+        "No domainName or publicUrl given: links in verification and password-reset emails point at the load balancer's DNS name. Deploy with -c domainName=api.example.com",
       );
     }
 
@@ -124,6 +144,8 @@ export class ServiceStack extends Stack {
       assignPublicIp: false,
       publicLoadBalancer: true,
       idleTimeout: Duration.seconds(IDLE_TIMEOUT_SECONDS),
+      // An alias record for the domain, pointing at the load balancer.
+      ...(domainName && zone ? { domainName, domainZone: zone } : {}),
       ...(certificate
         ? {
             certificate,
@@ -188,10 +210,10 @@ export class ServiceStack extends Stack {
     props.table.grantReadWriteData(taskRole);
     props.credentialsKey.grantEncryptDecrypt(taskRole);
 
-    // Links in emails point here. Without a publicUrl, at the load balancer.
+    // Links in emails point here. Without a domain or publicUrl, at the load balancer.
     service.taskDefinition.defaultContainer!.addEnvironment(
       'PUBLIC_URL',
-      props.publicUrl?.replace(/\/$/, '') ?? `${certificate ? 'https' : 'http'}://${service.loadBalancer.loadBalancerDnsName}`,
+      publicUrl ?? `${certificate ? 'https' : 'http'}://${service.loadBalancer.loadBalancerDnsName}`,
     );
 
     // Sending email, from the one sender address only. While the SES account
@@ -211,8 +233,8 @@ export class ServiceStack extends Stack {
     );
 
     new CfnOutput(this, 'ApiUrl', {
-      value: `${certificate ? 'https' : 'http'}://${service.loadBalancer.loadBalancerDnsName}`,
-      description: 'Point a DNS name (matching the certificate) at this load balancer',
+      value: publicUrl ?? `${certificate ? 'https' : 'http'}://${service.loadBalancer.loadBalancerDnsName}`,
+      description: domainName ? 'The API' : 'The load balancer; point a DNS name (matching the certificate) at it',
     });
     new CfnOutput(this, 'EgressIps', {
       value: Fn.join(',', eips.map((e) => e.ref)),

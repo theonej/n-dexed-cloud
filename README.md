@@ -150,9 +150,8 @@ npm install
 npx cdk bootstrap                                   # once per account and region
 npx cdk diff
 npx cdk deploy --all \
-  -c certificateArn=arn:aws:acm:REGION:ACCOUNT:certificate/ID \
-  -c 'emailFrom=n-dexed cloud <no-reply@example.com>' \
-  -c publicUrl=https://api.example.com
+  -c domainName=api.example.com \
+  -c 'emailFrom=n-dexed cloud <no-reply@example.com>'
 ```
 
 The sender's domain must be verified in SES. While the SES account is in the sandbox, it can only send to verified addresses, so request production access before real people sign up.
@@ -160,10 +159,12 @@ The sender's domain must be verified in SES. While the SES account is in the san
 | Context (`-c`) | Default | |
 | --- | --- | --- |
 | `emailFrom` | required | Sender of verification and password-reset emails: `Name <address>` or an address, on a domain verified in SES. The task may send from this address only. |
-| `publicUrl` | the ALB's DNS name | The address people use. Links in emails point to it. Synth warns without it. |
+| `domainName` | none | The API's DNS name, such as `api.example.com`, in a Route 53 hosted zone of the account. The stack creates its certificate (validated through DNS) and an alias record pointing at the ALB. Synth warns without it or `certificateArn`. |
+| `hostedZoneName` | `domainName` without its first label | The hosted zone of `domainName`. |
+| `publicUrl` | `https://<domainName>`, else the ALB's DNS name | The address people use. Links in emails point to it. |
 | `sesRegion` | the stack's region | Region of the SES identity. |
 | `sesConfigurationSet` | none | SES configuration set to send with, for bounce and complaint events. |
-| `certificateArn` | none | ACM certificate for HTTPS. Without it the API is plain HTTP (testing only) and synth warns. |
+| `certificateArn` | none | An existing ACM certificate for HTTPS, instead of the one `domainName` creates. Without either, the API is plain HTTP (testing only). |
 | `natGateways` | 1 | NAT gateways, which are also the fixed egress IPs. Use 2 to survive an AZ outage. |
 | `minTasks` / `maxTasks` | 2 / 10 | Fargate task count. Scales on CPU at 60%. |
 | `stackPrefix` | `NdexedCloud` | Stack name prefix. |
@@ -173,7 +174,7 @@ Two stacks are deployed:
 - **`NdexedCloudData`** has termination protection. It holds the DynamoDB table (on-demand, point-in-time recovery, deletion protection, TTL), the KMS key, and the session signing secret. All three are retained if the stack is deleted.
 - **`NdexedCloudService`** holds the VPC and the NAT gateway with a fixed Elastic IP. The DynamoDB gateway endpoint keeps table traffic off the NAT. It also has an internet-facing ALB with a 900 s idle timeout, and the Fargate service: Graviton, 0.5 vCPU / 1 GB, a circuit breaker with rollback, and a 300 s deregistration delay plus a 120 s stop timeout so streams in progress can finish during deploys.
 
-Outputs: `ApiUrl` (point your DNS name at it) and `EgressIps`.
+Outputs: `ApiUrl` (the API's address; without `domainName`, the ALB's, to point a DNS name at) and `EgressIps`.
 
 ### Deploying from GitHub Actions
 
@@ -201,9 +202,8 @@ The workflow stores no AWS keys. Its deploy job swaps a GitHub OIDC token for an
 | `AWS_DEPLOY_ROLE_ARN` | required | The `DeployRoleArn` output. |
 | `AWS_REGION` | required | Region to deploy to, the one bootstrapped. |
 | `EMAIL_FROM` | required | As the `emailFrom` context. |
-| `PUBLIC_URL` | recommended | As `publicUrl`. |
-| `CERTIFICATE_ARN` | recommended | As `certificateArn`. The deploy warns without it. |
-| `SES_REGION`, `SES_CONFIGURATION_SET`, `NAT_GATEWAYS`, `MIN_TASKS`, `MAX_TASKS`, `STACK_PREFIX` | optional | As the context options above. |
+| `DOMAIN_NAME` | recommended | As `domainName`: HTTPS and the DNS record. The deploy warns without it (or `CERTIFICATE_ARN`). |
+| `HOSTED_ZONE_NAME`, `CERTIFICATE_ARN`, `PUBLIC_URL`, `SES_REGION`, `SES_CONFIGURATION_SET`, `NAT_GATEWAYS`, `MIN_TASKS`, `MAX_TASKS`, `STACK_PREFIX` | optional | As the context options above. |
 | `DEPLOY_RUNNER` | `ubuntu-24.04` | Runner for the deploy job. An x64 runner builds the arm64 image under emulation, which is slower; `ubuntu-24.04-arm` builds natively, if the repository can use it. |
 
 If a required variable is missing, the deploy stops with an error that names it. Actions are pinned to commit SHAs, with the version in a comment beside each.
