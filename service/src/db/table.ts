@@ -1,0 +1,72 @@
+// Single-table layout. Every entity lives in one DynamoDB table:
+//
+//   Entity               PK                    SK                         GSI1PK / GSI1SK               GSI2PK / GSI2SK
+//   Account              ACCOUNT#<id>          ACCOUNT
+//   Account usage/day    ACCOUNT#<id>          USAGE#D#<yyyy-mm-dd>
+//   Email (unique)       EMAIL#<email>         EMAIL
+//   API key              APIKEY#<sha256>       APIKEY                     ACCOUNT#<id> / APIKEY#<keyId>
+//   Machine              MACHINE#<id>          MACHINE                    ACCOUNT#<id> / MACHINE#<id>   HEALTH / <due ISO time>
+//   Machine usage/hour   MACHINE#<id>          USAGE#H#<yyyy-mm-ddThh>
+//   Machine usage/day    MACHINE#<id>          USAGE#D#<yyyy-mm-dd>
+//   Request record       MACHINE#<id>          REQ#<ISO time>#<requestId>
+//   Request lookup       REQUEST#<requestId>   REQUEST                    (points to the request record)
+//   Email link token     TOKEN#<sha256>        TOKEN                      (verify an email, reset a password)
+//
+// GSI1 lists an account's machines and API keys. GSI2 is sparse (only enabled
+// machines carry it) and keys-only: it finds machines whose health check is due.
+// "expiresAt" is the TTL attribute (epoch seconds).
+//
+// infra/lib/data-stack.ts defines the same table for AWS; keep the two in step.
+
+import type { CreateTableCommandInput } from '@aws-sdk/client-dynamodb';
+
+export const GSI1 = 'GSI1';
+export const GSI2 = 'GSI2';
+export const TTL_ATTRIBUTE = 'expiresAt';
+export const HEALTH_PARTITION = 'HEALTH';
+
+export const key = {
+  account: (accountId: string) => ({ PK: `ACCOUNT#${accountId}`, SK: 'ACCOUNT' }),
+  email: (email: string) => ({ PK: `EMAIL#${email}`, SK: 'EMAIL' }),
+  apiKey: (hash: string) => ({ PK: `APIKEY#${hash}`, SK: 'APIKEY' }),
+  machine: (machineId: string) => ({ PK: `MACHINE#${machineId}`, SK: 'MACHINE' }),
+  request: (requestId: string) => ({ PK: `REQUEST#${requestId}`, SK: 'REQUEST' }),
+  token: (hash: string) => ({ PK: `TOKEN#${hash}`, SK: 'TOKEN' }),
+};
+
+export const pk = {
+  account: (accountId: string) => `ACCOUNT#${accountId}`,
+  machine: (machineId: string) => `MACHINE#${machineId}`,
+};
+
+/** CreateTable input matching the production table, for local development and tests. */
+export function createTableInput(tableName: string): CreateTableCommandInput {
+  const s = (AttributeName: string) => ({ AttributeName, AttributeType: 'S' as const });
+  return {
+    TableName: tableName,
+    BillingMode: 'PAY_PER_REQUEST',
+    AttributeDefinitions: [s('PK'), s('SK'), s('GSI1PK'), s('GSI1SK'), s('GSI2PK'), s('GSI2SK')],
+    KeySchema: [
+      { AttributeName: 'PK', KeyType: 'HASH' },
+      { AttributeName: 'SK', KeyType: 'RANGE' },
+    ],
+    GlobalSecondaryIndexes: [
+      {
+        IndexName: GSI1,
+        KeySchema: [
+          { AttributeName: 'GSI1PK', KeyType: 'HASH' },
+          { AttributeName: 'GSI1SK', KeyType: 'RANGE' },
+        ],
+        Projection: { ProjectionType: 'ALL' },
+      },
+      {
+        IndexName: GSI2,
+        KeySchema: [
+          { AttributeName: 'GSI2PK', KeyType: 'HASH' },
+          { AttributeName: 'GSI2SK', KeyType: 'RANGE' },
+        ],
+        Projection: { ProjectionType: 'KEYS_ONLY' },
+      },
+    ],
+  };
+}

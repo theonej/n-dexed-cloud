@@ -1,0 +1,222 @@
+// The API on Fargate behind an Application Load Balancer.
+//
+//   internet -> ALB (public subnets) -> Fargate tasks (private subnets)
+//                                         |-> DynamoDB (gateway endpoint)
+//                                         |-> KMS, Secrets Manager, SES
+//                                         '-> users' machines, via NAT
+//
+// Outbound traffic to machines leaves through NAT gateways with fixed
+// Elastic IPs, so machine owners can open their n-dexed port to those
+// addresses only.
+
+import { fileURLToPath } from 'node:url';
+import { Annotations, CfnOutput, Duration, Fn, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib';
+import * as acm from 'aws-cdk-lib/aws-certificatemanager';
+import type * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as ec2 from 'aws-cdk-lib/aws-ec2';
+import { Platform } from 'aws-cdk-lib/aws-ecr-assets';
+import * as ecs from 'aws-cdk-lib/aws-ecs';
+import * as ecsPatterns from 'aws-cdk-lib/aws-ecs-patterns';
+import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
+import * as iam from 'aws-cdk-lib/aws-iam';
+import type * as kms from 'aws-cdk-lib/aws-kms';
+import * as logs from 'aws-cdk-lib/aws-logs';
+import type * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
+import type { Construct } from 'constructs';
+
+export interface ServiceStackProps extends StackProps {
+  readonly table: dynamodb.ITableV2;
+  readonly credentialsKey: kms.IKey;
+  readonly sessionSecret: secretsmanager.ISecret;
+  /** ACM certificate for HTTPS. Without one the API is served over plain HTTP, for testing only. */
+  readonly certificateArn?: string;
+  /** The address people use, such as https://api.example.com. Links in emails point to it. */
+  readonly publicUrl?: string;
+  /** Verification and password-reset emails, sent through SES. */
+  readonly email: {
+    /** Sender, as "Name <address>" or a bare address, on a domain verified in SES. */
+    readonly from: string;
+    /** Region of the SES identity; default the stack's region. */
+    readonly region?: string;
+    readonly configurationSet?: string;
+  };
+  /** NAT gateways, one per AZ used; 2 survives an AZ outage. */
+  readonly natGateways: number;
+  readonly minTasks: number;
+  readonly maxTasks: number;
+}
+
+/**
+ * Longest a connection may sit without sending a byte. A non-streaming
+ * request sends nothing until generation finishes, so this bounds generation
+ * time; streams send tokens continuously.
+ */
+const IDLE_TIMEOUT_SECONDS = 900;
+
+/** The address in "Name <address>", or the whole string when it is a bare address. */
+function senderAddress(from: string): string {
+  const address = (from.match(/<([^<>]+)>\s*$/)?.[1] ?? from).trim();
+  if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(address)) {
+    throw new Error(`emailFrom must be an address, or "Name <address>"; got ${JSON.stringify(from)}`);
+  }
+  return address;
+}
+
+export class ServiceStack extends Stack {
+  constructor(scope: Construct, id: string, props: ServiceStackProps) {
+    super(scope, id, props);
+
+    const eips = Array.from(
+      { length: props.natGateways },
+      (_, i) => new ec2.CfnEIP(this, `NatEip${i + 1}`, { domain: 'vpc', tags: [{ key: 'Name', value: `n-dexed-egress-${i + 1}` }] }),
+    );
+    const vpc = new ec2.Vpc(this, 'Vpc', {
+      maxAzs: 2,
+      natGateways: props.natGateways,
+      natGatewayProvider: ec2.NatProvider.gateway({ eipAllocationIds: eips.map((e) => e.attrAllocationId) }),
+      subnetConfiguration: [
+        { name: 'public', subnetType: ec2.SubnetType.PUBLIC, cidrMask: 24 },
+        { name: 'app', subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS, cidrMask: 22 },
+      ],
+      // Free, and keeps DynamoDB traffic off the NAT gateways.
+      gatewayEndpoints: { DynamoDB: { service: ec2.GatewayVpcEndpointAwsService.DYNAMODB } },
+    });
+
+    const cluster = new ecs.Cluster(this, 'Cluster', { vpc, containerInsightsV2: ecs.ContainerInsights.ENABLED });
+    const logGroup = new logs.LogGroup(this, 'ApiLogs', {
+      retention: logs.RetentionDays.ONE_MONTH,
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+
+    const certificate = props.certificateArn
+      ? acm.Certificate.fromCertificateArn(this, 'Certificate', props.certificateArn)
+      : undefined;
+    if (!certificate) {
+      Annotations.of(this).addWarningV2(
+        'ndexed:no-certificate',
+        'No certificateArn given: the API is served over plain HTTP, so passwords and tokens cross the internet unencrypted. Use only for testing; deploy with -c certificateArn=arn:aws:acm:...',
+      );
+    }
+
+    const sender = senderAddress(props.email.from);
+    const sesRegion = props.email.region ?? this.region;
+    if (props.publicUrl !== undefined && !/^https?:\/\/[^/?#\s]+$/.test(props.publicUrl.replace(/\/$/, ''))) {
+      throw new Error(`publicUrl must be a scheme and host, such as https://api.example.com; got ${JSON.stringify(props.publicUrl)}`);
+    }
+    if (!props.publicUrl) {
+      Annotations.of(this).addWarningV2(
+        'ndexed:no-public-url',
+        "No publicUrl given: links in verification and password-reset emails point at the load balancer's DNS name. Deploy with -c publicUrl=https://api.example.com once a DNS name points at it.",
+      );
+    }
+
+    const service = new ecsPatterns.ApplicationLoadBalancedFargateService(this, 'Api', {
+      cluster,
+      cpu: 512,
+      memoryLimitMiB: 1024,
+      desiredCount: props.minTasks,
+      runtimePlatform: {
+        cpuArchitecture: ecs.CpuArchitecture.ARM64,
+        operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
+      },
+      platformVersion: ecs.FargatePlatformVersion.LATEST,
+      taskSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
+      assignPublicIp: false,
+      publicLoadBalancer: true,
+      idleTimeout: Duration.seconds(IDLE_TIMEOUT_SECONDS),
+      ...(certificate
+        ? {
+            certificate,
+            protocol: elbv2.ApplicationProtocol.HTTPS,
+            redirectHTTP: true,
+            sslPolicy: elbv2.SslPolicy.RECOMMENDED_TLS,
+          }
+        : {}),
+      circuitBreaker: { rollback: true },
+      minHealthyPercent: 100,
+      maxHealthyPercent: 200,
+      healthCheckGracePeriod: Duration.seconds(30),
+      taskImageOptions: {
+        image: ecs.ContainerImage.fromAsset(fileURLToPath(new URL('../../service', import.meta.url)), {
+          platform: Platform.LINUX_ARM64,
+        }),
+        containerName: 'api',
+        containerPort: 8080,
+        environment: {
+          TABLE_NAME: props.table.tableName,
+          SECRETS_KMS_KEY_ID: props.credentialsKey.keyArn,
+          // The ALB appends the client's address to X-Forwarded-For.
+          TRUST_PROXY_HOPS: '1',
+          // Node must keep idle connections open longer than the ALB does.
+          KEEP_ALIVE_TIMEOUT_MS: String((IDLE_TIMEOUT_SECONDS + 5) * 1000),
+          // A generation must finish before the ALB gives up on a silent connection.
+          UPSTREAM_TIMEOUT_MS: String((IDLE_TIMEOUT_SECONDS - 30) * 1000),
+          LOG_LEVEL: 'info',
+          EMAIL_FROM: props.email.from,
+          ...(props.email.region ? { SES_REGION: props.email.region } : {}),
+          ...(props.email.configurationSet ? { SES_CONFIGURATION_SET: props.email.configurationSet } : {}),
+        },
+        secrets: { JWT_SECRET: ecs.Secret.fromSecretsManager(props.sessionSecret) },
+        logDriver: ecs.LogDrivers.awsLogs({ streamPrefix: 'api', logGroup }),
+      },
+    });
+
+    // On SIGTERM the app drains its requests. Fargate allows at most 120 s.
+    const taskDef = service.taskDefinition.node.defaultChild as ecs.CfnTaskDefinition;
+    taskDef.addPropertyOverride('ContainerDefinitions.0.StopTimeout', 120);
+
+    service.targetGroup.configureHealthCheck({
+      path: '/healthz',
+      healthyHttpCodes: '200',
+      interval: Duration.seconds(15),
+      timeout: Duration.seconds(5),
+      healthyThresholdCount: 2,
+      unhealthyThresholdCount: 3,
+    });
+    // When a task is replaced, requests in flight (long streams included) get
+    // this long to finish before the task is sent SIGTERM.
+    service.targetGroup.setAttribute('deregistration_delay.timeout_seconds', '300');
+
+    const scaling = service.service.autoScaleTaskCount({ minCapacity: props.minTasks, maxCapacity: props.maxTasks });
+    scaling.scaleOnCpuUtilization('Cpu', {
+      targetUtilizationPercent: 60,
+      scaleOutCooldown: Duration.minutes(1),
+      scaleInCooldown: Duration.minutes(5),
+    });
+
+    const taskRole = service.taskDefinition.taskRole;
+    props.table.grantReadWriteData(taskRole);
+    props.credentialsKey.grantEncryptDecrypt(taskRole);
+
+    // Links in emails point here. Without a publicUrl, at the load balancer.
+    service.taskDefinition.defaultContainer!.addEnvironment(
+      'PUBLIC_URL',
+      props.publicUrl?.replace(/\/$/, '') ?? `${certificate ? 'https' : 'http'}://${service.loadBalancer.loadBalancerDnsName}`,
+    );
+
+    // Sending email, from the one sender address only. While the SES account
+    // is in the sandbox, SES also checks the recipient's identity, hence every
+    // identity rather than only the sender's domain.
+    taskRole.addToPrincipalPolicy(
+      new iam.PolicyStatement({
+        actions: ['ses:SendEmail'],
+        resources: [
+          this.formatArn({ service: 'ses', region: sesRegion, resource: 'identity', resourceName: '*' }),
+          ...(props.email.configurationSet
+            ? [this.formatArn({ service: 'ses', region: sesRegion, resource: 'configuration-set', resourceName: props.email.configurationSet })]
+            : []),
+        ],
+        conditions: { StringEquals: { 'ses:FromAddress': sender } },
+      }),
+    );
+
+    new CfnOutput(this, 'ApiUrl', {
+      value: `${certificate ? 'https' : 'http'}://${service.loadBalancer.loadBalancerDnsName}`,
+      description: 'Point a DNS name (matching the certificate) at this load balancer',
+    });
+    new CfnOutput(this, 'EgressIps', {
+      value: Fn.join(',', eips.map((e) => e.ref)),
+      description: 'Requests to machines come from these addresses; owners can allow only these',
+    });
+  }
+}

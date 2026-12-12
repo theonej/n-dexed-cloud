@@ -1,0 +1,37 @@
+{
+  "name": "n-dexed-cloud-service",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Control plane API for n-dexed: accounts, machine registry, request routing and token usage.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/main.js",
+    "dev": "tsx scripts/dev.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1189.0",
+    "@aws-sdk/client-kms": "^3.1189.0",
+    "@aws-sdk/client-sesv2": "^3.1189.0",
+    "@aws-sdk/lib-dynamodb": "^3.1189.0",
+    "fastify": "^5.12.9",
+    "jose": "^6.3.1",
+    "marked": "^18.4.1",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@seriousme/openapi-schema-validator": "^2.12.0",
+    "@types/node": "^26.6.12",
+    "dynalite": "^4.0.0",
+    "openapi-types": "^12.1.3",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

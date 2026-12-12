@@ -1,0 +1,130 @@
+import type { FastifyBaseLogger, FastifyRequest } from 'fastify';
+import type { Config } from './config.js';
+import type { SecretCipher } from './crypto/cipher.js';
+import { Authenticator, type Principal } from './auth/authenticator.js';
+import { RateLimiter } from './auth/rateLimit.js';
+import { SessionSigner } from './auth/sessions.js';
+import { AccountRepo } from './db/accounts.js';
+import { ApiKeyRepo } from './db/apiKeys.js';
+import type { Db } from './db/client.js';
+import { MachineRepo } from './db/machines.js';
+import { TokenRepo } from './db/tokens.js';
+import { UsageRepo } from './db/usage.js';
+import { type Mailer, Outbox } from './email/mailer.js';
+import { HealthChecker } from './health/checker.js';
+import { MachineService } from './machines/service.js';
+import { UsageRecorder } from './proxy/recorder.js';
+import { Scheduler } from './proxy/scheduler.js';
+import { UpstreamClient } from './upstream/client.js';
+
+/** Login attempts allowed for one email address, whatever the client's IP. */
+export const LOGIN_ATTEMPTS_PER_EMAIL = { limit: 10, windowMs: 15 * 60_000 };
+/** Password-reset emails one address can be sent, so nobody can flood an inbox. */
+export const PASSWORD_RESETS_PER_EMAIL = { limit: 3, windowMs: 60 * 60_000 };
+/** Verification emails one account can ask for again. */
+export const VERIFICATION_EMAILS_PER_ACCOUNT = { limit: 5, windowMs: 60 * 60_000 };
+
+/** Everything the routes need, wired once per process. */
+export interface Services {
+  config: Config;
+  db: Db;
+  accounts: AccountRepo;
+  apiKeys: ApiKeyRepo;
+  machines: MachineRepo;
+  usage: UsageRepo;
+  tokens: TokenRepo;
+  outbox: Outbox;
+  /** Absolute links for emails, built from config.publicUrl. */
+  links: { verifyEmail(token: string): string; resetPassword(token?: string): string };
+  sessions: SessionSigner;
+  authn: Authenticator;
+  upstream: UpstreamClient;
+  scheduler: Scheduler;
+  health: HealthChecker;
+  recorder: UsageRecorder;
+  machineService: MachineService;
+  limits: {
+    signup: RateLimiter;
+    login: RateLimiter;
+    loginByEmail: RateLimiter;
+    /** Uses of email links (verification, reset), per IP. */
+    emailLinks: RateLimiter;
+    passwordReset: RateLimiter;
+    passwordResetByEmail: RateLimiter;
+    verificationEmails: RateLimiter;
+  };
+  state: { draining: boolean };
+  log: FastifyBaseLogger;
+  /** Authenticates a request; API keys are refused unless allowApiKey. */
+  authenticate(req: FastifyRequest, allowApiKey: boolean): Promise<Principal>;
+  close(): void;
+}
+
+export function createServices(config: Config, db: Db, cipher: SecretCipher, mailer: Mailer, log: FastifyBaseLogger): Services {
+  const accounts = new AccountRepo(db);
+  const apiKeys = new ApiKeyRepo(db);
+  const machines = new MachineRepo(db);
+  const usage = new UsageRepo(db, machines, config.usageRecordTtlDays);
+  const tokens = new TokenRepo(db);
+  const outbox = new Outbox(mailer, log);
+  const publicUrl = config.publicUrl ?? `http://localhost:${config.port}`;
+  const links = {
+    verifyEmail: (token: string) => `${publicUrl}/verify-email#${token}`,
+    resetPassword: (token?: string) => `${publicUrl}/reset-password${token ? `#${token}` : ''}`,
+  };
+  const sessions = new SessionSigner(config.jwtSecret, config.sessionTtlSeconds);
+  const authn = new Authenticator(accounts, apiKeys, sessions, (err) => log.warn({ err }, 'api key touch failed'));
+  const upstream = new UpstreamClient(cipher, {
+    allowPrivate: config.allowPrivateUpstreams,
+    connectTimeoutMs: config.upstreamConnectTimeoutMs,
+  });
+  const scheduler = new Scheduler(machines, config.leaseTtlMs, log);
+  const health = new HealthChecker(
+    machines,
+    upstream,
+    { intervalMs: config.healthCheckIntervalMs, timeoutMs: config.healthCheckTimeoutMs },
+    log,
+  );
+  const recorder = new UsageRecorder(usage, log);
+  const machineService = new MachineService(machines, cipher, upstream, health, config);
+  const limits = {
+    signup: new RateLimiter(config.signupsPerHourPerIp, 60 * 60_000),
+    login: new RateLimiter(config.loginsPerMinutePerIp, 60_000),
+    loginByEmail: new RateLimiter(LOGIN_ATTEMPTS_PER_EMAIL.limit, LOGIN_ATTEMPTS_PER_EMAIL.windowMs),
+    emailLinks: new RateLimiter(config.loginsPerMinutePerIp, 60_000),
+    passwordReset: new RateLimiter(config.passwordResetsPerHourPerIp, 60 * 60_000),
+    passwordResetByEmail: new RateLimiter(PASSWORD_RESETS_PER_EMAIL.limit, PASSWORD_RESETS_PER_EMAIL.windowMs),
+    verificationEmails: new RateLimiter(VERIFICATION_EMAILS_PER_ACCOUNT.limit, VERIFICATION_EMAILS_PER_ACCOUNT.windowMs),
+  };
+  return {
+    config,
+    db,
+    accounts,
+    apiKeys,
+    machines,
+    usage,
+    tokens,
+    outbox,
+    links,
+    sessions,
+    authn,
+    upstream,
+    scheduler,
+    health,
+    recorder,
+    machineService,
+    limits,
+    state: { draining: false },
+    log,
+    async authenticate(req, allowApiKey) {
+      const p = await authn.authenticate(req, { allowApiKey });
+      req.principal = p;
+      return p;
+    },
+    close() {
+      for (const l of Object.values(limits)) l.close();
+      upstream.close();
+      mailer.close?.();
+    },
+  };
+}

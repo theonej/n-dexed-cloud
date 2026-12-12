@@ -1,0 +1,113 @@
+// The emails the service sends, each as plain text and as simple HTML. Links
+// carry their token after "#", so it never reaches server or proxy logs: the
+// page reads it and sends it in a request body.
+
+import { esc } from '../web/shared.js';
+import type { Email } from './mailer.js';
+
+const PRODUCT = 'n-dexed cloud';
+
+interface Parts {
+  to: string;
+  subject: string;
+  title: string;
+  paragraphs: string[];
+  action?: { label: string; url: string };
+  notes: string[];
+}
+
+function compose(p: Parts): Email {
+  const text = [
+    p.title,
+    '',
+    ...p.paragraphs.flatMap((s) => [s, '']),
+    ...(p.action ? [p.action.url, ''] : []),
+    ...p.notes.flatMap((s) => [s, '']),
+    `— ${PRODUCT}`,
+  ].join('\n');
+
+  const para = (s: string, style: string) => `<p style="${style}">${esc(s)}</p>`;
+  const html = `<!doctype html>
+<html lang="en">
+<body style="margin:0;padding:32px 16px;background:#fbfbfa;color:#2b2c30;font:15px/1.6 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+<div style="max-width:480px;margin:0 auto">
+<p style="margin:0 0 28px;font-weight:600">${PRODUCT}</p>
+<h1 style="margin:0 0 14px;font-size:20px;font-weight:600;line-height:1.3">${esc(p.title)}</h1>
+${p.paragraphs.map((s) => para(s, 'margin:0 0 16px')).join('\n')}
+${
+  p.action
+    ? `<p style="margin:24px 0"><a href="${esc(p.action.url)}" style="display:inline-block;padding:10px 18px;background:#2b2c30;color:#ffffff;border-radius:8px;font-weight:500;text-decoration:none">${esc(p.action.label)}</a></p>
+<p style="margin:0 0 20px;color:#62656d;font-size:13px">Or open this link: <a href="${esc(p.action.url)}" style="color:#3a63c8;word-break:break-all">${esc(p.action.url)}</a></p>`
+    : ''
+}
+${p.notes.map((s) => para(s, 'margin:0 0 12px;color:#8e9198;font-size:13px')).join('\n')}
+</div>
+</body>
+</html>
+`;
+  return { to: p.to, subject: p.subject, text, html };
+}
+
+function duration(minutes: number): string {
+  if (minutes % 60 === 0) return minutes === 60 ? '1 hour' : `${minutes / 60} hours`;
+  return `${minutes} minutes`;
+}
+
+/** Confirms the address of a new account, or the new address of an existing one. */
+export function verificationEmail(o: { to: string; url: string; ttlMinutes: number; change: boolean }): Email {
+  return compose({
+    to: o.to,
+    subject: o.change ? `Confirm your new email address for ${PRODUCT}` : `Verify your email address for ${PRODUCT}`,
+    title: o.change ? 'Confirm your new email address' : 'Verify your email address',
+    paragraphs: [
+      o.change
+        ? `Your ${PRODUCT} account will use ${o.to} once you confirm it.`
+        : `Confirm that ${o.to} is your address to finish setting up your ${PRODUCT} account.`,
+    ],
+    action: { label: o.change ? 'Confirm address' : 'Verify email', url: o.url },
+    notes: [
+      `The link works for ${duration(o.ttlMinutes)}.`,
+      o.change
+        ? 'If you did not ask for this change, ignore this email: your account keeps its current address.'
+        : `If you did not sign up for ${PRODUCT}, ignore this email.`,
+    ],
+  });
+}
+
+export function passwordResetEmail(o: { to: string; url: string; ttlMinutes: number }): Email {
+  return compose({
+    to: o.to,
+    subject: `Reset your ${PRODUCT} password`,
+    title: 'Reset your password',
+    paragraphs: [`Someone asked to reset the password of the ${PRODUCT} account for ${o.to}. Choose a new password with this link.`],
+    action: { label: 'Choose a new password', url: o.url },
+    notes: [
+      `The link works for ${duration(o.ttlMinutes)}, once.`,
+      'If you did not ask for this, ignore this email: your password stays the same.',
+    ],
+  });
+}
+
+export function passwordChangedEmail(o: { to: string; resetUrl: string }): Email {
+  return compose({
+    to: o.to,
+    subject: `Your ${PRODUCT} password was changed`,
+    title: 'Your password was changed',
+    paragraphs: [
+      `The password of the ${PRODUCT} account for ${o.to} was just changed, and other sessions were signed out.`,
+      `If this was not you, reset your password now: ${o.resetUrl}`,
+    ],
+    notes: ['API keys are not affected by a password change. Delete any you no longer trust.'],
+  });
+}
+
+/** Sent to the old address once a change of address is confirmed. */
+export function emailChangedEmail(o: { to: string; newEmail: string }): Email {
+  return compose({
+    to: o.to,
+    subject: `Your ${PRODUCT} email address was changed`,
+    title: 'Your email address was changed',
+    paragraphs: [`Your ${PRODUCT} account now uses ${o.newEmail} instead of ${o.to}. Sign-in and password resets use the new address.`],
+    notes: ['If you did not make this change, someone else may know your password.'],
+  });
+}

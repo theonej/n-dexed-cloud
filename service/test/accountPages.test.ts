@@ -1,0 +1,271 @@
+// The account pages (/signup, /login, /account, /verify-email,
+// /reset-password): they are served under a strict policy, their forms follow
+// the API's rules, their scripts find the elements they look up, and the API
+// answers the way those scripts expect.
+
+import vm from 'node:vm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DOCS_JS } from '../src/docs/assets.js';
+import { EMAIL_MAX_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../src/routes/account.js';
+import { PAGES, type PageName } from '../src/web/account/pages.js';
+import { PAGE_SCRIPTS, SCRIPT_PARTS, SESSION_KEY } from '../src/web/account/scripts.js';
+import { type Harness, startHarness } from './support/harness.js';
+
+let h: Harness;
+const html = {} as Record<PageName, string>;
+
+beforeAll(async () => {
+  h = await startHarness();
+  for (const name of PAGES) html[name] = await (await fetch(`${h.base}/${name}`)).text();
+});
+afterAll(async () => {
+  await h.close();
+});
+
+/** The opening tag of the element with this id on a page. */
+function tag(page: PageName, id: string): string {
+  const match = html[page].match(new RegExp(`<[a-z][a-z0-9]* [^>]*\\bid="${id}"[^>]*>`));
+  if (!match) throw new Error(`no element with id ${id} on /${page}`);
+  return match[0];
+}
+
+/** The ids a piece of script looks up with $("…"). */
+const lookups = (code: string) => new Set([...code.matchAll(/\$\("([\w-]+)"\)/g)].map((m) => m[1]!));
+
+describe('the account pages', () => {
+  it.each(PAGES)('/%s is served without credentials, under a strict content security policy', async (name) => {
+    const page = await fetch(`${h.base}/${name}`);
+    expect(page.status).toBe(200);
+    expect(page.headers.get('content-type')).toMatch(/^text\/html/);
+    const csp = page.headers.get('content-security-policy') ?? '';
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("connect-src 'self'");
+    expect(csp).toContain("form-action 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(page.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(page.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(html[name]).toMatch(/<title>[^<]+ · n-dexed cloud<\/title>/);
+    expect(html[name]).not.toMatch(/<script>|<style|style="| on[a-z]+="/);
+
+    const assets = [...html[name].matchAll(/(?:href|src)="(\/static\/[\w-]+\.(?:css|js)\?v=\w+)"/g)].map((m) => m[1]!);
+    expect(assets).toEqual([expect.stringMatching(/^\/static\/account\.css\?/), expect.stringMatching(new RegExp(`^/static/${name}\\.js\\?`))]);
+    for (const asset of assets) {
+      const res = await fetch(h.base + asset);
+      expect(res.status, asset).toBe(200);
+      expect(res.headers.get('cache-control')).toContain('max-age');
+      expect(res.headers.get('content-security-policy')).toBe(csp);
+      if (asset.includes('.js')) {
+        const code = await res.text();
+        expect(code).toBe(PAGE_SCRIPTS[name]);
+        new vm.Script(code); // throws on a syntax error
+      }
+    }
+    expect((await fetch(`${h.base}/${name}/`, { redirect: 'manual' })).headers.get('location')).toBe(`/${name}`);
+  });
+
+  it('are listed at the root', async () => {
+    const root = await h.call('GET', '/');
+    expect(root.body.signup).toBe('/signup');
+    expect(root.body.login).toBe('/login');
+  });
+
+  it('ask for what the API requires, and let password managers help', () => {
+    // Without the script a form must not send the password anywhere, least of all in a URL.
+    const forms: [PageName, string][] = [['signup', 'signup'], ['login', 'login'], ['reset-password', 'request-form'], ['reset-password', 'choose-form']];
+    for (const [page, id] of forms) {
+      expect(tag(page, id), id).not.toContain('action=');
+      expect(tag(page, id), id).toContain('method="post"');
+    }
+
+    for (const page of ['signup', 'login', 'reset-password'] as const) {
+      expect(tag(page, 'email'), page).toContain('type="email"');
+      expect(tag(page, 'email'), page).toContain(`maxlength="${EMAIL_MAX_LENGTH}"`);
+      expect(tag(page, 'email'), page).toContain('autocomplete="');
+    }
+    // A new account's address; the address an account is known by.
+    expect(tag('signup', 'email')).toContain('autocomplete="email"');
+    expect(tag('login', 'email')).toContain('autocomplete="username"');
+    expect(tag('reset-password', 'email')).toContain('autocomplete="username"');
+
+    for (const page of ['signup', 'reset-password'] as const) {
+      expect(tag(page, 'password'), page).toContain('autocomplete="new-password"');
+      expect(tag(page, 'password'), page).toContain(`minlength="${PASSWORD_MIN_LENGTH}"`);
+      expect(tag(page, 'password'), page).toContain(`maxlength="${PASSWORD_MAX_LENGTH}"`);
+      expect(tag(page, 'confirm'), page).toContain('autocomplete="new-password"');
+      expect(html[page], page).toContain(`At least ${PASSWORD_MIN_LENGTH} characters.`);
+    }
+    expect(tag('login', 'password')).toContain('autocomplete="current-password"');
+    expect(tag('login', 'password')).not.toContain('minlength');
+    expect(html.login).toContain('href="/reset-password"');
+
+    for (const page of PAGES) {
+      for (const [, id] of html[page].matchAll(/<input id="([\w-]+)"/g)) {
+        expect(html[page], `${page} ${id}`).toContain(`<label for="${id}">`);
+        expect(tag(page, id!), `${page} ${id}`).toContain(`${id}-error`); // aria-describedby
+      }
+    }
+  });
+
+  it('say how long the emailed links work', () => {
+    expect(html.account).toContain(`It works for ${h.config.emailVerificationTtlHours} hours.`);
+    expect(html['reset-password']).toContain('It works for 1 hour.');
+  });
+
+  it('have every element their scripts look up', () => {
+    for (const page of PAGES) {
+      const ids = lookups(SCRIPT_PARTS.pages[page]);
+      expect(ids.size, page).toBeGreaterThan(2);
+      for (const id of ids) tag(page, id);
+      // Field errors are found as <field id>-error.
+      for (const [, id] of html[page].matchAll(/<input id="([\w-]+)"/g)) tag(page, `${id}-error`);
+      // The shared code's own lookups, on the pages that use it.
+      if (SCRIPT_PARTS.pages[page].includes('newPassword(')) for (const id of lookups(SCRIPT_PARTS.common)) tag(page, id);
+    }
+    expect(lookups(SCRIPT_PARTS.common)).toEqual(new Set(['password-hint']));
+    for (const id of ['request', 'sent', 'choose', 'invalid']) tag('reset-password', id);
+    // The docs page reads the session from the same place.
+    expect(SCRIPT_PARTS.common).toContain(`const SESSION_KEY = "${SESSION_KEY}"`);
+    expect(DOCS_JS).toContain(`"${SESSION_KEY}"`);
+  });
+});
+
+// The scripts rely on these answers: the status, and the fields or codes they read.
+describe('what the pages rely on from the API', () => {
+  const password = 'a perfectly fine password';
+  const script = PAGE_SCRIPTS;
+
+  it('signs up unverified; the account page then shows the address to verify and locks API keys', async () => {
+    expect(script.signup).toContain('api("POST", "/v1/auth/signup"');
+    const email = `page-${Date.now()}@example.com`;
+    const res = await h.call('POST', '/v1/auth/signup', { body: { email, password } });
+    expect(res.status).toBe(201);
+    expect(typeof res.body.session.token).toBe('string');
+    const token = res.body.session.token;
+
+    expect(script.account).toContain('api("GET", "/v1/account"');
+    const me = await h.call('GET', '/v1/account', { token });
+    expect(me.status).toBe(200);
+    expect(me.body).toMatchObject({ email, emailVerified: false, pendingEmail: null });
+
+    const locked = await h.call('POST', '/v1/account/api-keys', { token, body: { name: 'default' } });
+    expect(locked.status).toBe(403);
+    expect(locked.body.error.code).toBe('email_not_verified');
+    expect(script.account).toContain('"email_not_verified"');
+
+    expect(script.account).toContain('api("POST", "/v1/account/verification-email"');
+    const resent = await h.call('POST', '/v1/account/verification-email', { token });
+    expect(resent.status).toBe(202);
+    expect(resent.body.sentTo).toBe(email);
+
+    // The emailed link opens the verify page, which posts the token after "#".
+    const link = (await h.inbox(email)).at(-1)!.text.match(/https?:\/\/\S+\/verify-email#[\w-]+/)![0];
+    expect((await fetch(h.base + new URL(link).pathname)).status).toBe(200);
+    expect(script['verify-email']).toContain('api("POST", "/v1/auth/verify-email", { token })');
+    const verified = await h.call('POST', '/v1/auth/verify-email', { body: { token: new URL(link).hash.slice(1) } });
+    expect(verified.status).toBe(200);
+    expect(verified.body.account).toMatchObject({ email, emailVerified: true });
+
+    // Opened again: refused, and the page then asks the account.
+    const again = await h.call('POST', '/v1/auth/verify-email', { body: { token: new URL(link).hash.slice(1) } });
+    expect(again.status).toBe(400);
+    expect((await h.call('GET', '/v1/account', { token })).body.emailVerified).toBe(true);
+
+    const done = await h.call('POST', '/v1/account/verification-email', { token });
+    expect(done.status).toBe(409);
+    expect(done.body.error.code).toBe('already_verified');
+    expect(script.account).toContain('"already_verified"');
+
+    expect(script.account).toContain('api("POST", "/v1/account/api-keys", { name: "default" }, token)');
+    const key = await h.call('POST', '/v1/account/api-keys', { token, body: { name: 'default' } });
+    expect(key.status).toBe(201);
+    expect(key.body.key).toMatch(/^ndx_/);
+    // The key works where the page says it does.
+    expect((await h.call('GET', '/v1/models', { token: key.body.key })).status).toBe(200);
+  });
+
+  it('says why a sign-up was refused, in a way the page can place on the right field', async () => {
+    const { email } = await h.signup();
+    const taken = await h.call('POST', '/v1/auth/signup', { body: { email: email.toUpperCase(), password } });
+    expect(taken.status).toBe(409);
+    expect(taken.body.error.code).toBe('email_taken');
+    expect(script.signup).toContain('r.error.code === "email_taken"');
+
+    // Browsers accept some addresses the API does not, such as one without a dot in the domain.
+    const invalid = await h.call('POST', '/v1/auth/signup', { body: { email: 'name@localhost', password } });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.error.message).toMatch(/^email/);
+
+    const short = 'x'.repeat(PASSWORD_MIN_LENGTH - 1);
+    const weak = await h.call('POST', '/v1/auth/signup', { body: { email: `short-${Date.now()}@example.com`, password: short } });
+    expect(weak.status).toBe(400);
+    expect(weak.body.error.message).toMatch(/^password/);
+    const enough = 'x'.repeat(PASSWORD_MIN_LENGTH);
+    expect((await h.call('POST', '/v1/auth/signup', { body: { email: `enough-${Date.now()}@example.com`, password: enough } })).status).toBe(201);
+  });
+
+  it('logs in, and refuses a wrong password with 401', async () => {
+    expect(script.login).toContain('api("POST", "/v1/auth/login"');
+    const { email, password: right } = await h.signup();
+    const wrong = await h.call('POST', '/v1/auth/login', { body: { email, password: `${right}?` } });
+    expect(wrong.status).toBe(401);
+    expect(script.login).toContain('r.status === 401');
+    const unknown = await h.call('POST', '/v1/auth/login', { body: { email: `nobody-${Date.now()}@example.com`, password: right } });
+    expect(unknown.status).toBe(401);
+    const ok = await h.call('POST', '/v1/auth/login', { body: { email: email.toUpperCase(), password: right } });
+    expect(ok.status).toBe(200);
+    expect(typeof ok.body.session.token).toBe('string');
+  });
+
+  it('resets a password from the emailed link, then signs in', async () => {
+    const { email } = await h.signup();
+    expect(script['reset-password']).toContain('api("POST", "/v1/auth/password-reset", { email: email.value })');
+    const asked = await h.call('POST', '/v1/auth/password-reset', { body: { email } });
+    expect(asked.status).toBe(202);
+
+    const link = (await h.inbox(email)).at(-1)!.text.match(/https?:\/\/\S+\/reset-password#[\w-]+/)![0];
+    expect((await fetch(h.base + new URL(link).pathname)).status).toBe(200);
+    const token = new URL(link).hash.slice(1);
+
+    // A password the API refuses is placed on the field, and leaves the link usable.
+    expect(script['reset-password']).toContain('api("POST", "/v1/auth/password-reset/confirm", { token, password: password.value })');
+    const short = await h.call('POST', '/v1/auth/password-reset/confirm', { body: { token, password: 'x' } });
+    expect(short.status).toBe(400);
+    expect(short.body.error.message).toMatch(/^password/);
+
+    const ok = await h.call('POST', '/v1/auth/password-reset/confirm', { body: { token, password } });
+    expect(ok.status).toBe(200);
+    expect(typeof ok.body.session.token).toBe('string');
+    expect((await h.call('GET', '/v1/account', { token: ok.body.session.token })).status).toBe(200);
+
+    // Used up: the page shows that the link no longer works.
+    const reused = await h.call('POST', '/v1/auth/password-reset/confirm', { body: { token, password } });
+    expect(reused.status).toBe(400);
+    expect(reused.body.error.message).not.toMatch(/^password/);
+  });
+
+  it('tells a rate-limited page how long to wait', async () => {
+    const limited = await startHarness({ signupsPerHourPerIp: 1 }, { dynamo: h.dynamo, config: h.config });
+    try {
+      expect((await limited.call('POST', '/v1/auth/signup', { body: { email: `one-${Date.now()}@example.com`, password } })).status).toBe(201);
+      const res = await limited.call('POST', '/v1/auth/signup', { body: { email: `two-${Date.now()}@example.com`, password } });
+      expect(res.status).toBe(429);
+      expect(Number(res.headers.get('retry-after'))).toBeGreaterThan(0);
+      expect(SCRIPT_PARTS.common).toContain('res.headers.get("retry-after")');
+    } finally {
+      await limited.close();
+    }
+  });
+
+  it('says when an email could not be sent', async () => {
+    const { token } = await h.signup(undefined, undefined, { verify: false });
+    h.mailer.failing = true;
+    try {
+      const res = await h.call('POST', '/v1/account/verification-email', { token });
+      expect(res.status).toBe(503);
+      expect(res.body.error.code).toBe('email_unavailable');
+      expect(SCRIPT_PARTS.common).toContain('"email_unavailable"');
+    } finally {
+      h.mailer.failing = false;
+    }
+  });
+});

@@ -1,0 +1,23 @@
+{
+  "name": "n-dexed-cloud-infra",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AWS CDK app: DynamoDB table, KMS key and secrets (data stack); VPC, ALB and Fargate service (service stack).",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "synth": "cdk synth",
+    "diff": "cdk diff",
+    "deploy": "cdk deploy --all"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.279.0",
+    "constructs": "^10.8.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "aws-cdk": "2.1150.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

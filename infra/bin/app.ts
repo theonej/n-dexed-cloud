@@ -1,0 +1,63 @@
+#!/usr/bin/env node
+// Context options (cdk deploy -c name=value):
+//   emailFrom       required: sender of verification and password-reset emails, such as
+//                   "n-dexed cloud <no-reply@example.com>"; its domain must be verified in SES
+//   publicUrl       the address people use, such as https://api.example.com; links in
+//                   emails point to it (default: the load balancer's DNS name)
+//   sesRegion       region of the SES identity, when it is not the stack's region
+//   sesConfigurationSet  SES configuration set to send with, for bounce and complaint events
+//   certificateArn  ACM certificate for HTTPS on the load balancer (strongly recommended)
+//   natGateways     NAT gateways / fixed egress IPs, default 1 (2 for AZ redundancy)
+//   minTasks        default 2
+//   maxTasks        default 10
+//   stackPrefix     default NdexedCloud
+
+import { App, Tags } from 'aws-cdk-lib';
+import { DataStack } from '../lib/data-stack.js';
+import { ServiceStack } from '../lib/service-stack.js';
+
+const app = new App();
+const ctx = (key: string): string | undefined => app.node.tryGetContext(key) ?? undefined;
+const num = (key: string, fallback: number): number => {
+  const v = ctx(key);
+  if (v === undefined) return fallback;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0) throw new Error(`context ${key} must be a non-negative integer`);
+  return n;
+};
+
+const env = { account: process.env.CDK_DEFAULT_ACCOUNT, region: process.env.CDK_DEFAULT_REGION };
+const prefix = ctx('stackPrefix') ?? 'NdexedCloud';
+
+const data = new DataStack(app, `${prefix}Data`, {
+  env,
+  terminationProtection: true,
+  description: 'n-dexed cloud: DynamoDB table, credential encryption key, session signing secret',
+});
+
+const emailFrom = ctx('emailFrom');
+if (!emailFrom) {
+  throw new Error(
+    'context emailFrom is required: the sender of verification and password-reset emails, on a domain verified in SES. ' +
+      'Deploy with -c emailFrom="n-dexed cloud <no-reply@example.com>"',
+  );
+}
+
+const natGateways = num('natGateways', 1);
+if (natGateways < 1) throw new Error('natGateways must be at least 1: tasks reach machines through NAT');
+
+new ServiceStack(app, `${prefix}Service`, {
+  env,
+  description: 'n-dexed cloud: control plane API on Fargate behind an ALB',
+  table: data.table,
+  credentialsKey: data.credentialsKey,
+  sessionSecret: data.sessionSecret,
+  certificateArn: ctx('certificateArn'),
+  publicUrl: ctx('publicUrl'),
+  email: { from: emailFrom, region: ctx('sesRegion'), configurationSet: ctx('sesConfigurationSet') },
+  natGateways,
+  minTasks: num('minTasks', 2),
+  maxTasks: num('maxTasks', 10),
+});
+
+Tags.of(app).add('project', 'n-dexed-cloud');

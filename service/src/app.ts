@@ -1,0 +1,117 @@
+import Fastify, { type FastifyError, type FastifyServerOptions } from 'fastify';
+import type { Config } from './config.js';
+import type { SecretCipher } from './crypto/cipher.js';
+import type { Db } from './db/client.js';
+import type { Mailer } from './email/mailer.js';
+import { buildOpenApiDocument } from './docs/openapi.js';
+import { ApiError, errorBody } from './errors.js';
+import { accountRoutes } from './routes/account.js';
+import { accountPageRoutes } from './routes/accountPages.js';
+import { docsRoutes } from './routes/docs.js';
+import { inferenceRoutes } from './routes/inference.js';
+import { machineRoutes } from './routes/machines.js';
+import { type Services, createServices } from './services.js';
+import { newId } from './util.js';
+
+export interface BuildOptions {
+  config: Config;
+  db: Db;
+  cipher: SecretCipher;
+  /** Sends verification and password-reset emails (SES in production). */
+  mailer: Mailer;
+  logger?: FastifyServerOptions['logger'];
+}
+
+export function buildApp(opts: BuildOptions) {
+  const { config } = opts;
+  const app = Fastify({
+    logger: opts.logger ?? { level: config.logLevel, redact: ['req.headers.authorization'] },
+    // Trust X-Forwarded-For only for the given number of proxies (1 behind an
+    // ALB): req.ip is then the address the nearest trusted proxy saw.
+    trustProxy: (_address: string, hop: number) => hop < config.trustProxyHops,
+    bodyLimit: config.maxBodyBytes,
+    keepAliveTimeout: config.keepAliveTimeoutMs,
+    // Time allowed to receive a request (not to answer it): limits slow clients.
+    requestTimeout: 60_000,
+    genReqId: () => newId('req'),
+    requestIdHeader: false,
+    return503OnClosing: true,
+  });
+
+  // Every route, for the test that checks the API's are all documented. HTML
+  // pages and their files (routes/pages.ts) are marked as such.
+  const routes: { method: string; url: string; page: boolean }[] = [];
+  app.addHook('onRoute', (r) => {
+    const page = (r.config as { page?: boolean } | undefined)?.page === true;
+    for (const method of [r.method].flat()) routes.push({ method, url: r.url, page });
+  });
+
+  const services: Services = createServices(config, opts.db, opts.cipher, opts.mailer, app.log);
+
+  app.setErrorHandler((err: FastifyError | ApiError, req, reply) => {
+    if (err instanceof ApiError) return reply.code(err.status).headers(err.headers).send(err.body());
+    const status = err.statusCode;
+    if (status && status >= 400 && status < 500) {
+      return reply.code(status).send(errorBody(err.message, 'invalid_request_error', err.code));
+    }
+    req.log.error({ err }, 'unhandled error');
+    return reply.code(500).send(errorBody('internal error', 'server_error'));
+  });
+
+  app.setNotFoundHandler((req, reply) =>
+    reply.code(404).send(errorBody(`no route for ${req.method} ${req.url.split('?')[0]}`, 'not_found_error', 'route_not_found')),
+  );
+
+  // Load balancer health check. It does not touch DynamoDB, so a database
+  // problem does not make every task look unhealthy at once.
+  app.get('/healthz', async (_req, reply) => {
+    if (services.state.draining) return reply.code(503).send({ status: 'draining' });
+    return { status: 'ok', activeLeases: services.scheduler.activeLeases };
+  });
+
+  app.get('/', async () => ({
+    name: 'n-dexed cloud control plane',
+    docs: '/docs',
+    signup: '/signup',
+    login: '/login',
+    openapi: '/docs/json',
+    endpoints: {
+      auth: [
+        'POST /v1/auth/signup',
+        'POST /v1/auth/login',
+        'POST /v1/auth/verify-email',
+        'POST /v1/auth/password-reset',
+        'POST /v1/auth/password-reset/confirm',
+      ],
+      account: [
+        'GET|PATCH|DELETE /v1/account',
+        'POST /v1/account/verification-email',
+        'POST /v1/account/password',
+        'GET|POST /v1/account/api-keys',
+        'DELETE /v1/account/api-keys/:id',
+      ],
+      machines: ['GET|POST /v1/machines', 'GET|PATCH|DELETE /v1/machines/:id', 'POST /v1/machines/:id/check'],
+      usage: [
+        'GET /v1/usage',
+        'GET /v1/machines/:id/usage',
+        'GET /v1/machines/:id/requests',
+        'GET /v1/requests/:requestId',
+        'POST /v1/requests/:requestId/usage',
+      ],
+      inference: ['POST /v1/chat/completions', 'POST /v1/completions', 'GET /v1/models'],
+    },
+  }));
+
+  accountRoutes(app, services);
+  machineRoutes(app, services);
+  inferenceRoutes(app, services);
+
+  // API documentation: the page at /docs, the OpenAPI document at /docs/json and /docs/yaml.
+  docsRoutes(app, buildOpenApiDocument(config));
+  // The account pages, for people: /signup, /login, /account, /verify-email, /reset-password.
+  accountPageRoutes(app, config);
+
+  app.addHook('onClose', async () => services.close());
+
+  return { app, services, routes };
+}

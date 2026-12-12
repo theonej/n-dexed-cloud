@@ -1,0 +1,1052 @@
+// The OpenAPI 3.1 document served at /docs.
+//
+// Operations are listed here by hand. Their request schemas are the zod
+// schemas the handlers validate with, and their response schemas come from
+// docs/schemas.ts. test/docs.test.ts checks that every route is documented,
+// that every operation is, and that real responses match their schemas.
+
+import type { OpenAPIV3 } from 'openapi-types';
+import { z } from 'zod';
+import type { Config } from '../config.js';
+import { BearerAuthInput, MtlsAuthInput, AuthInput, RegisterInput, UpdateInput } from '../machines/service.js';
+import {
+  ChangePasswordInput,
+  CreateKeyInput,
+  DeleteAccountInput,
+  LoginInput,
+  PasswordResetConfirmInput,
+  PasswordResetInput,
+  SignupInput,
+  UpdateAccountInput,
+  VerifyEmailInput,
+} from '../routes/account.js';
+import { AccountUsageQuery, ReportUsageInput, RequestsQuery, UsageQuery } from '../routes/machines.js';
+import { LOGIN_ATTEMPTS_PER_EMAIL, PASSWORD_RESETS_PER_EMAIL, VERIFICATION_EMAILS_PER_ACCOUNT } from '../services.js';
+import * as S from './schemas.js';
+
+type Schema = OpenAPIV3.SchemaObject;
+type Header = OpenAPIV3.HeaderObject;
+
+/** Components shown as clients send them: fields with defaults are optional. */
+const REQUEST_SCHEMAS = {
+  SignupRequest: SignupInput,
+  LoginRequest: LoginInput,
+  VerifyEmailRequest: VerifyEmailInput,
+  PasswordResetRequest: PasswordResetInput,
+  PasswordResetConfirmRequest: PasswordResetConfirmInput,
+  UpdateAccountRequest: UpdateAccountInput,
+  ChangePasswordRequest: ChangePasswordInput,
+  DeleteAccountRequest: DeleteAccountInput,
+  CreateApiKeyRequest: CreateKeyInput,
+  ReportUsageRequest: ReportUsageInput,
+  RegisterMachineRequest: RegisterInput,
+  UpdateMachineRequest: UpdateInput,
+  MachineAuth: AuthInput,
+  MtlsAuth: MtlsAuthInput,
+  BearerAuth: BearerAuthInput,
+  ChatCompletionRequest: S.ChatCompletionRequest,
+  CompletionRequest: S.CompletionRequest,
+  ChatMessage: S.ChatMessage,
+} satisfies Record<string, z.ZodType>;
+
+/** Components shown as the API sends them. */
+const RESPONSE_SCHEMAS = {
+  Error: S.ErrorBody,
+  Account: S.Account,
+  VerificationEmailSent: S.VerificationEmailSent,
+  PasswordResetAccepted: S.PasswordResetAccepted,
+  Session: S.Session,
+  AuthResult: S.AuthResult,
+  AccountResult: S.AccountResult,
+  ApiKey: S.ApiKey,
+  CreatedApiKey: S.CreatedApiKey,
+  ApiKeyList: S.ApiKeyList,
+  Machine: S.Machine,
+  MachineStatus: S.MachineStatus,
+  Certificate: S.Certificate,
+  MachineList: S.MachineList,
+  RegisteredMachine: S.RegisteredMachine,
+  UpdatedMachine: S.UpdatedMachine,
+  UsageTotals: S.UsageTotals,
+  UsageBucket: S.UsageBucket,
+  MachineUsage: S.MachineUsage,
+  RequestOutcome: S.RequestOutcome,
+  RequestRecord: S.RequestRecord,
+  RequestList: S.RequestList,
+  MachineUsageShare: S.MachineUsageShare,
+  AccountUsage: S.AccountUsage,
+  Model: S.Model,
+  ModelList: S.ModelList,
+  ChatCompletion: S.ChatCompletion,
+  ChatCompletionChunk: S.ChatCompletionChunk,
+  Completion: S.Completion,
+  Health: S.Health,
+  ServiceInfo: S.ServiceInfo,
+} satisfies Record<string, z.ZodType>;
+
+// ---- operations ----
+
+type Method = 'get' | 'post' | 'patch' | 'delete';
+
+const TAGS = [
+  {
+    name: 'Auth',
+    description: 'Create an account, log in, verify an email address, reset a password. These endpoints need no credentials.',
+  },
+  { name: 'Account', description: 'Your account settings. These endpoints need a session token.' },
+  {
+    name: 'API keys',
+    description: 'Long-lived credentials for programs and OpenAI SDKs. Managing them needs a session token.',
+  },
+  { name: 'Machines', description: 'Register the machines that run `n-dexed serve`, and watch their status.' },
+  { name: 'Usage', description: 'Token usage per machine and per account. Days and hours are UTC.' },
+  { name: 'Inference', description: 'OpenAI-compatible endpoints. Each request runs on one of your machines.' },
+  { name: 'Service', description: 'Health and metadata of the control plane itself.' },
+] as const;
+
+type Tag = (typeof TAGS)[number]['name'];
+
+export interface DocumentedResponse {
+  description: string;
+  /** Schema of a JSON body. */
+  schema?: z.ZodType;
+  headers?: Record<string, Header>;
+  /** Other media types, such as an event stream. */
+  content?: Record<string, OpenAPIV3.MediaTypeObject>;
+}
+
+export interface Operation {
+  method: Method;
+  /** OpenAPI path template: /v1/machines/{id}. */
+  path: string;
+  operationId: string;
+  tag: Tag;
+  summary: string;
+  description?: string;
+  /** none, session token only, or session token or API key. */
+  auth: 'none' | 'session' | 'any';
+  pathParams?: Record<string, string>;
+  query?: OpenAPIV3.ParameterObject[];
+  body?: {
+    schema: z.ZodType;
+    required?: boolean;
+    examples: Record<string, { summary?: string; value: unknown }>;
+  };
+  /** By status code, or "default" for errors relayed from a machine. */
+  responses: Record<string, DocumentedResponse>;
+}
+
+const retryAfter: Header = { description: 'Seconds to wait before trying again.', schema: { type: 'integer' } };
+
+function error(description: string, headers?: Record<string, Header>): DocumentedResponse {
+  return { description, schema: S.ErrorBody, ...(headers ? { headers } : {}) };
+}
+
+const invalid = error('The request is invalid. `error.message` names the field and the problem.');
+const unauthenticated = error('The credentials are missing, invalid or expired (`invalid_credentials`).', {
+  'WWW-Authenticate': { description: 'Bearer realm="n-dexed-cloud"', schema: { type: 'string' } },
+});
+const sessionOnly = error('An API key was sent, but this endpoint needs a session token.');
+const emailUnavailable = error('The email could not be sent (`email_unavailable`). Try again after `Retry-After` seconds.', {
+  'retry-after': { description: 'Seconds to wait.', schema: { type: 'integer' } },
+});
+const machineNotFound = error('No machine with this id in your account (`not_found`).');
+const rateLimited = error('Too many attempts (`rate_limited`). Try again after `Retry-After` seconds.', {
+  'Retry-After': retryAfter,
+});
+
+const PEM_CA = '-----BEGIN CERTIFICATE-----\nMIIB…\n-----END CERTIFICATE-----';
+const machineParam = { id: 'The machine id, such as `mach_3f9c0a1b7d2e4c5f6a7b`.' };
+const requestId = 'The request id, from the `x-request-id` response header, such as `req_8e7d6c5b4a3928170615`.';
+const requestNotFound = error('No request with this id in your account (`not_found`). Records are kept for a limited time.');
+
+/** 30000 → "30 seconds", 600000 → "10 minutes". */
+function duration(ms: number): string {
+  return ms >= 60_000 && ms % 60_000 === 0 ? `${ms / 60_000} minutes` : `${Math.round(ms / 1000)} seconds`;
+}
+
+/** Builds query parameters from a zod schema; every field needs a description. */
+function queryParams<T extends z.ZodObject>(
+  schema: T,
+  descriptions: Record<keyof T['shape'] & string, string>,
+): OpenAPIV3.ParameterObject[] {
+  const json = toJsonSchema(schema, 'input');
+  const required = new Set(json.required ?? []);
+  return Object.entries(json.properties ?? {}).map(([name, s]) => ({
+    name,
+    in: 'query',
+    required: required.has(name),
+    description: (descriptions as Record<string, string>)[name],
+    schema: s as Schema,
+  }));
+}
+
+export function buildOperations(config: Config): Operation[] {
+  const proxied: Record<string, Header> = {
+    'x-ndexed-machine-id': { description: 'The machine that answered.', schema: { type: 'string' } },
+    'x-request-id': { description: 'The request id, as in its usage record.', schema: { type: 'string' } },
+  };
+  const inferenceErrors: Record<string, DocumentedResponse> = {
+    '401': unauthenticated,
+    '404': error(
+      'No machine of yours serves the requested model (`model_not_found`). The message lists the models that are available.',
+    ),
+    '502': error(
+      `No machine could complete the request after ${config.maxUpstreamAttempts} tries (\`machine_failed\`), ` +
+        'or the machine\'s answer could not be read (`upstream_error`). The message has the last machine\'s error.',
+    ),
+    '503': error(
+      'No machine can take the request: `no_machines` (none registered and enabled), `no_machine_online`, ' +
+        `\`machines_busy\` (all busy for ${duration(config.queueTimeoutMs)}), or \`credentials_unavailable\`.`,
+      { 'Retry-After': retryAfter },
+    ),
+    '504': error(`The machine did not finish within ${duration(config.upstreamTimeoutMs)} (\`machine_timeout\`).`),
+    default: error(
+      'An error from the machine itself, passed on with its status code: for example 400 when `messages` is empty.',
+    ),
+  };
+  const sse = (example: string): OpenAPIV3.MediaTypeObject => ({
+    schema: {
+      type: 'string',
+      description: 'Server-sent events. Each `data:` line holds one JSON chunk; the stream ends with `data: [DONE]`.',
+    },
+    example,
+  });
+
+  return [
+    // ---- auth ----
+    {
+      method: 'post',
+      path: '/v1/auth/signup',
+      operationId: 'signup',
+      tag: 'Auth',
+      summary: 'Create an account',
+      description:
+        'Creates an account and returns a session token for it, so there is no need to log in after. A link to verify ' +
+        'the address is emailed to it: creating API keys and registering machines need a verified address.',
+      auth: 'none',
+      body: {
+        schema: SignupInput,
+        examples: { signup: { value: { email: 'ada@example.com', password: 'correct horse battery', name: 'Ada' } } },
+      },
+      responses: {
+        '201': { description: 'The account, and a session token.', schema: S.AuthResult },
+        '400': invalid,
+        '409': error('An account with this email exists (`email_taken`).'),
+        '429': rateLimited,
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/auth/login',
+      operationId: 'login',
+      tag: 'Auth',
+      summary: 'Log in',
+      description:
+        `Returns a new session token, valid for ${config.sessionTtlSeconds / 3600} hours. Limited to ` +
+        `${config.loginsPerMinutePerIp} attempts per minute per IP address and ${LOGIN_ATTEMPTS_PER_EMAIL.limit} per ` +
+        `${LOGIN_ATTEMPTS_PER_EMAIL.windowMs / 60_000} minutes per email.`,
+      auth: 'none',
+      body: { schema: LoginInput, examples: { login: { value: { email: 'ada@example.com', password: 'correct horse battery' } } } },
+      responses: {
+        '200': { description: 'The account, and a session token.', schema: S.AuthResult },
+        '400': invalid,
+        '401': error('Wrong email or password.'),
+        '429': rateLimited,
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/auth/verify-email',
+      operationId: 'verifyEmail',
+      tag: 'Auth',
+      summary: 'Verify an email address',
+      description:
+        'Confirms the address an emailed link was sent to: the account\'s own address, or the new one it is changing ' +
+        `to (which then replaces the old one, and the old address is told). Links work once, for ` +
+        `${config.emailVerificationTtlHours} hours. The page at \`/verify-email\` sends this request when the link is opened.`,
+      auth: 'none',
+      body: { schema: VerifyEmailInput, examples: { verify: { value: { token: 'Zm9vYmFyYmF6cXV1eGNvcmdlZ3JhdWx0Z2FycGx5d2Fs' } } } },
+      responses: {
+        '200': { description: 'The account, now verified.', schema: S.AccountResult },
+        '400': error('The link is invalid, has expired or was already used (`invalid_token`), or the body is invalid.'),
+        '409': error('Another account has taken the new address since the link was sent (`email_taken`).'),
+        '429': rateLimited,
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/auth/password-reset',
+      operationId: 'requestPasswordReset',
+      tag: 'Auth',
+      summary: 'Ask for a password reset',
+      description:
+        'Emails a link to choose a new password, if an account uses the address. The answer is the same either way. ' +
+        `The link works once, for ${duration(config.passwordResetTtlMinutes * 60_000)}. Limited to ` +
+        `${config.passwordResetsPerHourPerIp} requests per hour per IP address and ${PASSWORD_RESETS_PER_EMAIL.limit} per hour per address.`,
+      auth: 'none',
+      body: { schema: PasswordResetInput, examples: { reset: { value: { email: 'ada@example.com' } } } },
+      responses: {
+        '202': { description: 'Accepted: if an account uses the address, the email is on its way.', schema: S.PasswordResetAccepted },
+        '400': invalid,
+        '429': rateLimited,
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/auth/password-reset/confirm',
+      operationId: 'confirmPasswordReset',
+      tag: 'Auth',
+      summary: 'Choose a new password',
+      description:
+        'Sets a new password with the token from a reset link, ends every session of the account, and returns a new ' +
+        'one. It also verifies the address, since the link reached it. The link stops working if the password or the ' +
+        'address changes first. A notice is emailed to the account.',
+      auth: 'none',
+      body: {
+        schema: PasswordResetConfirmInput,
+        examples: { confirm: { value: { token: 'Zm9vYmFyYmF6cXV1eGNvcmdlZ3JhdWx0Z2FycGx5d2Fs', password: 'battery staple horse correct' } } },
+      },
+      responses: {
+        '200': { description: 'The account, and a new session token.', schema: S.AuthResult },
+        '400': error('The link is invalid, has expired or was already used (`invalid_token`), or the password is too short.'),
+        '429': rateLimited,
+      },
+    },
+
+    // ---- account ----
+    {
+      method: 'get',
+      path: '/v1/account',
+      operationId: 'getAccount',
+      tag: 'Account',
+      summary: 'Get your account',
+      auth: 'session',
+      responses: { '200': { description: 'The account.', schema: S.Account }, '401': unauthenticated, '403': sessionOnly },
+    },
+    {
+      method: 'patch',
+      path: '/v1/account',
+      operationId: 'updateAccount',
+      tag: 'Account',
+      summary: 'Change your name or email',
+      description:
+        'Send the fields to change. Changing the email needs the current password, as `currentPassword`. The new ' +
+        'address is emailed a link and shows as `pendingEmail`; the account keeps its current address until the link ' +
+        'is opened. Sending the current address cancels a change in progress.',
+      auth: 'session',
+      body: {
+        schema: UpdateAccountInput,
+        examples: {
+          name: { summary: 'Change the name', value: { name: 'Ada Lovelace' } },
+          email: { summary: 'Change the email', value: { email: 'ada@lovelace.dev', currentPassword: 'correct horse battery' } },
+        },
+      },
+      responses: {
+        '200': { description: 'The updated account.', schema: S.Account },
+        '400': error('Nothing to change, or a field is invalid.'),
+        '401': error('The credentials are invalid, or `currentPassword` is missing or wrong.'),
+        '403': sessionOnly,
+        '409': error('Another account has this email (`email_taken`).'),
+        '503': emailUnavailable,
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/account/verification-email',
+      operationId: 'resendVerificationEmail',
+      tag: 'Account',
+      summary: 'Send the verification email again',
+      description:
+        'Sends a new link to the address waiting to be confirmed: `pendingEmail` if there is one, otherwise `email`. ' +
+        `Earlier links keep working until they expire. Up to ${VERIFICATION_EMAILS_PER_ACCOUNT.limit} per hour.`,
+      auth: 'session',
+      responses: {
+        '202': { description: 'Sent.', schema: S.VerificationEmailSent },
+        '401': unauthenticated,
+        '403': sessionOnly,
+        '409': error('The address is verified and no change is waiting (`already_verified`).'),
+        '429': rateLimited,
+        '503': emailUnavailable,
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/account/password',
+      operationId: 'changePassword',
+      tag: 'Account',
+      summary: 'Change your password',
+      description:
+        'Ends every other session of the account. Use the session token in the response from now on. A notice is ' +
+        'emailed to the account.',
+      auth: 'session',
+      body: {
+        schema: ChangePasswordInput,
+        examples: {
+          change: { value: { currentPassword: 'correct horse battery', newPassword: 'battery staple horse correct' } },
+        },
+      },
+      responses: {
+        '200': { description: 'The account, and a new session token.', schema: S.AuthResult },
+        '400': invalid,
+        '401': error('The credentials are invalid, or `currentPassword` is wrong.'),
+        '403': sessionOnly,
+      },
+    },
+    {
+      method: 'delete',
+      path: '/v1/account',
+      operationId: 'deleteAccount',
+      tag: 'Account',
+      summary: 'Delete your account',
+      description:
+        'Deletes the account with its API keys, machines, machine credentials and usage history. This cannot be undone.',
+      auth: 'session',
+      body: { schema: DeleteAccountInput, examples: { confirm: { value: { password: 'correct horse battery' } } } },
+      responses: {
+        '204': { description: 'Deleted.' },
+        '400': invalid,
+        '401': error('The credentials are invalid, or the password is wrong.'),
+        '403': sessionOnly,
+      },
+    },
+
+    // ---- API keys ----
+    {
+      method: 'post',
+      path: '/v1/account/api-keys',
+      operationId: 'createApiKey',
+      tag: 'API keys',
+      summary: 'Create an API key',
+      description:
+        'The key is in `key`, and is shown only in this response. An API key can call the machine, usage and ' +
+        `inference endpoints. An account can have up to ${config.maxApiKeysPerAccount} keys. Needs a verified email address.`,
+      auth: 'session',
+      body: { schema: CreateKeyInput, examples: { create: { value: { name: 'ci-pipeline' } } } },
+      responses: {
+        '201': { description: 'The new key.', schema: S.CreatedApiKey },
+        '400': error(`A field is invalid, or the account has ${config.maxApiKeysPerAccount} keys already (\`api_key_limit\`).`),
+        '401': unauthenticated,
+        '403': error('An API key was sent instead of a session token, or the email address is not verified yet (`email_not_verified`).'),
+      },
+    },
+    {
+      method: 'get',
+      path: '/v1/account/api-keys',
+      operationId: 'listApiKeys',
+      tag: 'API keys',
+      summary: 'List API keys',
+      description: 'Oldest first. Only the first characters of each key are shown.',
+      auth: 'session',
+      responses: { '200': { description: 'The keys.', schema: S.ApiKeyList }, '401': unauthenticated, '403': sessionOnly },
+    },
+    {
+      method: 'delete',
+      path: '/v1/account/api-keys/{keyId}',
+      operationId: 'deleteApiKey',
+      tag: 'API keys',
+      summary: 'Delete an API key',
+      description: 'The key stops working at once on this server, and within 30 seconds everywhere.',
+      auth: 'session',
+      pathParams: { keyId: 'The key id, such as `key_0a1b2c3d4e5f60718293`.' },
+      responses: {
+        '204': { description: 'Deleted.' },
+        '401': unauthenticated,
+        '403': sessionOnly,
+        '404': error('No API key with this id in your account (`not_found`).'),
+      },
+    },
+
+    // ---- machines ----
+    {
+      method: 'post',
+      path: '/v1/machines',
+      operationId: 'registerMachine',
+      tag: 'Machines',
+      summary: 'Register a machine',
+      description:
+        'Registers a machine running `n-dexed serve` and checks it at once. If the check passes, `status` is `online` and ' +
+        '`models` lists what it serves; if not, `health.lastError` says why, and the machine is checked again in the background.\n\n' +
+        'The control plane connects to the machine, so it must be reachable from the internet over HTTPS. ' +
+        'Authenticate with a client certificate (what `n-dexed install` and `n-dexed keys add n-dexed-cloud` set up) ' +
+        'or with a bearer key. Secrets are stored encrypted and never returned.\n\n' +
+        `An account can register up to ${config.maxMachinesPerAccount} machines.`,
+      auth: 'any',
+      body: {
+        schema: RegisterInput,
+        examples: {
+          mtls: {
+            summary: 'Client certificate (recommended)',
+            value: {
+              name: 'studio',
+              endpoint: 'https://gpu.example.com:9001',
+              auth: {
+                type: 'mtls',
+                caCert: PEM_CA,
+                clientCert: '-----BEGIN CERTIFICATE-----\nMIIB…\n-----END CERTIFICATE-----',
+                clientKey: '-----BEGIN PRIVATE KEY-----\nMIGH…\n-----END PRIVATE KEY-----',
+              },
+            },
+          },
+          bearer: {
+            summary: 'Bearer key, generated',
+            value: { name: 'laptop', endpoint: 'https://laptop.example.com:9001', auth: { type: 'bearer', caCert: PEM_CA } },
+          },
+        },
+      },
+      responses: {
+        '201': {
+          description:
+            'The machine, after its first check. With a generated bearer key, also `machineApiKey`: start n-dexed with ' +
+            '`NDEXED_API_KEY` set to it.',
+          schema: S.RegisteredMachine,
+        },
+        '400': error(
+          'A field is invalid: for example, the endpoint is not https or not public (`invalid_endpoint`), ' +
+            'or a certificate or key cannot be read, has expired, or does not match.',
+        ),
+        '401': unauthenticated,
+        '403': error('Sent with a session token, and the email address is not verified yet (`email_not_verified`).'),
+        '409': error(`The account has ${config.maxMachinesPerAccount} machines already (\`machine_limit\`).`),
+      },
+    },
+    {
+      method: 'get',
+      path: '/v1/machines',
+      operationId: 'listMachines',
+      tag: 'Machines',
+      summary: 'List machines',
+      description: 'Oldest first. Deleted machines are left out.',
+      auth: 'any',
+      responses: { '200': { description: 'The machines.', schema: S.MachineList }, '401': unauthenticated },
+    },
+    {
+      method: 'get',
+      path: '/v1/machines/{id}',
+      operationId: 'getMachine',
+      tag: 'Machines',
+      summary: 'Get a machine',
+      auth: 'any',
+      pathParams: machineParam,
+      responses: { '200': { description: 'The machine.', schema: S.Machine }, '401': unauthenticated, '404': machineNotFound },
+    },
+    {
+      method: 'patch',
+      path: '/v1/machines/{id}',
+      operationId: 'updateMachine',
+      tag: 'Machines',
+      summary: 'Change a machine',
+      description:
+        'Send the fields to change. A new endpoint or new credentials take the machine out of rotation until a check ' +
+        'with them passes; the check runs at once.',
+      auth: 'any',
+      pathParams: machineParam,
+      body: {
+        schema: UpdateInput,
+        examples: {
+          disable: { summary: 'Take out of rotation', value: { enabled: false } },
+          move: { summary: 'New address', value: { endpoint: 'https://gpu2.example.com:9001' } },
+        },
+      },
+      responses: {
+        '200': { description: 'The machine, checked again if it was reconnected.', schema: S.UpdatedMachine },
+        '400': error('Nothing to change, or a field is invalid.'),
+        '401': unauthenticated,
+        '404': machineNotFound,
+      },
+    },
+    {
+      method: 'delete',
+      path: '/v1/machines/{id}',
+      operationId: 'deleteMachine',
+      tag: 'Machines',
+      summary: 'Delete a machine',
+      description:
+        'The machine receives no more requests and its credentials are erased. Its usage history stays readable. ' +
+        'To also cut it off on the machine, run `n-dexed keys revoke n-dexed-cloud` there.',
+      auth: 'any',
+      pathParams: machineParam,
+      responses: { '204': { description: 'Deleted.' }, '401': unauthenticated, '404': machineNotFound },
+    },
+    {
+      method: 'post',
+      path: '/v1/machines/{id}/check',
+      operationId: 'checkMachine',
+      tag: 'Machines',
+      summary: 'Check a machine now',
+      description:
+        'Runs a health check (`GET /v1/models` on the machine) and returns the result. Use it to bring a machine back ' +
+        `online at once after fixing it, instead of waiting for the background check (every ${duration(config.healthCheckIntervalMs)} ` +
+        'while online, backing off to every 5 minutes while offline).',
+      auth: 'any',
+      pathParams: machineParam,
+      responses: {
+        '200': { description: 'The machine after the check.', schema: S.Machine },
+        '401': unauthenticated,
+        '404': machineNotFound,
+      },
+    },
+
+    // ---- usage ----
+    {
+      method: 'get',
+      path: '/v1/machines/{id}/usage',
+      operationId: 'getMachineUsage',
+      tag: 'Usage',
+      summary: 'Usage of a machine',
+      description: 'Totals for the range, and one bucket per day or hour that had requests. Works for deleted machines too.',
+      auth: 'any',
+      pathParams: machineParam,
+      query: queryParams(UsageQuery, {
+        granularity: 'Bucket size.',
+        from: 'First UTC day, inclusive. Default: 30 days before `to` by day, or the day before `to` by hour.',
+        to: 'Last UTC day, inclusive. Default: today. The range can span up to 400 days by day, or 31 by hour.',
+      }),
+      responses: {
+        '200': { description: 'The usage.', schema: S.MachineUsage },
+        '400': error('A date is invalid, `from` is after `to`, or the range is too long.'),
+        '401': unauthenticated,
+        '404': machineNotFound,
+      },
+    },
+    {
+      method: 'get',
+      path: '/v1/machines/{id}/requests',
+      operationId: 'listMachineRequests',
+      tag: 'Usage',
+      summary: 'Requests served by a machine',
+      description: `One record per request, newest first. Records are kept for ${config.usageRecordTtlDays} days.`,
+      auth: 'any',
+      pathParams: machineParam,
+      query: queryParams(RequestsQuery, {
+        limit: 'Records per page.',
+        cursor: 'The `nextCursor` of the previous page.',
+      }),
+      responses: {
+        '200': { description: 'A page of records.', schema: S.RequestList },
+        '400': invalid,
+        '401': unauthenticated,
+        '404': machineNotFound,
+      },
+    },
+    {
+      method: 'get',
+      path: '/v1/requests/{requestId}',
+      operationId: 'getRequest',
+      tag: 'Usage',
+      summary: 'Get a request',
+      description:
+        'The usage record of one proxied request. Its id is in the `x-request-id` header of the response. The record is ' +
+        'written as the request ends; a lookup made at once waits briefly for it.',
+      auth: 'any',
+      pathParams: { requestId },
+      responses: {
+        '200': { description: 'The record.', schema: S.RequestRecord },
+        '401': unauthenticated,
+        '404': requestNotFound,
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/requests/{requestId}/usage',
+      operationId: 'reportRequestUsage',
+      tag: 'Usage',
+      summary: 'Report the tokens a request used',
+      description:
+        'Records how many tokens a request used, when the machine did not say: for example, a stream that the client ' +
+        'left early is recorded with `usageReported: false`, no prompt tokens and an estimate of the completion tokens. ' +
+        'The reported counts replace those in the record, and every total that included them is corrected: the ' +
+        'machine\'s hourly, daily and lifetime totals and the account\'s daily totals.\n\n' +
+        'Reporting again replaces the previous report, and repeating it changes nothing. Counts that the machine sent ' +
+        'in its response cannot be replaced (`409`). The machine receives the request id in the `x-request-id` header, ' +
+        'so software beside it can report for it.',
+      auth: 'any',
+      pathParams: { requestId },
+      body: {
+        schema: ReportUsageInput,
+        examples: { report: { value: { promptTokens: 412, completionTokens: 37 } } },
+      },
+      responses: {
+        '200': { description: 'The record, with the reported counts.', schema: S.RequestRecord },
+        '400': invalid,
+        '401': unauthenticated,
+        '404': requestNotFound,
+        '409': error(
+          'The machine reported different counts for this request itself (`usage_already_reported`), or other ' +
+            'reports for it kept changing it (`concurrent_update`).',
+        ),
+      },
+    },
+    {
+      method: 'get',
+      path: '/v1/usage',
+      operationId: 'getAccountUsage',
+      tag: 'Usage',
+      summary: 'Usage of your account',
+      description: "Daily totals for all your machines, and each machine's share of the range.",
+      auth: 'any',
+      query: queryParams(AccountUsageQuery, {
+        from: 'First UTC day, inclusive. Default: 30 days before `to`.',
+        to: 'Last UTC day, inclusive. Default: today. The range can span up to 400 days.',
+      }),
+      responses: {
+        '200': { description: 'The usage.', schema: S.AccountUsage },
+        '400': error('A date is invalid, `from` is after `to`, or the range is too long.'),
+        '401': unauthenticated,
+      },
+    },
+
+    // ---- inference ----
+    {
+      method: 'post',
+      path: '/v1/chat/completions',
+      operationId: 'createChatCompletion',
+      tag: 'Inference',
+      summary: 'Create a chat completion',
+      description:
+        'OpenAI-compatible. The request goes to one of your machines that is online, serves `model` and is idle; ' +
+        `if all are busy, it waits up to ${duration(config.queueTimeoutMs)}. The body is passed to the machine as is, ` +
+        'and the machine (n-dexed) validates it.\n\n' +
+        'With `"stream": true` the answer arrives as server-sent events while it is generated.',
+      auth: 'any',
+      body: {
+        schema: S.ChatCompletionRequest,
+        examples: {
+          chat: {
+            summary: 'Answer at once',
+            value: { model: 'auto', messages: [{ role: 'user', content: 'Write a haiku about GPUs.' }], max_tokens: 128 },
+          },
+          stream: {
+            summary: 'Stream the answer',
+            value: {
+              messages: [
+                { role: 'system', content: 'You are terse.' },
+                { role: 'user', content: 'Name three prime numbers.' },
+              ],
+              stream: true,
+              stream_options: { include_usage: true },
+            },
+          },
+        },
+      },
+      responses: {
+        '200': {
+          description: 'The completion, as JSON, or as an event stream of `ChatCompletionChunk` objects with `stream: true`.',
+          schema: S.ChatCompletion,
+          headers: proxied,
+          content: {
+            'text/event-stream': sse(
+              'data: {"id":"chatcmpl-4f1c","object":"chat.completion.chunk","created":1765540800,"model":"qwen2.5-0.5b","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}\n\n' +
+                'data: {"id":"chatcmpl-4f1c","object":"chat.completion.chunk","created":1765540800,"model":"qwen2.5-0.5b","choices":[{"index":0,"delta":{"content":"2, 3, 5"},"finish_reason":null}]}\n\n' +
+                'data: {"id":"chatcmpl-4f1c","object":"chat.completion.chunk","created":1765540800,"model":"qwen2.5-0.5b","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
+                'data: [DONE]\n\n',
+            ),
+          },
+        },
+        '400': error('The body is not a JSON object, or the machine rejected it: for example `messages` is empty.'),
+        ...inferenceErrors,
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/completions',
+      operationId: 'createCompletion',
+      tag: 'Inference',
+      summary: 'Create a text completion',
+      description:
+        'OpenAI-compatible, for a raw prompt without a chat template. Routed like chat completions. ' +
+        'With `"stream": true` the answer arrives as server-sent events.',
+      auth: 'any',
+      body: {
+        schema: S.CompletionRequest,
+        examples: { complete: { value: { prompt: 'The capital of France is', max_tokens: 8 } } },
+      },
+      responses: {
+        '200': {
+          description: 'The completion, as JSON, or as an event stream with `stream: true`.',
+          schema: S.Completion,
+          headers: proxied,
+          content: {
+            'text/event-stream': sse(
+              'data: {"id":"cmpl-9a2b","object":"text_completion","created":1765540800,"model":"qwen2.5-0.5b","choices":[{"index":0,"text":" Paris","logprobs":null,"finish_reason":null}]}\n\n' +
+                'data: [DONE]\n\n',
+            ),
+          },
+        },
+        '400': error('The body is not a JSON object, or the machine rejected it: for example `prompt` is missing.'),
+        ...inferenceErrors,
+      },
+    },
+    {
+      method: 'get',
+      path: '/v1/models',
+      operationId: 'listModels',
+      tag: 'Inference',
+      summary: 'List models',
+      description: 'The models your enabled, online machines serve, with how many machines serve each.',
+      auth: 'any',
+      responses: { '200': { description: 'The models.', schema: S.ModelList }, '401': unauthenticated },
+    },
+
+    // ---- service ----
+    {
+      method: 'get',
+      path: '/healthz',
+      operationId: 'health',
+      tag: 'Service',
+      summary: 'Health check',
+      description: 'For the load balancer. It does not touch the database.',
+      auth: 'none',
+      responses: {
+        '200': { description: 'Serving.', schema: S.Health },
+        '503': { description: 'Shutting down: requests in progress are finishing.', schema: S.Health },
+      },
+    },
+    {
+      method: 'get',
+      path: '/',
+      operationId: 'serviceInfo',
+      tag: 'Service',
+      summary: 'Service information',
+      description: 'The service name, where the documentation is, and a list of endpoints.',
+      auth: 'none',
+      responses: { '200': { description: 'About the service.', schema: S.ServiceInfo } },
+    },
+  ];
+}
+
+// ---- the document ----
+
+function overview(config: Config): string {
+  const mib = config.maxBodyBytes / 1024 / 1024;
+  return `Run a language model on your own machine with \`n-dexed serve\`, register the machine here, and send \
+OpenAI-compatible requests to this API. Each request runs on one of your machines that is online, serves the \
+requested model and is idle. Token usage is recorded per machine.
+
+## Quick start
+
+1. Create an account at [/signup](/signup), or with \`POST /v1/auth/signup\`. The response has a session token. \
+Open the link emailed to you to verify the address.
+2. Create an API key with \`POST /v1/account/api-keys\`, for programs and SDKs. It is shown once.
+3. Register a machine with \`POST /v1/machines\`. It must be reachable from the internet over HTTPS. \
+\`"status": "online"\` means it is ready; otherwise \`health.lastError\` says why.
+4. Send requests to \`POST /v1/chat/completions\`, or use an OpenAI SDK:
+
+\`\`\`python
+from openai import OpenAI
+
+client = OpenAI(base_url="https://<this host>/v1", api_key="ndx_...")
+client.chat.completions.create(
+    model="auto",
+    messages=[{"role": "user", "content": "Hi"}],
+)
+\`\`\`
+
+## Authentication
+
+Send \`Authorization: Bearer <credential>\`.
+
+| Credential | Lasts | Can call |
+| --- | --- | --- |
+| Session token, from sign-up or login | ${config.sessionTtlSeconds / 3600} hours, or until the password changes | Everything |
+| API key (\`ndx_…\`) | Until deleted | Machines, usage and inference |
+
+## Accounts
+
+- Sign-up emails a link to verify the address. API keys and machines need a verified address. The link works for \
+${config.emailVerificationTtlHours} hours; \`POST /v1/account/verification-email\` sends a new one.
+- A new address takes effect when the link sent to it is opened. Until then it shows as \`pendingEmail\`.
+- \`POST /v1/auth/password-reset\` emails a link to choose a new password. It works once, for \
+${duration(config.passwordResetTtlMinutes * 60_000)}, and ends every session.
+- People can do all of this in a browser: [sign up](/signup), [log in](/login), [reset a password](/reset-password).
+
+## Routing
+
+- A machine runs one request at a time. When every suitable machine is busy, a request waits up to \
+${duration(config.queueTimeoutMs)}, then fails with \`503 machines_busy\`.
+- \`model\` picks machines that serve it. \`"auto"\`, or no \`model\`, means any machine.
+- If a machine fails before answering, the request moves to another, up to ${config.maxUpstreamAttempts} in all.
+- A request can run for up to ${duration(config.upstreamTimeoutMs)}.
+- Responses name the machine and the request: \`x-ndexed-machine-id\` and \`x-request-id\`.
+
+## Usage
+
+- Each request is recorded with the token counts its machine reports.
+- If you leave a stream early, completion tokens are estimated and \`usageReported\` is \`false\`. Report the real \
+counts with \`POST /v1/requests/{requestId}/usage\`.
+- Request records are kept ${config.usageRecordTtlDays} days, hourly totals ${config.usageRecordTtlDays * 4} days and \
+daily totals indefinitely. Times are UTC.
+
+## Errors
+
+Errors have OpenAI's shape, so OpenAI SDKs raise them as usual:
+
+\`\`\`json
+{
+  "error": {
+    "message": "machine not found",
+    "type": "not_found_error",
+    "code": "not_found"
+  }
+}
+\`\`\`
+
+| Status | Meaning | Code |
+| --- | --- | --- |
+| 400 | Invalid input. The message names the field. | \`invalid_endpoint\`, \`api_key_limit\`, \`invalid_token\` |
+| 401 | Missing, invalid or expired credentials, or a wrong password | \`invalid_credentials\` |
+| 403 | An API key where a session token is needed, or an email address not verified yet | \`email_not_verified\` |
+| 404 | Not found | \`not_found\`, \`model_not_found\`, \`route_not_found\` |
+| 409 | Conflict | \`email_taken\`, \`already_verified\`, \`machine_limit\`, \`usage_already_reported\`, \`concurrent_update\` |
+| 413, 415 | The body is over ${mib} MiB, or is not JSON | |
+| 429 | Too many attempts or emails. Wait \`Retry-After\` seconds. | \`rate_limited\` |
+| 502 | No machine could complete the request | \`machine_failed\`, \`upstream_error\` |
+| 503 | No machine can take the request now, or an email could not be sent. Wait \`Retry-After\` seconds. | \`no_machines\`, \`no_machine_online\`, \`machines_busy\`, \`credentials_unavailable\`, \`email_unavailable\` |
+| 504 | The machine took too long | \`machine_timeout\` |
+
+Errors from the machine itself, such as \`400\` for an empty \`messages\`, are passed on unchanged.
+
+## Limits
+
+- ${config.signupsPerHourPerIp} sign-ups per hour and ${config.loginsPerMinutePerIp} logins per minute from one IP \
+address, and ${LOGIN_ATTEMPTS_PER_EMAIL.limit} logins per ${LOGIN_ATTEMPTS_PER_EMAIL.windowMs / 60_000} minutes for \
+one email.
+- ${config.passwordResetsPerHourPerIp} password-reset requests per hour from one IP address, and \
+${PASSWORD_RESETS_PER_EMAIL.limit} per hour for one email. ${VERIFICATION_EMAILS_PER_ACCOUNT.limit} verification \
+emails per hour for one account.
+- ${config.maxMachinesPerAccount} machines and ${config.maxApiKeysPerAccount} API keys per account.
+- Request bodies up to ${mib} MiB.`;
+}
+
+const SECURITY: Record<Operation['auth'], OpenAPIV3.SecurityRequirementObject[]> = {
+  none: [],
+  session: [{ session: [] }],
+  any: [{ session: [] }, { apiKey: [] }],
+};
+
+export function buildOpenApiDocument(config: Config): OpenAPIV3.Document {
+  const requests = components(REQUEST_SCHEMAS, 'input');
+  const responses = components(RESPONSE_SCHEMAS, 'output');
+  const clash = Object.keys(requests.schemas).filter((id) => id in responses.schemas);
+  if (clash.length) throw new Error(`schema ids used twice: ${clash.join(', ')}`);
+
+  const ref = (schema: z.ZodType, from: typeof requests): OpenAPIV3.ReferenceObject => {
+    const id = from.ids.get(schema);
+    if (!id) throw new Error('a documented schema is not listed in REQUEST_SCHEMAS or RESPONSE_SCHEMAS');
+    return { $ref: `#/components/schemas/${id}` };
+  };
+
+  const paths: OpenAPIV3.PathsObject = {};
+  for (const op of buildOperations(config)) {
+    const names = [...op.path.matchAll(/\{(\w+)\}/g)].map((m) => m[1]!);
+    const parameters: OpenAPIV3.ParameterObject[] = names.map((name) => {
+      const description = op.pathParams?.[name];
+      if (!description) throw new Error(`${op.operationId}: path parameter ${name} is not described`);
+      return { name, in: 'path', required: true, description, schema: { type: 'string' } };
+    });
+    parameters.push(...(op.query ?? []));
+
+    const operation: OpenAPIV3.OperationObject = {
+      operationId: op.operationId,
+      tags: [op.tag],
+      summary: op.summary,
+      ...(op.description ? { description: op.description } : {}),
+      security: SECURITY[op.auth],
+      ...(parameters.length ? { parameters } : {}),
+      ...(op.body
+        ? {
+            requestBody: {
+              required: op.body.required ?? true,
+              content: { 'application/json': { schema: ref(op.body.schema, requests), examples: op.body.examples } },
+            },
+          }
+        : {}),
+      responses: Object.fromEntries(
+        Object.entries(op.responses).map(([status, r]) => {
+          const content = {
+            ...(r.schema ? { 'application/json': { schema: ref(r.schema, responses) } } : {}),
+            ...r.content,
+          };
+          return [
+            status,
+            {
+              description: r.description,
+              ...(r.headers ? { headers: r.headers } : {}),
+              ...(Object.keys(content).length ? { content } : {}),
+            },
+          ];
+        }),
+      ),
+    };
+    (paths[op.path] ??= {})[op.method] = operation;
+  }
+
+  return {
+    openapi: '3.1.0',
+    info: {
+      title: 'n-dexed cloud API',
+      version: '1.0',
+      description: overview(config),
+    },
+    tags: TAGS.map((t) => ({ ...t })),
+    paths,
+    components: {
+      schemas: { ...requests.schemas, ...responses.schemas },
+      securitySchemes: {
+        session: {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'JWT',
+          description:
+            `A session token from sign-up, login or a password change. It lasts ${config.sessionTtlSeconds / 3600} hours, ` +
+            'or until the password changes, and can call every endpoint.',
+        },
+        apiKey: {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'ndx_…',
+          description:
+            'An API key from POST /v1/account/api-keys. It can call the machine, usage and inference endpoints, ' +
+            'but not account settings or API keys.',
+        },
+      },
+    },
+  };
+}
+
+// ---- zod to JSON Schema ----
+
+/** Removes noise from generated schemas: regexes behind formats, and the safe-integer bounds of int(). */
+function tidy(ctx: { jsonSchema: Record<string, unknown> }) {
+  const s = ctx.jsonSchema;
+  if (s.format && s.pattern) delete s.pattern;
+  if (s.maximum === Number.MAX_SAFE_INTEGER) delete s.maximum;
+  if (s.minimum === Number.MIN_SAFE_INTEGER) delete s.minimum;
+}
+
+function toJsonSchema(schema: z.ZodType, io: 'input' | 'output') {
+  const { $schema: _, ...json } = z.toJSONSchema(schema, { io, override: tidy });
+  return json as { properties?: Record<string, unknown>; required?: string[] };
+}
+
+/** Converts named zod schemas to components that refer to each other by $ref. */
+function components(named: Record<string, z.ZodType>, io: 'input' | 'output') {
+  const registry = z.registry<{ id: string }>();
+  const ids = new Map<z.ZodType, string>();
+  for (const [id, schema] of Object.entries(named)) {
+    registry.add(schema, { id });
+    ids.set(schema, id);
+  }
+  const { schemas: generated } = z.toJSONSchema(registry, {
+    io,
+    uri: (id) => `#/components/schemas/${id}`,
+    override: tidy,
+  });
+  const schemas: Record<string, Schema> = {};
+  for (const [id, s] of Object.entries(generated)) {
+    // Each one is generated as a standalone document; inside OpenAPI it is not.
+    const { $schema: _s, $id: _i, ...rest } = s as Record<string, unknown>;
+    schemas[id] = rest as Schema;
+  }
+  return { ids, schemas };
+}

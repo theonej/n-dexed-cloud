@@ -1,0 +1,181 @@
+// Runtime configuration, read once from the environment at startup.
+
+export interface Config {
+  port: number;
+  host: string;
+  logLevel: string;
+
+  /** DynamoDB table that holds every entity (single-table design). */
+  tableName: string;
+  /** Override the DynamoDB endpoint, for local development and tests. */
+  dynamoEndpoint: string | undefined;
+  awsRegion: string | undefined;
+
+  /** HMAC key for session tokens. At least 32 characters. */
+  jwtSecret: string;
+  sessionTtlSeconds: number;
+
+  /** KMS key that encrypts machine credentials. Required unless localSecretsKey is set. */
+  kmsKeyId: string | undefined;
+  /** 32-byte AES key for machine credentials, for local development only. */
+  localSecretsKey: Buffer | undefined;
+
+  /** Number of proxies in front of the service whose X-Forwarded-For entries are trusted (1 behind an ALB). */
+  trustProxyHops: number;
+
+  /** Allow machine endpoints on private, loopback and CGNAT addresses. Link-local and metadata addresses are always refused. */
+  allowPrivateUpstreams: boolean;
+  /** Allow http:// machine endpoints. Credentials and prompts then cross the network unencrypted. */
+  allowPlaintextUpstreams: boolean;
+
+  /** How long a request waits for an idle machine before it fails with 503. */
+  queueTimeoutMs: number;
+  /** A lease not renewed within this time is considered abandoned (for example, its task died). */
+  leaseTtlMs: number;
+  /** Machines tried for one request when a machine fails before answering. */
+  maxUpstreamAttempts: number;
+  upstreamConnectTimeoutMs: number;
+  /** Upper bound on one proxied request, including generation. */
+  upstreamTimeoutMs: number;
+  /** Largest non-streaming response body accepted from a machine. */
+  maxUpstreamResponseBytes: number;
+  /** Largest request body accepted from clients (n-dexed's own limit is 8 MiB). */
+  maxBodyBytes: number;
+
+  healthCheckEnabled: boolean;
+  healthCheckIntervalMs: number;
+  healthCheckTimeoutMs: number;
+
+  /** Per-request usage records expire after this many days. Hourly rollups keep 4x as long; daily rollups are kept. */
+  usageRecordTtlDays: number;
+
+  /** Node's keep-alive timeout; keep it above the load balancer's idle timeout. */
+  keepAliveTimeoutMs: number;
+  /** Time allowed for in-flight requests to finish after SIGTERM. */
+  shutdownGraceMs: number;
+
+  maxMachinesPerAccount: number;
+  maxApiKeysPerAccount: number;
+
+  /** Sign-ups allowed per client IP per hour, per task. */
+  signupsPerHourPerIp: number;
+  /** Login attempts allowed per client IP per minute, per task. */
+  loginsPerMinutePerIp: number;
+
+  /**
+   * The address people use to reach the service, such as https://api.example.com.
+   * Links in emails point here; it is never taken from a request's Host header.
+   */
+  publicUrl: string | undefined;
+  /** Sender of verification and password-reset emails, such as "n-dexed cloud <no-reply@example.com>". Its domain must be verified in SES. */
+  emailFrom: string | undefined;
+  /** Region of the SES identity, when it differs from awsRegion. */
+  sesRegion: string | undefined;
+  /** SES configuration set for sending events (bounces, complaints), if any. */
+  sesConfigurationSet: string | undefined;
+  /** How long an email verification link works. */
+  emailVerificationTtlHours: number;
+  /** How long a password-reset link works. */
+  passwordResetTtlMinutes: number;
+  /** Password-reset requests allowed per client IP per hour, per task. */
+  passwordResetsPerHourPerIp: number;
+}
+
+type Env = Record<string, string | undefined>;
+
+export function loadConfig(env: Env = process.env): Config {
+  const jwtSecret = required(env, 'JWT_SECRET');
+  if (jwtSecret.length < 32) throw new Error('JWT_SECRET must be at least 32 characters');
+
+  const kmsKeyId = optional(env, 'SECRETS_KMS_KEY_ID');
+  const localKey = optional(env, 'LOCAL_SECRETS_KEY');
+  let localSecretsKey: Buffer | undefined;
+  if (localKey) {
+    localSecretsKey = Buffer.from(localKey, 'base64');
+    if (localSecretsKey.length !== 32) throw new Error('LOCAL_SECRETS_KEY must be 32 bytes, base64-encoded');
+  }
+  if (!kmsKeyId && !localSecretsKey) throw new Error('set SECRETS_KMS_KEY_ID (or LOCAL_SECRETS_KEY for local development)');
+
+  return {
+    port: int(env, 'PORT', 8080),
+    host: env.HOST ?? '0.0.0.0',
+    logLevel: env.LOG_LEVEL ?? 'info',
+    tableName: required(env, 'TABLE_NAME'),
+    dynamoEndpoint: optional(env, 'DYNAMODB_ENDPOINT'),
+    awsRegion: optional(env, 'AWS_REGION'),
+    jwtSecret,
+    sessionTtlSeconds: int(env, 'SESSION_TTL_SECONDS', 12 * 3600),
+    kmsKeyId,
+    localSecretsKey,
+    trustProxyHops: int(env, 'TRUST_PROXY_HOPS', 0),
+    allowPrivateUpstreams: bool(env, 'ALLOW_PRIVATE_UPSTREAMS', false),
+    allowPlaintextUpstreams: bool(env, 'ALLOW_PLAINTEXT_UPSTREAMS', false),
+    queueTimeoutMs: int(env, 'QUEUE_TIMEOUT_MS', 30_000),
+    leaseTtlMs: int(env, 'LEASE_TTL_MS', 60_000),
+    maxUpstreamAttempts: int(env, 'MAX_UPSTREAM_ATTEMPTS', 3),
+    upstreamConnectTimeoutMs: int(env, 'UPSTREAM_CONNECT_TIMEOUT_MS', 5_000),
+    upstreamTimeoutMs: int(env, 'UPSTREAM_TIMEOUT_MS', 10 * 60_000),
+    maxUpstreamResponseBytes: int(env, 'MAX_UPSTREAM_RESPONSE_BYTES', 32 << 20),
+    maxBodyBytes: int(env, 'MAX_BODY_BYTES', 8 << 20),
+    healthCheckEnabled: bool(env, 'HEALTH_CHECK_ENABLED', true),
+    healthCheckIntervalMs: int(env, 'HEALTH_CHECK_INTERVAL_MS', 30_000),
+    healthCheckTimeoutMs: int(env, 'HEALTH_CHECK_TIMEOUT_MS', 5_000),
+    usageRecordTtlDays: int(env, 'USAGE_RECORD_TTL_DAYS', 90),
+    keepAliveTimeoutMs: int(env, 'KEEP_ALIVE_TIMEOUT_MS', 905_000),
+    shutdownGraceMs: int(env, 'SHUTDOWN_GRACE_MS', 110_000),
+    maxMachinesPerAccount: int(env, 'MAX_MACHINES_PER_ACCOUNT', 100),
+    maxApiKeysPerAccount: int(env, 'MAX_API_KEYS_PER_ACCOUNT', 50),
+    signupsPerHourPerIp: int(env, 'SIGNUPS_PER_HOUR_PER_IP', 20),
+    loginsPerMinutePerIp: int(env, 'LOGINS_PER_MINUTE_PER_IP', 30),
+    publicUrl: url(env, 'PUBLIC_URL'),
+    emailFrom: optional(env, 'EMAIL_FROM'),
+    sesRegion: optional(env, 'SES_REGION'),
+    sesConfigurationSet: optional(env, 'SES_CONFIGURATION_SET'),
+    emailVerificationTtlHours: int(env, 'EMAIL_VERIFICATION_TTL_HOURS', 48),
+    passwordResetTtlMinutes: int(env, 'PASSWORD_RESET_TTL_MINUTES', 60),
+    passwordResetsPerHourPerIp: int(env, 'PASSWORD_RESETS_PER_HOUR_PER_IP', 20),
+  };
+}
+
+/** An http(s) origin, with any trailing slash removed. */
+function url(env: Env, name: string): string | undefined {
+  const v = optional(env, name);
+  if (v === undefined) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(v);
+  } catch {
+    throw new Error(`${name} must be a URL such as https://api.example.com, got ${JSON.stringify(v)}`);
+  }
+  if (!/^https?:$/.test(parsed.protocol) || parsed.search || parsed.hash) {
+    throw new Error(`${name} must be an http(s) URL without a query, got ${JSON.stringify(v)}`);
+  }
+  return v.replace(/\/+$/, '');
+}
+
+function optional(env: Env, name: string): string | undefined {
+  const v = env[name]?.trim();
+  return v ? v : undefined;
+}
+
+function required(env: Env, name: string): string {
+  const v = optional(env, name);
+  if (!v) throw new Error(`${name} is required`);
+  return v;
+}
+
+function int(env: Env, name: string, fallback: number): number {
+  const v = optional(env, name);
+  if (v === undefined) return fallback;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0) throw new Error(`${name} must be a non-negative integer, got ${JSON.stringify(v)}`);
+  return n;
+}
+
+function bool(env: Env, name: string, fallback: boolean): boolean {
+  const v = optional(env, name);
+  if (v === undefined) return fallback;
+  if (/^(1|true|yes|on)$/i.test(v)) return true;
+  if (/^(0|false|no|off)$/i.test(v)) return false;
+  throw new Error(`${name} must be true or false, got ${JSON.stringify(v)}`);
+}

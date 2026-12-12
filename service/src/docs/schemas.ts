@@ -1,0 +1,371 @@
+// Response bodies, and the inference request bodies that are relayed to
+// machines, as zod schemas. They are the source of the schemas in the OpenAPI
+// document served at /docs. The view functions are typed against them and the
+// tests check live responses with them, so the documentation cannot quietly
+// drift from what the API returns.
+//
+// Objects the control plane builds are strict (no undocumented fields).
+// Bodies produced by machines are loose: n-dexed may add fields.
+
+import { z } from 'zod';
+
+const timestamp = z.iso.datetime();
+const count = z.number().int().nonnegative();
+
+// ---- errors ----
+
+export const ErrorBody = z.strictObject({
+  error: z.strictObject({
+    message: z.string().meta({ description: 'What went wrong, for people.', examples: ['machine not found'] }),
+    type: z.string().meta({
+      description:
+        'Error category: invalid_request_error, authentication_error, permission_error, not_found_error, ' +
+        'conflict_error, rate_limit_error, upstream_error, service_unavailable or server_error.',
+      examples: ['not_found_error'],
+    }),
+    code: z
+      .string()
+      .nullable()
+      .meta({ description: 'Machine-readable reason, when there is one. See "Errors" above.', examples: ['not_found'] }),
+  }),
+});
+
+// ---- accounts and API keys ----
+
+export const Account = z.strictObject({
+  id: z.string().meta({ examples: ['acct_5d1e2f3a4b5c6d7e8f90'] }),
+  object: z.literal('account'),
+  email: z.string().meta({ description: 'Stored in lower case.', examples: ['ada@example.com'] }),
+  emailVerified: z.boolean().meta({
+    description: 'Whether `email` was confirmed from the link sent to it. Needed to create API keys and register machines.',
+    examples: [true],
+  }),
+  pendingEmail: z.string().nullable().meta({
+    description: 'A new address waiting to be confirmed from the link sent to it. Until then the account keeps `email`.',
+    examples: [null],
+  }),
+  name: z.string().meta({ examples: ['Ada'] }),
+  createdAt: timestamp,
+  updatedAt: timestamp,
+});
+
+export const VerificationEmailSent = z.strictObject({
+  sentTo: z.string().meta({ description: 'Where the link was sent.', examples: ['ada@example.com'] }),
+});
+
+export const PasswordResetAccepted = z.strictObject({ status: z.literal('accepted') });
+
+export const Session = z.strictObject({
+  token: z.string().meta({ description: 'Send as "Authorization: Bearer <token>".', examples: ['eyJhbGciOiJIUzI1NiJ9…'] }),
+  expiresAt: timestamp,
+});
+
+export const AuthResult = z.strictObject({ account: Account, session: Session });
+
+export const AccountResult = z.strictObject({ account: Account });
+
+export const ApiKey = z.strictObject({
+  id: z.string().meta({ examples: ['key_0a1b2c3d4e5f60718293'] }),
+  object: z.literal('api_key'),
+  name: z.string().meta({ examples: ['ci-pipeline'] }),
+  prefix: z.string().meta({ description: 'The first 12 characters of the key, to recognise it.', examples: ['ndx_Qm9vX2Jh'] }),
+  createdAt: timestamp,
+  lastUsedAt: timestamp.nullable().meta({ description: 'Updated at most every 5 minutes.' }),
+});
+
+export const CreatedApiKey = z.strictObject({
+  apiKey: ApiKey,
+  key: z.string().meta({
+    description: 'The key itself. It is shown only in this response: store it now.',
+    examples: ['ndx_Qm9vX2JhcmJhel9xdXV4X2NvcmdlX2dyYXVsdF9nYXJwbHk'],
+  }),
+});
+
+export const ApiKeyList = z.strictObject({ object: z.literal('list'), data: z.array(ApiKey) });
+
+// ---- machines ----
+
+export const Certificate = z.strictObject({
+  subject: z.string().meta({ examples: ['CN=n-dexed CA'] }),
+  fingerprint256: z.string().meta({ examples: ['3B:9F:…:A0'] }),
+  validTo: timestamp,
+});
+
+export const MachineStatus = z.enum(['pending', 'online', 'offline', 'deleted']).meta({
+  examples: ['online'],
+  description:
+    'pending: registered or changed, first check not passed yet. online: passing checks; receives requests. ' +
+    'offline: failed two checks in a row, or failed a request; checked again with back-off. deleted: removed.',
+});
+
+export const Machine = z.strictObject({
+  id: z.string().meta({ examples: ['mach_3f9c0a1b7d2e4c5f6a7b'] }),
+  object: z.literal('machine'),
+  name: z.string().meta({ examples: ['studio'] }),
+  endpoint: z.string().meta({ description: 'Origin of the machine\'s n-dexed server.', examples: ['https://gpu.example.com:9001'] }),
+  enabled: z.boolean().meta({ description: 'A disabled machine receives no requests and no health checks.' }),
+  status: MachineStatus,
+  busy: z.boolean().meta({ description: 'Whether a request holds the machine right now.', examples: [false] }),
+  models: z.array(z.string()).meta({
+    description: 'Models the machine reported at its last successful check.',
+    examples: [['qwen2.5-0.5b']],
+  }),
+  auth: z.strictObject({
+    type: z.enum(['mtls', 'bearer']),
+    caCert: Certificate.nullable().meta({ description: 'The authority trusted for the machine\'s certificate. `null`: public authorities.' }),
+    clientCert: Certificate.nullable().meta({ description: 'The certificate the control plane presents (mtls only).' }),
+  }).meta({ description: 'Public details of the credentials. Secrets are never returned.' }),
+  health: z.strictObject({
+    lastCheckedAt: timestamp.nullable(),
+    lastOnlineAt: timestamp.nullable(),
+    lastError: z.string().nullable().meta({
+      description: 'Why the last check or request failed. null after a check passes.',
+      examples: ['connection refused: is n-dexed serving on that port?'],
+    }),
+    consecutiveFailures: count,
+  }),
+  usage: z
+    .strictObject({
+      requests: count,
+      promptTokens: count,
+      completionTokens: count,
+      totalTokens: count,
+      lastUsedAt: timestamp.nullable(),
+    })
+    .meta({ description: 'Lifetime totals.' }),
+  createdAt: timestamp,
+  updatedAt: timestamp,
+  deletedAt: timestamp.optional(),
+});
+
+export const MachineList = z.strictObject({ object: z.literal('list'), data: z.array(Machine) });
+
+export const RegisteredMachine = z.strictObject({
+  machine: Machine,
+  machineApiKey: z.string().optional().meta({
+    description: 'Only when a bearer key was generated: start n-dexed with `NDEXED_API_KEY` set to it. Shown only once.',
+  }),
+  note: z.string().optional(),
+});
+
+export const UpdatedMachine = z.strictObject({
+  machine: Machine,
+  machineApiKey: z.string().optional().meta({ description: 'Only when new bearer credentials had a key generated. Shown only once.' }),
+});
+
+// ---- usage ----
+
+const totals = {
+  requests: count,
+  errors: count.meta({ description: 'Requests that did not complete: machine errors, broken connections, client disconnects.' }),
+  promptTokens: count,
+  completionTokens: count,
+  totalTokens: count,
+  durationMs: count.meta({ description: 'Sum of request durations. Divide by requests for the average.' }),
+};
+
+export const UsageTotals = z.strictObject(totals);
+
+export const UsageBucket = z.strictObject({
+  period: z.string().meta({ description: 'UTC day (YYYY-MM-DD) or hour (YYYY-MM-DDTHH).', examples: ['2026-12-12'] }),
+  ...totals,
+});
+
+const day = z.string().meta({ examples: ['2026-12-12'] });
+
+export const MachineUsage = z.strictObject({
+  object: z.literal('usage'),
+  machineId: z.string(),
+  granularity: z.enum(['day', 'hour']),
+  from: day,
+  to: day,
+  totals: UsageTotals,
+  buckets: z.array(UsageBucket).meta({ description: 'Periods without requests are left out.' }),
+});
+
+export const RequestOutcome = z.enum(['completed', 'upstream_error', 'upstream_failed', 'client_closed']).meta({
+  description:
+    'completed: the machine answered 2xx and the client got it all. upstream_error: the machine answered with an error. ' +
+    'upstream_failed: the connection to the machine broke or timed out. client_closed: the client disconnected first.',
+});
+
+export const RequestRecord = z.strictObject({
+  requestId: z.string().meta({ examples: ['req_8e7d6c5b4a3928170615'] }),
+  accountId: z.string(),
+  machineId: z.string(),
+  apiKeyId: z.string().optional().meta({ description: 'The API key used, if the request was made with one.' }),
+  model: z.string().optional(),
+  route: z.enum(['chat.completions', 'completions']),
+  stream: z.boolean(),
+  outcome: RequestOutcome,
+  httpStatus: z.number().int().meta({ description: 'Status sent to the client. 499: the client disconnected.' }),
+  promptTokens: count,
+  completionTokens: count,
+  totalTokens: count,
+  usageReported: z.boolean().meta({
+    description:
+      'Whether the token counts are real figures: sent by the machine in its response, or reported later with ' +
+      '`POST /v1/requests/{requestId}/usage`. `false` when the machine sent none, such as when the client disconnected ' +
+      'mid-stream: `completionTokens` then counts streamed chunks (about one token each) and `promptTokens` is 0.',
+  }),
+  reportedAt: timestamp.optional().meta({ description: 'When the counts were last reported with `POST /v1/requests/{requestId}/usage`.' }),
+  startedAt: timestamp,
+  durationMs: count,
+  timeToFirstByteMs: count.optional(),
+});
+
+export const RequestList = z.strictObject({
+  object: z.literal('list'),
+  data: z.array(RequestRecord),
+  nextCursor: z.string().nullable().meta({ description: 'Pass as cursor for the next page. null on the last page.' }),
+});
+
+export const MachineUsageShare = z.strictObject({
+  machineId: z.string(),
+  name: z.string(),
+  status: MachineStatus,
+  ...totals,
+});
+
+export const AccountUsage = z.strictObject({
+  object: z.literal('usage'),
+  from: day,
+  to: day,
+  totals: UsageTotals,
+  daily: z.array(UsageBucket),
+  machines: z.array(MachineUsageShare).meta({
+    description: 'Each machine\'s totals for the range. Deleted machines appear if they served requests in it.',
+  }),
+});
+
+// ---- inference ----
+
+export const Model = z.strictObject({
+  id: z.string().meta({ examples: ['qwen2.5-0.5b'] }),
+  object: z.literal('model'),
+  created: z.number().int().meta({ description: 'Unix time the first machine serving it was registered.' }),
+  owned_by: z.literal('n-dexed'),
+  machines: count.meta({ description: 'How many of your online machines serve it.' }),
+});
+
+export const ModelList = z.strictObject({ object: z.literal('list'), data: z.array(Model) });
+
+const TokenUsage = z.looseObject({ prompt_tokens: count, completion_tokens: count, total_tokens: count });
+const finishReason = z.enum(['stop', 'length']).meta({ description: '`stop`: the model finished or hit a stop sequence. `length`: `max_tokens` reached.' });
+
+export const ChatCompletion = z.looseObject({
+  id: z.string().meta({ examples: ['chatcmpl-4f1c…'] }),
+  object: z.literal('chat.completion'),
+  created: z.number().int(),
+  model: z.string(),
+  choices: z.array(
+    z.looseObject({
+      index: z.number().int(),
+      message: z.looseObject({ role: z.literal('assistant'), content: z.string() }),
+      finish_reason: finishReason,
+    }),
+  ),
+  usage: TokenUsage,
+});
+
+export const ChatCompletionChunk = z.looseObject({
+  id: z.string(),
+  object: z.literal('chat.completion.chunk'),
+  created: z.number().int(),
+  model: z.string(),
+  choices: z
+    .array(
+      z.looseObject({
+        index: z.number().int(),
+        delta: z.looseObject({ role: z.literal('assistant').optional(), content: z.string().optional() }),
+        finish_reason: finishReason.nullable(),
+      }),
+    )
+    .meta({ description: 'One choice; empty in the usage chunk.' }),
+  usage: TokenUsage.optional().meta({ description: 'Only in the last chunk, and only if stream_options.include_usage was set.' }),
+});
+
+export const Completion = z.looseObject({
+  id: z.string().meta({ examples: ['cmpl-9a2b…'] }),
+  object: z.literal('text_completion'),
+  created: z.number().int(),
+  model: z.string(),
+  choices: z.array(
+    z.looseObject({
+      index: z.number().int(),
+      text: z.string(),
+      logprobs: z.null(),
+      finish_reason: finishReason.nullable(),
+    }),
+  ),
+  usage: TokenUsage.optional().meta({ description: 'Always in non-streaming responses.' }),
+});
+
+// Request bodies for the inference endpoints. The control plane does not
+// validate these: it reads model, stream and stream_options and relays the
+// body, and the machine (n-dexed) checks the rest. Unknown fields are ignored.
+
+const generation = {
+  model: z.string().optional().meta({
+    description:
+      'A model id from GET /v1/models: the request goes to a machine serving it. Omit it, or send "auto", to use any machine.',
+    examples: ['qwen2.5-0.5b'],
+  }),
+  stream: z.boolean().default(false).meta({ description: 'Send the answer as server-sent events while it is generated.' }),
+  stream_options: z
+    .looseObject({ include_usage: z.boolean().optional().meta({ description: 'Add a final chunk with token usage.' }) })
+    .optional(),
+  max_tokens: z.number().int().min(1).optional().meta({
+    description: 'Most tokens to generate. Without it, generation goes on until the model stops or its context is full.',
+  }),
+  max_completion_tokens: z.number().int().min(1).optional().meta({ description: 'Same as max_tokens, and takes precedence.' }),
+  temperature: z.number().min(0).max(5).optional(),
+  top_p: z.number().gt(0).max(1).optional(),
+  top_k: z.number().int().min(0).optional().meta({ description: '0 turns it off.' }),
+  min_p: z.number().min(0).max(1).optional(),
+  repeat_penalty: z.number().gt(0).optional().meta({ description: '1 turns it off. Also accepted as repetition_penalty.' }),
+  seed: z.number().int().optional().meta({ description: 'Fixes sampling, for repeatable output. Random by default.' }),
+  stop: z
+    .union([z.string(), z.array(z.string()).max(16)])
+    .optional()
+    .meta({ description: 'Up to 16 sequences that end generation.' }),
+  n: z.literal(1).optional().meta({ description: 'Choices to generate. Only 1 is supported.' }),
+};
+
+export const ChatMessage = z.object({
+  role: z.enum(['system', 'developer', 'user', 'assistant']),
+  content: z
+    .union([z.string(), z.array(z.object({ type: z.literal('text'), text: z.string() })), z.null()])
+    .meta({ description: 'Text, or an array of text parts. Images and tool calls are not supported.' }),
+});
+
+export const ChatCompletionRequest = z.looseObject({
+  ...generation,
+  messages: z.array(ChatMessage).min(1),
+});
+
+export const CompletionRequest = z.looseObject({
+  ...generation,
+  prompt: z.union([z.string(), z.array(z.string()).length(1)]).meta({ description: 'A string, or an array holding one string.' }),
+});
+
+// ---- service ----
+
+export const Health = z.strictObject({
+  status: z.enum(['ok', 'draining']),
+  activeLeases: count.optional().meta({ description: 'Requests this task is serving now.' }),
+});
+
+export const ServiceInfo = z.strictObject({
+  name: z.string(),
+  docs: z.string().meta({ examples: ['/docs'] }),
+  signup: z.string().meta({ description: 'The sign-up page.', examples: ['/signup'] }),
+  login: z.string().meta({ description: 'The log-in page.', examples: ['/login'] }),
+  openapi: z.string().meta({ examples: ['/docs/json'] }),
+  endpoints: z.record(z.string(), z.array(z.string())),
+});
+
+export type AccountView = z.infer<typeof Account>;
+export type ApiKeyView = z.infer<typeof ApiKey>;
+export type MachineView = z.infer<typeof Machine>;
+export type ModelListView = z.infer<typeof ModelList>;

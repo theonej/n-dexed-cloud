@@ -1,0 +1,255 @@
+import { DeleteCommand, GetCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { conflict, notFound } from '../errors.js';
+import { newId, nowIso } from '../util.js';
+import { type Db, batchDelete, failedConditions, isConditionFailed, isTransactionConditionFailed, queryAll } from './client.js';
+import { key, pk } from './table.js';
+
+export interface Account {
+  accountId: string;
+  email: string;
+  name: string;
+  passwordHash: string;
+  /** Bumped on password change; session tokens carry it, so older tokens stop working. */
+  sessionVersion: number;
+  /** When `email` was confirmed from a link sent to it. Absent until then. */
+  emailVerifiedAt?: string | undefined;
+  /** A new address waiting to be confirmed. The account keeps `email` until then. */
+  pendingEmail?: string | undefined;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+export class AccountRepo {
+  constructor(private readonly db: Db) {}
+
+  /** Creates an account. The email is claimed in the same transaction, so it stays unique. */
+  async create(input: { email: string; name: string; passwordHash: string }): Promise<Account> {
+    const now = nowIso();
+    const account: Account = {
+      accountId: newId('acct'),
+      email: normalizeEmail(input.email),
+      name: input.name,
+      passwordHash: input.passwordHash,
+      sessionVersion: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      await this.db.doc.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Put: {
+                TableName: this.db.table,
+                Item: { ...key.account(account.accountId), type: 'account', ...account },
+                ConditionExpression: 'attribute_not_exists(PK)',
+              },
+            },
+            {
+              Put: {
+                TableName: this.db.table,
+                Item: { ...key.email(account.email), type: 'email', accountId: account.accountId },
+                ConditionExpression: 'attribute_not_exists(PK)',
+              },
+            },
+          ],
+        }),
+      );
+    } catch (err) {
+      if (isTransactionConditionFailed(err)) throw conflict('an account with this email already exists', 'email_taken');
+      throw err;
+    }
+    return account;
+  }
+
+  async get(accountId: string): Promise<Account | null> {
+    const out = await this.db.doc.send(
+      new GetCommand({ TableName: this.db.table, Key: key.account(accountId), ConsistentRead: true }),
+    );
+    return out.Item ? toAccount(out.Item) : null;
+  }
+
+  async findByEmail(email: string): Promise<Account | null> {
+    const out = await this.db.doc.send(
+      new GetCommand({ TableName: this.db.table, Key: key.email(normalizeEmail(email)), ConsistentRead: true }),
+    );
+    const accountId = out.Item?.accountId as string | undefined;
+    return accountId ? this.get(accountId) : null;
+  }
+
+  async updateName(accountId: string, name: string): Promise<Account> {
+    try {
+      const out = await this.db.doc.send(
+        new UpdateCommand({
+          TableName: this.db.table,
+          Key: key.account(accountId),
+          UpdateExpression: 'SET #name = :name, updatedAt = :now',
+          ConditionExpression: 'attribute_exists(PK)',
+          ExpressionAttributeNames: { '#name': 'name' },
+          ExpressionAttributeValues: { ':name': name, ':now': nowIso() },
+          ReturnValues: 'ALL_NEW',
+        }),
+      );
+      return toAccount(out.Attributes!);
+    } catch (err) {
+      if (isConditionFailed(err)) throw notFound('account not found');
+      throw err;
+    }
+  }
+
+  /**
+   * Completes a change of address once the new one is confirmed: claims the
+   * new address, releases the old one, and marks the account verified. Fails
+   * with email_taken if another account has claimed the new address since,
+   * and returns null if the account no longer waits for this address.
+   */
+  async confirmEmailChange(account: Account, newEmail: string): Promise<Account | null> {
+    const email = normalizeEmail(newEmail);
+    const now = nowIso();
+    try {
+      await this.db.doc.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Put: {
+                TableName: this.db.table,
+                Item: { ...key.email(email), type: 'email', accountId: account.accountId },
+                ConditionExpression: 'attribute_not_exists(PK)',
+              },
+            },
+            {
+              Delete: {
+                TableName: this.db.table,
+                Key: key.email(account.email),
+                ConditionExpression: 'accountId = :id',
+                ExpressionAttributeValues: { ':id': account.accountId },
+              },
+            },
+            {
+              Update: {
+                TableName: this.db.table,
+                Key: key.account(account.accountId),
+                UpdateExpression: 'SET email = :new, emailVerifiedAt = :now, updatedAt = :now REMOVE pendingEmail',
+                ConditionExpression: 'email = :old AND pendingEmail = :new',
+                ExpressionAttributeValues: { ':new': email, ':old': account.email, ':now': now },
+              },
+            },
+          ],
+        }),
+      );
+    } catch (err) {
+      const failed = failedConditions(err);
+      if (failed.includes(0)) throw conflict('another account uses this email now', 'email_taken');
+      if (failed.length) return null;
+      throw err;
+    }
+    return { ...account, email, emailVerifiedAt: now, pendingEmail: undefined, updatedAt: now };
+  }
+
+  /** Marks `email` confirmed, if the account still uses it; returns null if it does not. */
+  async markEmailVerified(accountId: string, email: string): Promise<Account | null> {
+    const now = nowIso();
+    try {
+      const out = await this.db.doc.send(
+        new UpdateCommand({
+          TableName: this.db.table,
+          Key: key.account(accountId),
+          UpdateExpression: 'SET emailVerifiedAt = if_not_exists(emailVerifiedAt, :now), updatedAt = :now',
+          ConditionExpression: 'email = :email',
+          ExpressionAttributeValues: { ':email': normalizeEmail(email), ':now': now },
+          ReturnValues: 'ALL_NEW',
+        }),
+      );
+      return toAccount(out.Attributes!);
+    } catch (err) {
+      if (isConditionFailed(err)) return null;
+      throw err;
+    }
+  }
+
+  /** Records an address to move to once it is confirmed, or clears it (null). */
+  async setPendingEmail(accountId: string, email: string | null): Promise<Account> {
+    const set = email !== null;
+    try {
+      const out = await this.db.doc.send(
+        new UpdateCommand({
+          TableName: this.db.table,
+          Key: key.account(accountId),
+          UpdateExpression: set ? 'SET pendingEmail = :email, updatedAt = :now' : 'SET updatedAt = :now REMOVE pendingEmail',
+          ConditionExpression: 'attribute_exists(PK)',
+          ExpressionAttributeValues: { ':now': nowIso(), ...(set ? { ':email': normalizeEmail(email) } : {}) },
+          ReturnValues: 'ALL_NEW',
+        }),
+      );
+      return toAccount(out.Attributes!);
+    } catch (err) {
+      if (isConditionFailed(err)) throw notFound('account not found');
+      throw err;
+    }
+  }
+
+  /**
+   * Stores a new password hash and invalidates existing sessions. With
+   * ifSessionVersion, only if the password has not changed since; returns
+   * null if the account is gone or the password has changed.
+   */
+  async setPassword(accountId: string, passwordHash: string, ifSessionVersion?: number): Promise<Account | null> {
+    const check = ifSessionVersion !== undefined;
+    try {
+      const out = await this.db.doc.send(
+        new UpdateCommand({
+          TableName: this.db.table,
+          Key: key.account(accountId),
+          UpdateExpression: 'SET passwordHash = :h, updatedAt = :now ADD sessionVersion :one',
+          ConditionExpression: check ? 'sessionVersion = :v' : 'attribute_exists(PK)',
+          ExpressionAttributeValues: { ':h': passwordHash, ':now': nowIso(), ':one': 1, ...(check ? { ':v': ifSessionVersion } : {}) },
+          ReturnValues: 'ALL_NEW',
+        }),
+      );
+      return toAccount(out.Attributes!);
+    } catch (err) {
+      if (isConditionFailed(err)) return null;
+      throw err;
+    }
+  }
+
+  /** Deletes the account item, its usage rollups and its email claim. */
+  async purge(account: Account): Promise<void> {
+    const keys = await queryAll<{ PK: string; SK: string }>(this.db, {
+      KeyConditionExpression: 'PK = :pk',
+      ExpressionAttributeValues: { ':pk': pk.account(account.accountId) },
+      ProjectionExpression: 'PK, SK',
+    });
+    await batchDelete(this.db, keys);
+    await this.db.doc
+      .send(
+        new DeleteCommand({
+          TableName: this.db.table,
+          Key: key.email(account.email),
+          ConditionExpression: 'accountId = :id',
+          ExpressionAttributeValues: { ':id': account.accountId },
+        }),
+      )
+      .catch((err: unknown) => {
+        if (!isConditionFailed(err)) throw err;
+      });
+  }
+}
+
+function toAccount(item: Record<string, unknown>): Account {
+  return {
+    accountId: item.accountId as string,
+    email: item.email as string,
+    name: item.name as string,
+    passwordHash: item.passwordHash as string,
+    sessionVersion: item.sessionVersion as number,
+    emailVerifiedAt: item.emailVerifiedAt as string | undefined,
+    pendingEmail: item.pendingEmail as string | undefined,
+    createdAt: item.createdAt as string,
+    updatedAt: item.updatedAt as string,
+  };
+}

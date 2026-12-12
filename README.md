@@ -1,0 +1,211 @@
+# n-dexed cloud
+
+The control plane for [n-dexed](../n-dexed): people run language models on their own machines with `n-dexed serve`, register those machines here, and send OpenAI-compatible requests to one URL. Each request goes to one of the account's machines that is online, serves the requested model and is not busy with another request. Token usage is recorded per machine.
+
+| Directory | Contents |
+| --- | --- |
+| [`service/`](service/) | The API: TypeScript, Fastify, DynamoDB. Runs in a container. |
+| [`infra/`](infra/) | AWS CDK app: DynamoDB table, KMS key and secret (data stack); VPC, ALB and Fargate service (service stack). |
+
+## How it works
+
+```
+ OpenAI client ──HTTPS──▶ ALB ──▶ Fargate tasks ──HTTPS / mTLS, via NAT──▶ user machines running n-dexed serve
+                                      │
+                                      ├── DynamoDB: accounts, keys, machines, leases, usage
+                                      └── KMS: encrypts machine credentials
+```
+
+**Routing.** An `n-dexed serve` process has one model and one KV cache, so it generates for one request at a time. The control plane therefore gives each request a *lease* on one machine: a conditional write in DynamoDB (`status = online AND enabled AND no unexpired lease`). Only one caller can win it, however many Fargate tasks are running. The lease is renewed every third of `LEASE_TTL_MS` while the request runs and released when it ends. If a task dies, its leases expire and other tasks reuse the machines.
+
+When all suitable machines are busy, a request waits for up to `QUEUE_TIMEOUT_MS` (30 s), then fails with `503 machines_busy` and `Retry-After`. Among idle machines, the one idle longest is chosen.
+
+**Failover.** Suppose a machine cannot be reached, refuses the credentials, or is busy with requests from outside the control plane (n-dexed's own queue is full). Nothing has reached the client yet, so the request moves to another machine, up to `MAX_UPSTREAM_ATTEMPTS`. An unreachable machine is taken out of rotation at once.
+
+**Health.** Every task runs a health-check loop. A machine whose check is due is claimed with a conditional write, so each check runs once. The check is `GET /v1/models`, which also discovers the model the machine serves. Two failed checks take a machine offline. Offline machines are checked less often, backing off to every 5 minutes, or at once with `POST /v1/machines/:id/check`.
+
+**Usage.** n-dexed reports `usage` in its responses. For streams, the control plane always sets `stream_options.include_usage`, reads the figures from the final chunk, and removes that chunk if the client did not ask for it. Each request is stored as:
+
+- a request record (kept 90 days);
+- hourly (360 days) and daily (kept) rollups for the machine;
+- a daily rollup for the account;
+- lifetime totals on the machine.
+
+Rollups use atomic `ADD`, so concurrent writers from any number of tasks add up correctly. If a client disconnects mid-stream, n-dexed sends no usage. Completion tokens are then estimated from the number of streamed chunks, and the record has `usageReported: false`.
+
+**Reported usage.** The real counts can be sent later with `POST /v1/requests/:id/usage`, using the id from the response's `x-request-id` header. The machine gets the same id in an `x-request-id` request header, so software beside it can report too. One transaction replaces the record's counts and corrects the hourly, daily and lifetime totals by the difference. The transaction only succeeds if the record has not changed since it was read, so concurrent or repeated reports never count twice. Counts that the machine sent in its response cannot be replaced. Records are found by id through a small lookup item (`REQUEST#<id>`), which expires with the record and is deleted with the account.
+
+**Security.**
+- Passwords are hashed with scrypt. Sessions are HS256 JWTs and are revoked by a password change.
+- Email addresses are verified with an emailed link before the account can create API keys or register machines. Links carry a random 256-bit token after `#`, so it never reaches a server or proxy log. Only its SHA-256 hash is stored, with the purpose it was sent for, and it is deleted when used (a conditional delete, so it works once even across tasks). By default verification links last 48 hours and reset links 1 hour.
+- A password-reset request always answers `202`, and the account is looked up after the answer is sent, so neither the answer nor its timing reveals whether an address has an account. A reset link stops working if the password or the address changes first.
+- A new email address takes effect only when a link sent to it is opened. The old address is then told about the change, and the account is told whenever its password changes.
+- API keys are random 256-bit values, stored only as SHA-256 hashes. An API key can call inference, machines and usage, but cannot change account settings or other keys.
+- Machine credentials (a bearer key or an mTLS private key) are encrypted with KMS, bound to their machine by the encryption context, and never returned by the API.
+- Machine endpoints are checked after DNS resolution on every connection. Link-local and metadata addresses (169.254.0.0/16, fd00:ec2::/64) are always refused. Private and loopback addresses are refused unless `ALLOW_PRIVATE_UPSTREAMS` is set. This stops a "machine" from pointing the service at the task metadata endpoint or at internal hosts.
+
+## Connecting a machine
+
+The control plane connects *to* the machine, so the machine must be reachable from the internet on its n-dexed port. Requests come from the NAT gateway addresses in the `EgressIps` stack output, so the port can be opened to those addresses only.
+
+**With client certificates (recommended; what `n-dexed install` sets up):**
+
+```sh
+# On the machine. -hosts adds the public name to the server certificate.
+n-dexed install -hosts gpu.example.com
+n-dexed keys add n-dexed-cloud        # writes ~/.n-dexed/keys/clients/n-dexed-cloud/{ca.crt,client.crt,client.key}
+```
+
+```sh
+D=~/.n-dexed/keys/clients/n-dexed-cloud
+jq -n --arg ca "$(cat $D/ca.crt)" --arg cert "$(cat $D/client.crt)" --arg key "$(cat $D/client.key)" \
+  '{name: "studio", endpoint: "https://gpu.example.com:9001",
+    auth: {type: "mtls", caCert: $ca, clientCert: $cert, clientKey: $key}}' |
+curl -s $API/v1/machines -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' -d @-
+```
+
+To cut the control plane off, run `n-dexed keys revoke n-dexed-cloud` on the machine.
+
+**With a bearer key:** register with `"auth": {"type": "bearer", "caCert": "<ca.crt>"}`. The response has a generated `machineApiKey`, shown only once. Start `n-dexed serve` with `NDEXED_API_KEY` set to it, and with `-tls-cert`/`-tls-key`, so that the key is not sent in plaintext. You can also pass your own `apiKey`. Leave out `caCert` if the machine has a certificate from a public authority.
+
+The response shows right away whether the check passed (`status: "online"`, with `models`). If it failed, `health.lastError` says why: for example "connection refused", "the machine's certificate does not cover this host name", or "the machine rejected the credentials".
+
+## API
+
+The full reference is served by the API itself: a single page at **`/docs`**, rendered from the OpenAPI document, where you can also try requests, and the document itself at `/docs/json` and `/docs/yaml`. Neither needs credentials. The document is built from the zod schemas the handlers validate with ([service/src/docs/](service/src/docs/)), and it quotes the deployment's own limits and timeouts. [test/docs.test.ts](service/test/docs.test.ts) fails if a route is undocumented or a response does not match its schema.
+
+People use the account pages ([service/src/web/account/](service/src/web/account/)), which call the same API:
+
+- **`/signup`**: an email address, a password (at least 10 characters) and its confirmation. Each problem is shown beside its field.
+- **`/login`**, with a link to **`/reset-password`**, which emails a link back to the same page to choose a new password.
+- **`/account`**: verify the address (with a button to send the link again), create the first API key (shown once), and the next steps. It notices when the link was opened in another tab.
+- **`/verify-email`**: where the emailed link leads.
+
+The session is kept for the browser tab, so the docs page's Try it works too. The pages and the docs share a strict content security policy: no inline code, requests only to the same origin, no framing ([service/src/routes/pages.ts](service/src/routes/pages.ts)).
+
+Emails are sent with Amazon SES from `EMAIL_FROM`, and their links point to `PUBLIC_URL` ([service/src/email/](service/src/email/)).
+
+Send a session token or an API key as `Authorization: Bearer <token>`. Errors use OpenAI's shape: `{"error": {"message", "type", "code"}}`.
+
+| Endpoint | Auth | |
+| --- | --- | --- |
+| `POST /v1/auth/signup` | none | `{email, password, name?}` → `{account, session: {token, expiresAt}}`. Passwords need at least 10 characters. Emails a verification link. |
+| `POST /v1/auth/login` | none | `{email, password}` → `{account, session}`. Rate limited per IP and per email. |
+| `POST /v1/auth/verify-email` | none | `{token}` from the emailed link → `{account}`. Verifies the address, or completes an email change. |
+| `POST /v1/auth/password-reset` | none | `{email}` → `202`, whether or not an account uses it. Emails a reset link. |
+| `POST /v1/auth/password-reset/confirm` | none | `{token, password}` → `{account, session}`. Ends every other session. |
+| `GET /v1/account` | session | The account, with `emailVerified` and `pendingEmail`. |
+| `PATCH /v1/account` | session | `{name?, email?, currentPassword?}`. A new email needs `currentPassword` and takes effect when its link is opened. |
+| `POST /v1/account/verification-email` | session | Sends the link again, to the new address if a change is pending. `409` if there is nothing to verify. |
+| `POST /v1/account/password` | session | `{currentPassword, newPassword}`. Ends other sessions; returns a new token. |
+| `DELETE /v1/account` | session | `{password}`. Deletes the account, keys, machines and usage. |
+| `POST /v1/account/api-keys` | session | `{name}` → `{apiKey, key}`. The key is shown only once. Needs a verified address. |
+| `GET /v1/account/api-keys`, `DELETE /v1/account/api-keys/:id` | session | List keys, or revoke one. |
+| `POST /v1/machines` | either | Register: `{name, endpoint, auth, enabled?}`. The machine is checked right away. Needs a verified address. |
+| `GET /v1/machines`, `GET /v1/machines/:id` | either | Status, models, `busy`, health, lifetime usage. |
+| `PATCH /v1/machines/:id` | either | `{name?, endpoint?, auth?, enabled?}`. A new endpoint or new credentials trigger a check. |
+| `DELETE /v1/machines/:id` | either | Removes the machine and erases its credentials. Its usage history stays. |
+| `POST /v1/machines/:id/check` | either | Health check now. |
+| `GET /v1/machines/:id/usage?granularity=day\|hour&from=YYYY-MM-DD&to=YYYY-MM-DD` | either | Rollups and totals. Defaults: last 30 days, or last 2 days by hour. |
+| `GET /v1/machines/:id/requests?limit=&cursor=` | either | Request records, newest first. |
+| `GET /v1/requests/:id` | either | One request record, by the id in the `x-request-id` response header. |
+| `POST /v1/requests/:id/usage` | either | `{promptTokens, completionTokens}`: report what a request used when the machine did not say. Replaces estimates and earlier reports, and corrects all totals. `409` if the machine reported different counts. |
+| `GET /v1/usage?from=&to=` | either | Account totals by day, plus each machine's share of the range. |
+| `POST /v1/chat/completions`, `POST /v1/completions` | either | Proxied to a machine serving `model` (`"auto"` or no model: any machine). The response has `x-ndexed-machine-id`. |
+| `GET /v1/models` | either | Models served by the account's online machines. |
+| `GET /healthz` | none | Load balancer check. Does not touch DynamoDB. |
+| `GET /docs`, `GET /docs/json`, `GET /docs/yaml` | none | API reference page and the OpenAPI 3.1 document. |
+| `GET /signup`, `/login`, `/account`, `/verify-email`, `/reset-password` | none | Account pages. |
+
+OpenAI SDKs work unchanged:
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="https://api.example.com/v1", api_key="ndx_...")
+client.chat.completions.create(model="llama3.2-1b", messages=[{"role": "user", "content": "Hi"}], stream=True)
+```
+
+## Local development
+
+Requires Node 24 or newer. No AWS account is needed: `npm run dev` runs an in-process DynamoDB ([dynalite](https://github.com/architect/dynalite)), which keeps data only while it runs.
+
+```sh
+cd service
+npm install
+npm test                 # 130 tests: unit, HTTP API, proxying, multi-task leasing, mTLS, docs, account pages, email links, usage reports
+npm run dev              # http://127.0.0.1:8080 (docs at /docs, sign-up at /signup), accepts local http:// machines
+```
+
+`npm run dev` sends no email: it prints each message, links included, to the terminal, so a verification or reset link can be opened from there.
+
+The tests run the real app over HTTP against dynalite, with fake n-dexed servers that reproduce its endpoints, usage reporting, bearer and mTLS auth, and its `503 server_busy`. The mTLS tests create certificates with `openssl`. dynalite does not implement `TransactWriteItems`, which sign-up and email changes use, so [test/support/dynamo.ts](service/test/support/dynamo.ts) emulates it for tests and `npm run dev`. Production uses DynamoDB's real transactions.
+
+## Deploying to AWS
+
+Requires Docker (or a compatible builder) on the machine that deploys, to build the arm64 image, plus AWS credentials.
+
+```sh
+cd infra
+npm install
+npx cdk bootstrap                                   # once per account and region
+npx cdk diff
+npx cdk deploy --all \
+  -c certificateArn=arn:aws:acm:REGION:ACCOUNT:certificate/ID \
+  -c 'emailFrom=n-dexed cloud <no-reply@example.com>' \
+  -c publicUrl=https://api.example.com
+```
+
+The sender's domain must be verified in SES. While the SES account is in the sandbox, it can only send to verified addresses, so request production access before real people sign up.
+
+| Context (`-c`) | Default | |
+| --- | --- | --- |
+| `emailFrom` | required | Sender of verification and password-reset emails: `Name <address>` or an address, on a domain verified in SES. The task may send from this address only. |
+| `publicUrl` | the ALB's DNS name | The address people use. Links in emails point to it. Synth warns without it. |
+| `sesRegion` | the stack's region | Region of the SES identity. |
+| `sesConfigurationSet` | none | SES configuration set to send with, for bounce and complaint events. |
+| `certificateArn` | none | ACM certificate for HTTPS. Without it the API is plain HTTP (testing only) and synth warns. |
+| `natGateways` | 1 | NAT gateways, which are also the fixed egress IPs. Use 2 to survive an AZ outage. |
+| `minTasks` / `maxTasks` | 2 / 10 | Fargate task count. Scales on CPU at 60%. |
+| `stackPrefix` | `NdexedCloud` | Stack name prefix. |
+
+Two stacks are deployed:
+
+- **`NdexedCloudData`** has termination protection. It holds the DynamoDB table (on-demand, point-in-time recovery, deletion protection, TTL), the KMS key, and the session signing secret. All three are retained if the stack is deleted.
+- **`NdexedCloudService`** holds the VPC and the NAT gateway with a fixed Elastic IP. The DynamoDB gateway endpoint keeps table traffic off the NAT. It also has an internet-facing ALB with a 900 s idle timeout, and the Fargate service: Graviton, 0.5 vCPU / 1 GB, a circuit breaker with rollback, and a 300 s deregistration delay plus a 120 s stop timeout so streams in progress can finish during deploys.
+
+Outputs: `ApiUrl` (point your DNS name at it) and `EgressIps`.
+
+### Configuration
+
+The service reads its configuration from the environment ([service/src/config.ts](service/src/config.ts)). The CDK app sets the first group.
+
+| Variable | Default | |
+| --- | --- | --- |
+| `TABLE_NAME`, `SECRETS_KMS_KEY_ID`, `JWT_SECRET` | required | `JWT_SECRET` comes from Secrets Manager. |
+| `EMAIL_FROM`, `PUBLIC_URL` | required | Sender of emails, and the address their links point to. |
+| `SES_REGION`, `SES_CONFIGURATION_SET` | `AWS_REGION`, none | |
+| `TRUST_PROXY_HOPS` | 0 (1 on AWS) | Trusted `X-Forwarded-For` hops, for client IPs. |
+| `QUEUE_TIMEOUT_MS` | 30000 | Longest wait for an idle machine. |
+| `LEASE_TTL_MS` | 60000 | How long an abandoned lease blocks its machine. |
+| `MAX_UPSTREAM_ATTEMPTS` | 3 | Machines tried per request. |
+| `UPSTREAM_TIMEOUT_MS` | 600000 (870000 on AWS) | Longest proxied request. Must stay under the ALB idle timeout. |
+| `UPSTREAM_CONNECT_TIMEOUT_MS` | 5000 | |
+| `HEALTH_CHECK_INTERVAL_MS` | 30000 | |
+| `USAGE_RECORD_TTL_DAYS` | 90 | Request records. Hourly rollups keep 4× as long. |
+| `ALLOW_PRIVATE_UPSTREAMS`, `ALLOW_PLAINTEXT_UPSTREAMS` | false | Development only. |
+| `SIGNUPS_PER_HOUR_PER_IP`, `LOGINS_PER_MINUTE_PER_IP` | 20, 30 | Per task. Opening emailed links has its own limit, at the login rate. |
+| `PASSWORD_RESETS_PER_HOUR_PER_IP` | 20 | Per task. Also 3 an hour per address, and 5 verification emails an hour per account. |
+| `EMAIL_VERIFICATION_TTL_HOURS`, `PASSWORD_RESET_TTL_MINUTES` | 48, 60 | How long emailed links work. |
+| `MAX_MACHINES_PER_ACCOUNT`, `MAX_API_KEYS_PER_ACCOUNT` | 100, 50 | |
+
+## Limits and next steps
+
+- **Machines must be reachable from the internet.** Machines behind NAT without port forwarding cannot be used. The natural next step is an outbound tunnel: an agent beside `n-dexed serve` holds a WebSocket to the control plane, and requests travel over it. That needs routing between tasks, since the tunnel ends on one task.
+- **Each account uses only its own machines.** Sharing machines between accounts (a pool) needs trust and accounting work first. Token counts are reported by the machines themselves, and a machine owner sees the prompts.
+- **Rate limits are per task.** For a global limit, add AWS WAF rate-based rules on the ALB.
+- **Bounces and complaints are not handled.** SES reports them to a configuration set's event destination (`sesConfigurationSet`); nothing reads them yet. An address that bounces keeps getting the occasional email it asks for.
+- **Logging out forgets the session in that browser tab only.** Sessions are signed tokens that expire on their own; changing the password ends all of them.
+- **Long non-streaming requests.** A non-streaming request sends nothing until generation ends, so it must finish within the ALB idle timeout (900 s, configurable up to 4000 s). Streams have no such limit.
+- **Waiting requests are not served in order.** They poll with backoff, plus an instant wake-up when a lease is released on the same task, so there is no strict first-in-first-out order across tasks.
+- **Very large fleets.** The health-check index (GSI2) uses one partition key. For tens of thousands of machines, shard it (`HEALTH#0`…`HEALTH#9`).
+- **Usage on disconnect.** When the client disconnects, prompt tokens are unknown until someone reports them with `POST /v1/requests/:id/usage`. n-dexed logs them, but does not report them itself yet; a small change there, or a sidecar reading its log, could call the endpoint with the `x-request-id` it receives.
