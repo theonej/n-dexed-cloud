@@ -8,7 +8,8 @@
     "typecheck": "tsc --noEmit",
     "synth": "cdk synth",
     "diff": "cdk diff",
-    "deploy": "cdk deploy --all"
+    "deploy": "cdk deploy --all",
+    "github-role": "cdk deploy --app \"npx tsx bin/github.ts\""
   },
   "dependencies": {
     "aws-cdk-lib": "^2.279.0",

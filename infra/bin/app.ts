@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// Deploys the data and service stacks. GitHub Actions runs this on pushes to
+// main (.github/workflows/deploy.yml); bin/github.ts sets up its AWS role.
+//
 // Context options (cdk deploy -c name=value):
 //   emailFrom       required: sender of verification and password-reset emails, such as
 //                   "n-dexed cloud <no-reply@example.com>"; its domain must be verified in SES

@@ -175,6 +175,39 @@ Two stacks are deployed:
 
 Outputs: `ApiUrl` (point your DNS name at it) and `EgressIps`.
 
+### Deploying from GitHub Actions
+
+Two workflows are in [.github/workflows/](.github/workflows/):
+
+- **`checks.yml`** runs on pull requests to `main`, and before every deploy. It typechecks, tests and builds the service, then typechecks and synthesizes the CDK app.
+- **`deploy.yml`** runs on every push to `main`, and can also be started by hand. After the checks pass, it runs `cdk deploy --all`. That builds the arm64 image, pushes it to ECR, and updates both stacks; ECS then replaces the tasks. Deploys run one at a time, in order, and a running deploy is never cancelled. The job summary shows the API URL and the egress IPs.
+
+The workflow stores no AWS keys. Its deploy job swaps a GitHub OIDC token for an IAM role. That role can only assume the roles `cdk bootstrap` created, and it trusts only jobs from this repository that run in the `production` environment. One-time setup:
+
+1. With your own AWS credentials, bootstrap CDK, then create the role:
+
+   ```sh
+   cd infra
+   npx cdk bootstrap                                   # if not done already
+   npm run github-role -- -c githubRepo=theonej/n-dexed-cloud
+   ```
+
+   An account can hold GitHub's OIDC provider only once. If yours already has it, add `-c githubOidcProviderArn=arn:aws:iam::ACCOUNT:oidc-provider/token.actions.githubusercontent.com`. The command prints `DeployRoleArn`.
+2. In GitHub, go to **Settings → Environments** and create **`production`**. Under **Deployment branches and tags**, choose **Selected branches and tags** and add `main`. Without that rule, a workflow on any branch could use the environment, and with it the AWS role. To approve each deploy by hand, also add **Required reviewers**.
+3. Add these variables to the environment (they are not secrets):
+
+| Variable | | |
+| --- | --- | --- |
+| `AWS_DEPLOY_ROLE_ARN` | required | The `DeployRoleArn` output. |
+| `AWS_REGION` | required | Region to deploy to, the one bootstrapped. |
+| `EMAIL_FROM` | required | As the `emailFrom` context. |
+| `PUBLIC_URL` | recommended | As `publicUrl`. |
+| `CERTIFICATE_ARN` | recommended | As `certificateArn`. The deploy warns without it. |
+| `SES_REGION`, `SES_CONFIGURATION_SET`, `NAT_GATEWAYS`, `MIN_TASKS`, `MAX_TASKS`, `STACK_PREFIX` | optional | As the context options above. |
+| `DEPLOY_RUNNER` | `ubuntu-24.04` | Runner for the deploy job. An x64 runner builds the arm64 image under emulation, which is slower; `ubuntu-24.04-arm` builds natively, if the repository can use it. |
+
+If a required variable is missing, the deploy stops with an error that names it. Actions are pinned to commit SHAs, with the version in a comment beside each.
+
 ### Configuration
 
 The service reads its configuration from the environment ([service/src/config.ts](service/src/config.ts)). The CDK app sets the first group.
