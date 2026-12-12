@@ -1,0 +1,132 @@
+# Deploys to AWS on every push to main, once checks.yml passes: `cdk deploy`
+# builds the service image, pushes it to ECR and updates the stacks, and ECS
+# rolls the Fargate tasks over. One-time setup: README.md, "Deploying from
+# GitHub Actions".
+
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One deploy at a time, in order. A running deploy is never cancelled, which
+# would stop CloudFormation partway through an update.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Checks
+    uses: ./.github/workflows/checks.yml
+
+  deploy:
+    name: Deploy
+    needs: checks
+    # The image is for arm64 (Graviton). An x64 runner builds it under
+    # emulation; set DEPLOY_RUNNER to an arm64 runner, such as
+    # ubuntu-24.04-arm, to build it natively and faster.
+    runs-on: ${{ vars.DEPLOY_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    # The AWS role trusts only jobs in this environment, and the environment
+    # should accept only main (see the README).
+    environment:
+      name: production
+      url: ${{ steps.deploy.outputs.url }}
+    permissions:
+      contents: read
+      id-token: write # exchanged for the AWS deploy role's credentials
+    # Settings reach the shell as environment variables, never pasted into
+    # scripts, so no value can run as a command.
+    env:
+      AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      EMAIL_FROM: ${{ vars.EMAIL_FROM }}
+      DOMAIN_NAME: ${{ vars.DOMAIN_NAME }}
+      HOSTED_ZONE_NAME: ${{ vars.HOSTED_ZONE_NAME }}
+      PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+      CERTIFICATE_ARN: ${{ vars.CERTIFICATE_ARN }}
+      SES_REGION: ${{ vars.SES_REGION }}
+      SES_CONFIGURATION_SET: ${{ vars.SES_CONFIGURATION_SET }}
+      NAT_GATEWAYS: ${{ vars.NAT_GATEWAYS }}
+      MIN_TASKS: ${{ vars.MIN_TASKS }}
+      MAX_TASKS: ${{ vars.MAX_TASKS }}
+      STACK_PREFIX: ${{ vars.STACK_PREFIX }}
+    steps:
+      - name: Check settings
+        run: |
+          missing=0
+          for name in AWS_DEPLOY_ROLE_ARN AWS_REGION EMAIL_FROM; do
+            if [ -z "${!name}" ]; then
+              echo "::error title=Missing setting::Set the $name variable on the production environment (Settings > Environments > production)."
+              missing=1
+            fi
+          done
+          if [ -z "$DOMAIN_NAME$CERTIFICATE_ARN" ]; then
+            echo "::warning title=No HTTPS::Neither DOMAIN_NAME nor CERTIFICATE_ARN is set, so the API is served over plain HTTP: passwords and tokens cross the internet unencrypted."
+          fi
+          if [ -z "$DOMAIN_NAME$PUBLIC_URL" ]; then
+            echo "::warning title=No public URL::Neither DOMAIN_NAME nor PUBLIC_URL is set, so links in emails point at the load balancer's DNS name."
+          fi
+          exit "$missing"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: infra/package-lock.json
+
+      - name: Install the CDK app
+        working-directory: infra
+        run: npm ci --no-audit --no-fund
+
+      - name: Emulate arm64 for the image build
+        if: runner.arch != 'ARM64'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: github-deploy-${{ github.run_id }}
+          role-duration-seconds: 7200
+
+      - name: Deploy
+        id: deploy
+        working-directory: infra
+        run: |
+          args=(--all --require-approval never --progress events --outputs-file cdk-outputs.json -c "emailFrom=$EMAIL_FROM")
+          context() { if [ -n "$2" ]; then args+=(-c "$1=$2"); fi; }
+          context domainName "$DOMAIN_NAME"
+          context hostedZoneName "$HOSTED_ZONE_NAME"
+          context publicUrl "$PUBLIC_URL"
+          context certificateArn "$CERTIFICATE_ARN"
+          context sesRegion "$SES_REGION"
+          context sesConfigurationSet "$SES_CONFIGURATION_SET"
+          context natGateways "$NAT_GATEWAYS"
+          context minTasks "$MIN_TASKS"
+          context maxTasks "$MAX_TASKS"
+          context stackPrefix "$STACK_PREFIX"
+          npx cdk deploy "${args[@]}"
+
+          output() { node -p "Object.values(require('./cdk-outputs.json')).find((s) => s.$1)?.$1 ?? ''"; }
+          api=$(output ApiUrl)
+          echo "url=$api" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Deployed ${GITHUB_SHA::7}"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| API | $api |"
+            echo "| Egress IPs | $(output EgressIps) |"
+          } >> "$GITHUB_STEP_SUMMARY"

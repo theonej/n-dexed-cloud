@@ -1,12 +1,19 @@
 #!/usr/bin/env node
+// Deploys the data and service stacks. GitHub Actions runs this on pushes to
+// main (.github/workflows/deploy.yml); bin/github.ts sets up its AWS role.
+//
 // Context options (cdk deploy -c name=value):
 //   emailFrom       required: sender of verification and password-reset emails, such as
 //                   "n-dexed cloud <no-reply@example.com>"; its domain must be verified in SES
-//   publicUrl       the address people use, such as https://api.example.com; links in
-//                   emails point to it (default: the load balancer's DNS name)
+//   domainName      the API's DNS name, such as api.example.com, in a Route 53 hosted zone of
+//                   this account: the stack creates its certificate and points it at the
+//                   load balancer (strongly recommended)
+//   hostedZoneName  hosted zone of domainName (default: domainName without its first label)
+//   publicUrl       the address people use, if not https://<domainName>; links in emails
+//                   point to it (default: that, or the load balancer's DNS name)
 //   sesRegion       region of the SES identity, when it is not the stack's region
 //   sesConfigurationSet  SES configuration set to send with, for bounce and complaint events
-//   certificateArn  ACM certificate for HTTPS on the load balancer (strongly recommended)
+//   certificateArn  an existing ACM certificate for HTTPS, instead of the one domainName creates
 //   natGateways     NAT gateways / fixed egress IPs, default 1 (2 for AZ redundancy)
 //   minTasks        default 2
 //   maxTasks        default 10
@@ -52,6 +59,8 @@ new ServiceStack(app, `${prefix}Service`, {
   table: data.table,
   credentialsKey: data.credentialsKey,
   sessionSecret: data.sessionSecret,
+  domainName: ctx('domainName'),
+  hostedZoneName: ctx('hostedZoneName'),
   certificateArn: ctx('certificateArn'),
   publicUrl: ctx('publicUrl'),
   email: { from: emailFrom, region: ctx('sesRegion'), configurationSet: ctx('sesConfigurationSet') },
