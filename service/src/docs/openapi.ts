@@ -823,6 +823,33 @@ export function buildOperations(config: Config): Operation[] {
               stream_options: { include_usage: true },
             },
           },
+          file: {
+            summary: 'Read a text file',
+            value: {
+              messages: [
+                {
+                  role: 'user',
+                  content: [
+                    {
+                      type: 'file',
+                      file: {
+                        filename: 'notes.txt',
+                        file_data: `data:text/plain;base64,${Buffer.from('Dana will finish the billing export by Friday.\n').toString('base64')}`,
+                      },
+                    },
+                    { type: 'text', text: 'List the action items.' },
+                  ],
+                },
+              ],
+            },
+          },
+          fileOut: {
+            summary: 'Get the reply as a PDF',
+            value: {
+              messages: [{ role: 'user', content: 'Write a one-page report on our Q4 sales.' }],
+              output_file: { format: 'pdf' },
+            },
+          },
         },
       },
       responses: {
