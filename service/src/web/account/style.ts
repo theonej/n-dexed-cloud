@@ -429,7 +429,8 @@ textarea[aria-invalid="true"] { border-color: var(--red); }
 .chat .card-head { margin: 0; }
 .transcript { display: grid; gap: 1.25rem; }
 .transcript:empty { display: none; }
-.turn { display: grid; gap: 0.3rem; min-width: 0; }
+/* One column no wider than the conversation, so that a long file name is cut short rather than widening it. */
+.turn { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.3rem; min-width: 0; }
 .turn .who { margin: 0; color: var(--muted); font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
 /* Answers are plain text: their line breaks and spaces kept, nothing in them read as markup. */
 .turn .said { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.6; }
@@ -438,9 +439,18 @@ textarea[aria-invalid="true"] { border-color: var(--red); }
 .turn .meta { margin: 0; color: var(--faint); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .turn .meta:empty { display: none; }
 .turn .meta.bad { color: var(--red); }
-.chat form { gap: 0.65rem; padding-top: 1.1rem; border-top: 1px solid var(--line); }
+.chat form { grid-template-columns: minmax(0, 1fr); gap: 0.65rem; padding-top: 1.1rem; border-top: 1px solid var(--line); }
 .chat form .primary { margin-top: 0; padding: 0.55rem 1.1rem; font-size: 14.5px; }
 .chat .empty { color: var(--faint); }
+/* Files: chips with a name and size, for the next message and in the messages they went with. */
+.files { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0; padding: 0; list-style: none; }
+.file { display: inline-flex; gap: 0.55rem; align-items: baseline; max-width: 100%; padding: 0.3rem 0.65rem; background: var(--field); border: 1px solid var(--edge); border-radius: 8px; font-size: 13.5px; }
+.file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-size { flex: none; color: var(--faint); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.file .link { flex: none; font-size: 12.5px; }
+#files-error p { margin: 0; }
+.turn .files { justify-self: start; max-width: 100%; }
+.chat.dropping { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
 @media (max-width: 760px) {
   .playground { grid-template-columns: minmax(0, 1fr); }
 }

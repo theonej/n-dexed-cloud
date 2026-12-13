@@ -8,7 +8,13 @@
 import type { OpenAPIV3 } from 'openapi-types';
 import { z } from 'zod';
 import type { Config } from '../config.js';
-import { PLAYGROUND_REQUESTS_PER_MINUTE, PlaygroundInput } from '../playground/playground.js';
+import {
+  PLAYGROUND_MAX_FILE_BYTES,
+  PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST,
+  PLAYGROUND_MAX_FILES_PER_MESSAGE,
+  PLAYGROUND_REQUESTS_PER_MINUTE,
+  PlaygroundInput,
+} from '../playground/playground.js';
 import {
   AuthInput,
   BearerAuthInput,
@@ -926,7 +932,10 @@ export function buildOperations(config: Config): Operation[] {
         'but it runs on your own machine, so it is marked non-billable: its record has `source: "playground"` and ' +
         '`billable: false`, the totals count it in their `nonBillable` figures too, and earnings leave it out. ' +
         'A usage report for it keeps it non-billable. Programs cannot use this endpoint: it takes a session token, ' +
-        `not an API key. Up to ${PLAYGROUND_REQUESTS_PER_MINUTE} requests a minute.`,
+        `not an API key. Up to ${PLAYGROUND_REQUESTS_PER_MINUTE} requests a minute.\n\n` +
+        'A message can carry text files as `file` content parts, as on `/v1/chat/completions`: ' +
+        `up to ${PLAYGROUND_MAX_FILES_PER_MESSAGE} a message, ${PLAYGROUND_MAX_FILE_BYTES >> 20} MB each and ${PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST >> 20} MB in all. ` +
+        'The machine reads them into the prompt, so their tokens count toward the context window and the prompt tokens.',
       auth: 'session',
       body: {
         schema: PlaygroundInput,
@@ -936,6 +945,27 @@ export function buildOperations(config: Config): Operation[] {
               machine: 'mach_3f9c0a1b7d2e4c5f6a7b',
               messages: [{ role: 'user', content: 'Name three prime numbers.' }],
               max_tokens: 256,
+            },
+          },
+          file: {
+            summary: 'Ask about a text file',
+            value: {
+              machine: 'mach_3f9c0a1b7d2e4c5f6a7b',
+              messages: [
+                {
+                  role: 'user',
+                  content: [
+                    {
+                      type: 'file',
+                      file: {
+                        filename: 'notes.txt',
+                        file_data: `data:text/plain;base64,${Buffer.from('Dana will finish the billing export by Friday.\n').toString('base64')}`,
+                      },
+                    },
+                    { type: 'text', text: 'List the action items.' },
+                  ],
+                },
+              ],
             },
           },
         },
