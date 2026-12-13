@@ -30,6 +30,36 @@ export interface PublishedModel {
   quantization?: string;
 }
 
+/** A router between a machine and the internet, as `n-dexed install` found it. */
+export interface MachineRouter {
+  name?: string;
+  vendor?: string;
+  address: string;
+  adminUrl?: string;
+  internetAddress?: string;
+  methods?: string[];
+  forwarding: 'automatic' | 'manual' | 'unsupported';
+  forwardTo: { address: string; port: number };
+  externalPort: number;
+  steps?: string[];
+  note?: string;
+}
+
+/**
+ * What the machine reported about its network when it registered: enough
+ * to say how to set up port forwarding on its router. Unverified.
+ */
+export interface MachineNetwork {
+  situation: 'behind_router' | 'public_address' | 'double_nat' | 'carrier_nat' | 'vpn';
+  localAddress: string;
+  port: number;
+  externalPort: number;
+  publicAddress?: string;
+  routers: MachineRouter[];
+  explanation?: string[];
+  reportedAt: string;
+}
+
 /** Decrypted form of Machine.encryptedSecret. */
 export interface MachineSecret {
   apiKey?: string;
@@ -59,7 +89,13 @@ export interface Machine {
   lastCheckedAt?: string;
   lastOnlineAt?: string;
   lastError?: string;
+  /**
+   * The last failure was a connection that could not be made at all (refused,
+   * or nothing answered), as when no port forwarding leads to the machine.
+   */
+  lastErrorNoConnection?: boolean;
   consecutiveFailures: number;
+  network?: MachineNetwork;
 
   /** Set while a request holds the machine. See acquireLease. */
   leaseId?: string;
@@ -79,7 +115,8 @@ export interface Machine {
 
 const MACHINE_ATTRS = [
   'machineId', 'accountId', 'name', 'endpoint', 'auth', 'encryptedSecret', 'credentialVersion', 'status', 'enabled',
-  'models', 'publishedModels', 'modelsPublishedAt', 'lastCheckedAt', 'lastOnlineAt', 'lastError', 'consecutiveFailures', 'leaseId', 'leaseExpiresAt',
+  'models', 'publishedModels', 'modelsPublishedAt', 'lastCheckedAt', 'lastOnlineAt', 'lastError',
+  'lastErrorNoConnection', 'consecutiveFailures', 'network', 'leaseId', 'leaseExpiresAt',
   'lastLeasedAt', 'totalRequests', 'totalPromptTokens', 'totalCompletionTokens', 'totalTokens', 'lastUsedAt',
   'createdAt', 'updatedAt', 'deletedAt',
 ] as const;
@@ -177,10 +214,10 @@ export class MachineRepo {
   }
 
   /** Turns routing and health checks on or off. */
-  setEnabled(accountId: string, machineId: string, enabled: boolean, extra: Partial<Machine> = {}) {
+  setEnabled(accountId: string, machineId: string, enabled: boolean, extra: Partial<Machine> = {}, remove: string[] = []) {
     return enabled
-      ? this.update(accountId, machineId, { set: { ...extra, enabled, GSI2PK: HEALTH_PARTITION, GSI2SK: nowIso() } })
-      : this.update(accountId, machineId, { set: { ...extra, enabled }, remove: ['GSI2PK', 'GSI2SK'] });
+      ? this.update(accountId, machineId, { set: { ...extra, enabled, GSI2PK: HEALTH_PARTITION, GSI2SK: nowIso() }, remove })
+      : this.update(accountId, machineId, { set: { ...extra, enabled }, remove: [...remove, 'GSI2PK', 'GSI2SK'] });
   }
 
   /**
@@ -308,7 +345,7 @@ export class MachineRepo {
    */
   async recordHealth(
     machine: Machine,
-    result: { status: 'online' | 'offline'; models?: string[]; error?: string; nextDue?: string },
+    result: { status: 'online' | 'offline'; models?: string[]; error?: string; noConnection?: boolean; nextDue?: string },
   ): Promise<Machine | null> {
     const now = nowIso();
     const set: Record<string, unknown> = { status: result.status, lastCheckedAt: now };
@@ -317,12 +354,14 @@ export class MachineRepo {
     if (result.error) {
       // A failed check. The status may still be online, within the failure threshold.
       set.lastError = result.error;
+      if (result.noConnection) set.lastErrorNoConnection = true;
+      else remove.push('lastErrorNoConnection');
       add = { consecutiveFailures: 1 };
     } else {
       set.lastOnlineAt = now;
       set.consecutiveFailures = 0;
       if (result.models) set.models = result.models;
-      remove.push('lastError');
+      remove.push('lastError', 'lastErrorNoConnection');
     }
     const condition = '#st <> :deleted AND credentialVersion = :cv';
     // Without GSI2PK (a disabled machine) the sort key alone indexes nothing.

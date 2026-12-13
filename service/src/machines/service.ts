@@ -9,6 +9,7 @@ import type { SecretCipher } from '../crypto/cipher.js';
 import {
   type Machine,
   type MachineAuth,
+  type MachineNetwork,
   type MachineRepo,
   type MachineSecret,
   type PublishedModel,
@@ -67,12 +68,79 @@ const endpoint = z
       'It must resolve to a public address that the control plane can reach.',
   );
 
+// What `n-dexed install` learned about the machine's network, so the
+// machines page can say how to set up port forwarding when the control plane
+// cannot connect. Everything here is the machine's own account, unverified,
+// and only ever shown back to the machine's owner.
+const ip = z.union([z.ipv4(), z.ipv6()]);
+const port = z.number().int().min(1).max(65535);
+const line = z.string().trim().min(1).max(1000);
+
+export const NETWORK_SITUATIONS = ['behind_router', 'public_address', 'double_nat', 'carrier_nat', 'vpn'] as const;
+
+export const RouterInput = z.object({
+  name: z.string().trim().min(1).max(200).optional().describe('Make and model, or make, as far as it was recognised.'),
+  vendor: z
+    .string()
+    .regex(/^[a-z0-9-]{1,40}$/)
+    .optional()
+    .describe("n-dexed's id for the make, such as `netgear`."),
+  address: ip.describe("The router's address on the network it serves."),
+  adminUrl: z
+    .url({ protocol: /^https?$/ })
+    .max(200)
+    .optional()
+    .describe("The router's settings page."),
+  internetAddress: ip.optional().describe("The router's internet-side address, as it reports it."),
+  methods: z
+    .array(z.string().trim().min(1).max(20))
+    .max(4)
+    .optional()
+    .describe('Ways it forwards ports on request: `UPnP`, `NAT-PMP`, `PCP`.'),
+  forwarding: z
+    .enum(['automatic', 'manual', 'unsupported'])
+    .describe(
+      'automatic: n-dexed asked the router to forward the port, and keeps the forwarding while it runs. ' +
+        'manual: it has to be set up by hand. unsupported: this router cannot forward ports.',
+    ),
+  forwardTo: z
+    .object({ address: ip, port })
+    .describe('Where the router has to send connections: this machine, or for the second of two routers, the first one.'),
+  externalPort: port.describe('The port connections arrive on, from the internet side.'),
+  steps: z.array(line).max(12).optional().describe('How to set up the forwarding by hand on this make of router.'),
+  note: line.optional(),
+});
+
+export const NetworkInput = z
+  .object({
+    situation: z
+      .enum(NETWORK_SITUATIONS)
+      .describe(
+        'behind_router: one router stands between the machine and the internet. public_address: the machine has a ' +
+          'public address itself. double_nat: two routers, both of which have to forward the port. carrier_nat: the ' +
+          'internet provider shares one public address among customers, so forwarding cannot work. vpn: the machine ' +
+          'reaches the internet through a VPN.',
+      ),
+    localAddress: ip.describe("The machine's address on its network."),
+    port: port.describe("The port n-dexed serves on, on the machine."),
+    externalPort: port.describe('The port the internet connects to.'),
+    publicAddress: ip.optional().describe("The network's internet address, as an outside service saw it."),
+    routers: z.array(RouterInput).max(2).describe('The routers on the way to the internet that were found, nearest first.'),
+    explanation: z.array(line).max(8).optional().describe('What stands in the way besides port forwarding, in paragraphs.'),
+  })
+  .describe(
+    'What `n-dexed install` found about the network, for help with port forwarding on the machines page. ' +
+      'It is shown only to the account.',
+  );
+export type NetworkInput = z.infer<typeof NetworkInput>;
+
 // Request bodies, also used by the API documentation (docs/openapi.ts).
 export const RegisterInput = z.object({
   name: name.describe('A label for the machine.'),
   endpoint,
   auth: AuthInput,
   enabled: z.boolean().default(true).describe('Whether the machine receives requests.'),
+  network: NetworkInput.optional(),
 });
 
 export const UpdateInput = z
@@ -81,6 +149,9 @@ export const UpdateInput = z
     endpoint: endpoint.optional(),
     auth: AuthInput.optional(),
     enabled: z.boolean().optional().describe('`false` takes the machine out of rotation; requests in progress finish.'),
+    network: NetworkInput.nullable()
+      .optional()
+      .describe('Replaces the network details, and checks the machine again. `null` removes them.'),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), { message: 'nothing to change' });
 
@@ -159,6 +230,7 @@ export class MachineService {
       totalPromptTokens: 0,
       totalCompletionTokens: 0,
       totalTokens: 0,
+      ...(input.network ? { network: storedNetwork(input.network, now) } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -172,8 +244,11 @@ export class MachineService {
     if (!current) throw notFound('machine not found');
 
     const set: Partial<Machine> = {};
+    const remove: string[] = [];
     let generatedApiKey: string | undefined;
     if (input.name !== undefined) set.name = input.name;
+    if (input.network) set.network = storedNetwork(input.network, nowIso());
+    else if (input.network === null) remove.push('network');
     if (input.endpoint !== undefined) set.endpoint = this.endpoint(input.endpoint);
     if (input.auth) {
       const creds = checkCredentials(input.auth);
@@ -192,17 +267,17 @@ export class MachineService {
 
     let updated: Machine | null;
     if (input.enabled !== undefined && input.enabled !== current.enabled) {
-      updated = await this.repo.setEnabled(accountId, machineId, input.enabled, set);
-    } else if (Object.keys(set).length) {
-      updated = await this.repo.update(accountId, machineId, { set });
+      updated = await this.repo.setEnabled(accountId, machineId, input.enabled, set, remove);
+    } else if (Object.keys(set).length || remove.length) {
+      updated = await this.repo.update(accountId, machineId, { set, remove });
     } else {
       updated = current;
     }
     if (!updated) throw notFound('machine not found');
-    if (reconnect) {
-      this.upstream.forget(machineId);
-      updated = (await this.health.check(updated)) ?? updated;
-    }
+    if (reconnect) this.upstream.forget(machineId);
+    // New network details usually mean the installer just ran again, maybe
+    // having set up port forwarding: check now, so the page is current.
+    if (reconnect || input.network) updated = (await this.health.check(updated)) ?? updated;
     return { machine: updated, generatedApiKey };
   }
 
@@ -279,6 +354,10 @@ function parseCert(text: string, field: string): X509Certificate {
   return cert;
 }
 
+function storedNetwork(input: NetworkInput, reportedAt: string): MachineNetwork {
+  return { ...input, reportedAt };
+}
+
 function certInfo(text: string | undefined) {
   if (!text) return null;
   try {
@@ -287,6 +366,31 @@ function certInfo(text: string | undefined) {
   } catch {
     return null;
   }
+}
+
+function networkView(n: MachineNetwork): NonNullable<MachineView['network']> {
+  return {
+    situation: n.situation,
+    localAddress: n.localAddress,
+    port: n.port,
+    externalPort: n.externalPort,
+    publicAddress: n.publicAddress ?? null,
+    routers: n.routers.map((r) => ({
+      name: r.name ?? null,
+      vendor: r.vendor ?? null,
+      address: r.address,
+      adminUrl: r.adminUrl ?? null,
+      internetAddress: r.internetAddress ?? null,
+      methods: r.methods ?? [],
+      forwarding: r.forwarding,
+      forwardTo: { address: r.forwardTo.address, port: r.forwardTo.port },
+      externalPort: r.externalPort,
+      steps: r.steps ?? [],
+      note: r.note ?? null,
+    })),
+    explanation: n.explanation ?? [],
+    reportedAt: n.reportedAt,
+  };
 }
 
 /** The public view of a machine. Never includes secrets. */
@@ -317,8 +421,10 @@ export function machineView(m: Machine): MachineView {
       lastCheckedAt: m.lastCheckedAt ?? null,
       lastOnlineAt: m.lastOnlineAt ?? null,
       lastError: m.lastError ?? null,
+      couldNotConnect: m.lastError !== undefined && m.lastErrorNoConnection === true,
       consecutiveFailures: m.consecutiveFailures,
     },
+    network: m.network ? networkView(m.network) : null,
     usage: {
       requests: m.totalRequests,
       promptTokens: m.totalPromptTokens,

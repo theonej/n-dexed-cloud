@@ -17,7 +17,7 @@ import type { UsageEvent } from '../db/usage.js';
 import type { ModelListView } from '../docs/schemas.js';
 import { ApiError, badGateway, badRequest, unavailable } from '../errors.js';
 import type { HealthChecker } from '../health/checker.js';
-import { type Target, type UpstreamClient, UpstreamError, readBody } from '../upstream/client.js';
+import { type Target, type UpstreamClient, UpstreamError, isNoConnection, readBody } from '../upstream/client.js';
 import type { UsageRecorder } from './recorder.js';
 import { type Lease, NO_OTHER_MACHINE, type Scheduler } from './scheduler.js';
 import { SseUsageTap, type TokenUsage, parseUsage } from './sse.js';
@@ -180,7 +180,9 @@ async function forward(ctx: RequestContext, lease: Lease): Promise<Attempt> {
       throw new ApiError(504, 'upstream_error', `the machine did not finish within ${deps.config.upstreamTimeoutMs} ms`, 'machine_timeout');
     }
     const message = err instanceof UpstreamError ? err.message : String(err);
-    await deps.health.reportFailure(machine, message).catch((e: unknown) => deps.log.error({ err: e }, 'reportFailure'));
+    await deps.health
+      .reportFailure(machine, message, { noConnection: isNoConnection(err) })
+      .catch((e: unknown) => deps.log.error({ err: e }, 'reportFailure'));
     return { done: false, error: `${machine.name}: ${message}`, busy: false };
   }
   const timeToFirstByteMs = Date.now() - sentAt;

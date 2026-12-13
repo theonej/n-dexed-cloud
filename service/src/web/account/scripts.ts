@@ -979,9 +979,12 @@ const MACHINES = `
     endpoint.append(card.endpoint);
     card.facts = make("dl", "facts");
     card.problem = make("p", "machine-error");
+    card.help = make("section", "forwarding");
+    card.help.hidden = true;
+    card.help.setAttribute("aria-labelledby", "help-" + m.id);
     card.status = make("p", "status");
     card.status.setAttribute("role", "status");
-    card.el.append(card.head, endpoint, card.facts, card.problem, card.status);
+    card.el.append(card.head, endpoint, card.facts, card.problem, card.help, card.status);
     return card;
   }
 
@@ -1028,6 +1031,105 @@ const MACHINES = `
     );
     const failures = h.consecutiveFailures > 1 ? " (" + h.consecutiveFailures + " checks in a row)" : "";
     card.problem.textContent = m.status !== "online" && h.lastError ? "Last check failed" + failures + ": " + h.lastError : "";
+    help(card, m);
+  }
+
+  /** A paragraph of text and elements. */
+  function para(className, ...parts) {
+    const p = make("p", className);
+    p.append(...parts);
+    return p;
+  }
+  const command = (text) => make("code", "", text);
+
+  /**
+   * When the control plane could not connect at all, how to make the machine
+   * reachable: port forwarding on its routers, as n-dexed install found
+   * them, or what stands in the way instead. Rebuilt only when it changes,
+   * so a refresh does not undo a selection in it.
+   */
+  function help(card, m) {
+    const show = m.status !== "online" && m.health.couldNotConnect;
+    const key = show ? JSON.stringify([m.endpoint, m.network]) : "";
+    if (key === card.helpKey) return;
+    card.helpKey = key;
+    card.help.hidden = !show;
+    if (!show) return card.help.replaceChildren();
+
+    const url = new URL(m.endpoint);
+    const port = url.port || (url.protocol === "https:" ? "443" : "80");
+    const where = url.hostname + ":" + port;
+    const n = m.network;
+    const parts = [];
+    const heading = (text) => {
+      const h3 = make("h3", "", text);
+      h3.id = "help-" + m.id;
+      parts.push(h3);
+    };
+
+    if (!n) {
+      heading("Set up port forwarding");
+      parts.push(
+        para("", "Nothing answered at " + where + ". Check that n-dexed is running on the machine. If it is, and the machine is on a home network, its router has to forward TCP port " + port + " to it."),
+        para("", "Run ", command("n-dexed install"), " again on the machine: it finds the router, sets up the forwarding where the router allows it, and sends the steps for that router here."),
+      );
+    } else if (n.situation === "carrier_nat" || n.situation === "vpn") {
+      heading("Port forwarding cannot help here");
+      parts.push(para("", "Nothing answered at " + where + "."));
+      for (const text of n.explanation) parts.push(para("", text));
+    } else if (n.situation === "public_address") {
+      heading("Check the firewall");
+      parts.push(para("", "Nothing answered at " + where + ". Check that n-dexed is running on the machine."));
+      for (const text of n.explanation) parts.push(para("", text));
+      parts.push(para("", "If a firewall runs on the machine, allow incoming TCP connections on port " + n.port + "."));
+    } else {
+      heading("Set up port forwarding");
+      parts.push(para("", "Nothing answered at " + where + ". Check that n-dexed is running on the machine. If it is, the " + (n.routers.length > 1 ? "routers most likely do" : "router most likely does") + " not pass connections on to it."));
+      for (const text of n.explanation) parts.push(para("", text));
+      n.routers.forEach((r, i) => parts.push(routerHelp(r, i, n)));
+    }
+    if (n && n.situation !== "carrier_nat" && n.situation !== "vpn") parts.push(para("", "Once it is set up, press Check now."));
+    if (n) {
+      parts.push(para("forwarding-source", "From ", command("n-dexed install"), ", ", time(n.reportedAt, ago(n.reportedAt)), ". If the network has changed since, run it again on the machine."));
+    }
+    card.help.replaceChildren(...parts);
+  }
+
+  /** What to do on one router: the nearest (i = 0), or the one in front of it. */
+  function routerHelp(r, i, n) {
+    const box = make("div", "router");
+    const which = i === 0 ? "This machine's router" : "The router in front of it";
+    box.append(make("h4", "", which + ": " + (r.name ? r.name + ", " : "") + r.address));
+    const target = i === 0 ? "this machine" : "the first router";
+    const rule = "TCP port " + r.externalPort + " to " + r.forwardTo.address + ", port " + r.forwardTo.port + " (" + target + ")";
+    if (r.forwarding === "unsupported") {
+      for (const text of r.steps) box.append(para("", text));
+      return box;
+    }
+    if (r.forwarding === "automatic") {
+      const by = r.methods.length ? " by " + r.methods.join(" and ") : "";
+      box.append(
+        para("", "n-dexed asked it to forward " + rule + by + ", and keeps that forwarding while it runs."),
+        para("", "Routers can drop such forwarding, for instance when UPnP is turned off. If that happened, set it up by hand" + (r.steps.length ? ":" : ".")),
+      );
+    } else {
+      box.append(para("", "Forward " + rule + (r.steps.length ? ":" : ".")));
+    }
+    if (r.steps.length) {
+      const list = make("ol", "forwarding-steps");
+      for (const text of r.steps) list.append(make("li", "", text));
+      box.append(list);
+    }
+    if (r.adminUrl && (r.adminUrl.startsWith("http://") || r.adminUrl.startsWith("https://"))) {
+      const a = link(r.adminUrl, r.adminUrl);
+      a.rel = "noreferrer";
+      box.append(para("forwarding-source", "Its settings page, from a device on the same network: ", a));
+    }
+    if (i === 0) {
+      box.append(para("", "In its DHCP or LAN settings, also reserve the address " + n.localAddress + " for this machine, so the forwarding keeps pointing at it."));
+    }
+    if (r.note) box.append(para("", r.note));
+    return box;
   }
 
   /** Says something on the card for a while. */

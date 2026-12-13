@@ -13,8 +13,10 @@ import {
   BearerAuthInput,
   MAX_PUBLISHED_MODELS,
   MtlsAuthInput,
+  NetworkInput,
   PublishModelsInput,
   RegisterInput,
+  RouterInput,
   UpdateInput,
 } from '../machines/service.js';
 import {
@@ -55,6 +57,8 @@ const REQUEST_SCHEMAS = {
   MachineAuth: AuthInput,
   MtlsAuth: MtlsAuthInput,
   BearerAuth: BearerAuthInput,
+  MachineNetworkReport: NetworkInput,
+  RouterReport: RouterInput,
   ChatCompletionRequest: S.ChatCompletionRequest,
   CompletionRequest: S.CompletionRequest,
   ChatMessage: S.ChatMessage,
@@ -76,6 +80,8 @@ const RESPONSE_SCHEMAS = {
   PublishedModel: S.PublishedModel,
   MachineStatus: S.MachineStatus,
   Certificate: S.Certificate,
+  MachineNetwork: S.MachineNetwork,
+  MachineRouter: S.MachineRouter,
   MachineList: S.MachineList,
   RegisteredMachine: S.RegisteredMachine,
   UpdatedMachine: S.UpdatedMachine,
