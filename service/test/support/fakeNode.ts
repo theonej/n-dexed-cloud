@@ -19,6 +19,8 @@ export interface FakeNodeOptions {
   promptTokens: number;
   /** Answer generation requests with 503 server_busy, as n-dexed does when its queue is full. */
   busy: boolean;
+  /** Read "file" content parts, as n-dexed does since it learned to; when false, refuse them as older versions do. */
+  readsFiles: boolean;
   /** Serve HTTPS with this certificate; with ca, also require client certificates signed by it. */
   tls?: { key: string; cert: string; ca?: string };
 }
@@ -48,6 +50,7 @@ export class FakeNode {
       tokens: ['Hello', ',', ' world', '!'],
       promptTokens: 11,
       busy: false,
+      readsFiles: true,
       ...opts,
     };
   }
@@ -106,6 +109,10 @@ export class FakeNode {
     if (req.method === 'POST' && (path === '/v1/chat/completions' || path === '/v1/completions')) {
       if (this.opts.busy) return json(res, 503, err('too many requests are waiting for the model', 'server_error', 'server_busy'));
       if (path === '/v1/chat/completions' && !Array.isArray(body?.messages)) return json(res, 400, err('messages is required'));
+      if (!this.opts.readsFiles && path === '/v1/chat/completions') {
+        const i = (body!.messages as { content?: unknown }[]).findIndex((m) => Array.isArray(m.content) && m.content.some((p) => p?.type !== 'text'));
+        if (i >= 0) return json(res, 400, err(`messages[${i}]: content of type "file" is not supported; this model reads text only`));
+      }
       return this.generate(path === '/v1/chat/completions', body ?? {}, res);
     }
     return json(res, 404, err('not found'));

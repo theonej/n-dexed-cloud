@@ -8,7 +8,13 @@
 // the password ends all of them.
 
 import { MACHINE_NAME_MAX_LENGTH } from '../../machines/service.js';
-import { PLAYGROUND_MAX_MESSAGES, PLAYGROUND_MAX_TOKENS } from '../../playground/playground.js';
+import {
+  PLAYGROUND_MAX_FILE_BYTES,
+  PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST,
+  PLAYGROUND_MAX_FILES_PER_MESSAGE,
+  PLAYGROUND_MAX_MESSAGES,
+  PLAYGROUND_MAX_TOKENS,
+} from '../../playground/playground.js';
 import { DOWNLOAD_HELPERS } from '../downloads/helpers.js';
 import type { PageName } from './pages.js';
 
@@ -1302,6 +1308,9 @@ const PLAYGROUND = `
 
   const MAX_TOKENS = ${PLAYGROUND_MAX_TOKENS};
   const MAX_MESSAGES = ${PLAYGROUND_MAX_MESSAGES};
+  const MAX_FILE_BYTES = ${PLAYGROUND_MAX_FILE_BYTES};
+  const MAX_FILES = ${PLAYGROUND_MAX_FILES_PER_MESSAGE};
+  const MAX_FILE_BYTES_IN_ALL = ${PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST};
   const picker = $("machine");
   const system = $("system");
   const maxTokens = $("max-tokens");
@@ -1313,6 +1322,10 @@ const PLAYGROUND = `
   const clear = $("clear");
   const askError = $("ask-error");
   const chatStatus = $("chat-status");
+  const chat = $("chat");
+  const attachedList = $("attached");
+  const fileInput = $("files");
+  const filesError = $("files-error");
   clearOnInput([maxTokens, temperature, message]);
   // On a phone the conversation matters more than the settings past the machine.
   if (matchMedia("(max-width: 760px)").matches) $("more").open = false;
@@ -1323,6 +1336,10 @@ const PLAYGROUND = `
   let loading = null;
   /** The conversation as sent to the machine: exactly what the transcript shows. */
   let history = [];
+  /** Bytes of the files in history, which go to the machine again with every message. */
+  let historyFileBytes = 0;
+  /** Files to send with the next message: { name, bytes, modified, data }, data being a data URL. */
+  let attached = [];
   /** Aborts the request in progress, if there is one. */
   let running = null;
 
@@ -1419,12 +1436,19 @@ const PLAYGROUND = `
     return out;
   }
 
-  /** Adds a turn to the transcript: who said it, what, and a line of figures under answers. */
-  function turn(role, who, text) {
+  /** Adds a turn to the transcript: who said it, any files sent with it, what, and a line of figures under answers. */
+  function turn(role, who, text, files = []) {
     const el = make("article", "turn " + role);
     const said = make("div", "said", text);
     const meta = make("p", "meta");
-    el.append(make("p", "who", who), said, meta);
+    el.append(make("p", "who", who));
+    if (files.length) {
+      const list = make("ul", "files");
+      list.setAttribute("aria-label", "Files sent");
+      list.append(...files.map((f) => chip(f)));
+      el.append(list);
+    }
+    el.append(said, meta);
     transcript.append(el);
     $("empty-chat").hidden = true;
     return { el, said, meta };
@@ -1448,22 +1472,30 @@ const PLAYGROUND = `
     if (running || send.disabled) return;
     askError.textContent = "";
     const text = message.value.trim();
-    if (!text) return fail(message, "Write a message first.");
+    const files = attached;
+    if (!text && !files.length) return fail(message, "Write a message first.");
     const options = settings();
     if (!options) return;
     const m = chosen();
     const prompt = system.value.trim();
-    const messages = (prompt ? [{ role: "system", content: prompt }] : []).concat(history, [{ role: "user", content: text }]);
+    // With files, the message is a list of parts, as OpenAI's API has it: the files, then the text.
+    const content = files.length
+      ? files.map((f) => ({ type: "file", file: { filename: f.name, file_data: f.data } })).concat(text ? [{ type: "text", text }] : [])
+      : text;
+    const messages = (prompt ? [{ role: "system", content: prompt }] : []).concat(history, [{ role: "user", content }]);
     if (messages.length > MAX_MESSAGES) {
       askError.textContent = "This conversation is as long as the playground allows. Clear it to start another.";
       return;
     }
 
-    const asked = turn("user", "You", text);
+    const asked = turn("user", "You", text, files);
     const answer = turn("assistant", m.name, "");
     answer.el.setAttribute("aria-busy", "true");
     answer.meta.textContent = "Waiting for " + m.name + "…";
     message.value = "";
+    attached = [];
+    filesError.textContent = "";
+    showAttached();
     asked.el.scrollIntoView({ block: "nearest" });
     const controller = new AbortController();
     running = controller;
@@ -1491,6 +1523,8 @@ const PLAYGROUND = `
       answer.el.remove();
       $("empty-chat").hidden = history.length > 0;
       if (!message.value) message.value = text;
+      attached = files.concat(attached);
+      showAttached();
       setRunning(false);
       if (result.stopped) {
         chatStatus.textContent = "Stopped.";
@@ -1502,7 +1536,8 @@ const PLAYGROUND = `
       return;
     }
 
-    history.push({ role: "user", content: text }, { role: "assistant", content: result.text });
+    history.push({ role: "user", content }, { role: "assistant", content: result.text });
+    historyFileBytes += files.reduce((n, f) => n + f.bytes, 0);
     setRunning(false);
     const facts = [];
     const u = result.usage;
@@ -1528,12 +1563,176 @@ const PLAYGROUND = `
   clear.addEventListener("click", () => {
     if (running) return;
     history = [];
+    historyFileBytes = 0;
     transcript.replaceChildren();
     $("empty-chat").hidden = false;
     askError.textContent = "";
     setRunning(false);
     chatStatus.textContent = "Conversation cleared.";
     message.focus();
+  });
+
+  // ---- Files ----
+
+  const size = (n) =>
+    n === 1 ? "1 byte" : n < 1024 ? n + " bytes" : n < 1048576 ? Math.round(n / 1024) + " KB" : (n / 1048576).toFixed(1).replace(/\\.0$/, "") + " MB";
+  const bytesOf = (files) => files.reduce((n, f) => n + f.bytes, 0);
+
+  /** A file's name and size, as a chip, with anything else to show in it. */
+  function chip(f, ...extra) {
+    const el = make("li", "file");
+    const name = make("span", "file-name", f.name);
+    name.title = f.name;
+    // The spaces keep the name, size and button apart for screen readers; the chip's layout ignores them.
+    el.append(name, " ", make("span", "file-size", size(f.bytes)), ...extra.flatMap((e) => [" ", e]));
+    return el;
+  }
+
+  /** Lists the files to send with the next message, each with a button to take it off. */
+  function showAttached() {
+    attachedList.replaceChildren(
+      ...attached.map((f) => {
+        const remove = make("button", "link", "Remove");
+        remove.type = "button";
+        remove.setAttribute("aria-label", "Remove " + f.name);
+        remove.addEventListener("click", () => {
+          attached = attached.filter((a) => a !== f);
+          filesError.textContent = "";
+          showAttached();
+          message.focus();
+        });
+        return chip(f, remove);
+      }),
+    );
+    attachedList.hidden = attached.length === 0;
+  }
+
+  /**
+   * What a file is when it isn't text, as the end of a sentence about it
+   * ("is a PDF."), or "" when it is text. Machines read text only: UTF-8, or
+   * UTF-16 with a byte-order mark, with no NUL characters. This asks the
+   * same, and names the kinds of file people most often try.
+   */
+  function notText(b) {
+    const at = (offset, ...values) => values.every((v, i) => b[offset + i] === (typeof v === "string" ? v.charCodeAt(0) : v));
+    let text = null;
+    try {
+      if (at(0, 0xef, 0xbb, 0xbf)) text = new TextDecoder("utf-8", { fatal: true }).decode(b.subarray(3));
+      else if (at(0, 0xff, 0xfe)) text = new TextDecoder("utf-16le", { fatal: true }).decode(b.subarray(2));
+      else if (at(0, 0xfe, 0xff)) text = new TextDecoder("utf-16be", { fatal: true }).decode(b.subarray(2));
+      else text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b);
+    } catch {
+      text = null;
+    }
+    if (text !== null && !text.includes(String.fromCharCode(0))) return "";
+    if (at(0, "%", "P", "D", "F", "-")) return "is a PDF.";
+    if (at(0, 0x89, "P", "N", "G") || at(0, 0xff, 0xd8, 0xff) || at(0, "G", "I", "F", "8") || (at(0, "R", "I", "F", "F") && at(8, "W", "E", "B", "P"))) {
+      return "is an image.";
+    }
+    if (at(0, "P", "K", 3, 4)) return "is a zip file, as Word, Excel and PowerPoint files are.";
+    return "isn't text, or isn't saved as UTF-8.";
+  }
+
+  function base64(b) {
+    let s = "";
+    for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+
+  /** Adds files to send with the next message, saying why any can't go. One batch at a time. */
+  let adding = Promise.resolve();
+  function addFiles(list) {
+    adding = adding.then(async () => {
+      const problems = [];
+      let notTextFiles = 0;
+      for (const f of list) {
+        if (attached.some((a) => a.name === f.name && a.bytes === f.size && a.modified === f.lastModified)) continue;
+        if (attached.length >= MAX_FILES) {
+          problems.push("A message can take " + MAX_FILES + " files.");
+          break;
+        }
+        if (f.size === 0) {
+          problems.push(f.name + " is empty.");
+          continue;
+        }
+        if (f.size > MAX_FILE_BYTES) {
+          problems.push(f.name + " is larger than " + size(MAX_FILE_BYTES) + ", the most a file can be.");
+          continue;
+        }
+        if (historyFileBytes + bytesOf(attached) + f.size > MAX_FILE_BYTES_IN_ALL) {
+          problems.push(
+            f.name + " would take this conversation's files past " + size(MAX_FILE_BYTES_IN_ALL) + ", the most it can hold" +
+              (history.length ? ". Clear the conversation to send it." : "."),
+          );
+          continue;
+        }
+        let b;
+        try {
+          b = new Uint8Array(await f.arrayBuffer());
+        } catch {
+          problems.push("Couldn't read " + f.name + ".");
+          continue;
+        }
+        const why = notText(b);
+        if (why) {
+          problems.push(f.name + " " + why);
+          notTextFiles++;
+          continue;
+        }
+        attached.push({ name: f.name, bytes: f.size, modified: f.lastModified, data: "data:text/plain;base64," + base64(b) });
+      }
+      if (notTextFiles) problems.push("Only text files can be sent for now.");
+      showAttached();
+      filesError.replaceChildren(...problems.map((p) => make("p", "", p)));
+      if (attached.length) chatStatus.textContent = attached.length === 1 ? "1 file attached." : attached.length + " files attached.";
+    });
+    return adding;
+  }
+
+  $("attach").addEventListener("click", () => fileInput.click());
+  fileInput.addEventListener("change", () => {
+    const files = [...fileInput.files];
+    fileInput.value = "";
+    addFiles(files).then(() => message.focus());
+  });
+  message.addEventListener("paste", (event) => {
+    const files = [...((event.clipboardData && event.clipboardData.files) || [])];
+    if (!files.length) return;
+    event.preventDefault();
+    addFiles(files);
+  });
+
+  // Files dropped on the conversation are attached. Dropped anywhere else,
+  // they are refused, rather than the browser leaving the page to show them.
+  const carriesFiles = (event) => Boolean(event.dataTransfer) && [...event.dataTransfer.types].includes("Files");
+  let dragDepth = 0;
+  chat.addEventListener("dragenter", (event) => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    dragDepth++;
+    chat.classList.add("dropping");
+  });
+  chat.addEventListener("dragleave", (event) => {
+    if (!carriesFiles(event)) return;
+    if (--dragDepth <= 0) {
+      dragDepth = 0;
+      chat.classList.remove("dropping");
+    }
+  });
+  chat.addEventListener("drop", (event) => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    dragDepth = 0;
+    chat.classList.remove("dropping");
+    addFiles([...event.dataTransfer.files]).then(() => message.focus());
+  });
+  window.addEventListener("dragover", (event) => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = chat.contains(event.target) ? "copy" : "none";
+  });
+  window.addEventListener("drop", (event) => {
+    if (carriesFiles(event)) event.preventDefault();
   });
 
   /** Why a request failed, for the line under the form. */
@@ -1546,6 +1745,9 @@ const PLAYGROUND = `
     if (error.code === "machine_offline") return name + " is no longer online. The Machines page shows why.";
     if (error.code === "machine_busy") return name + " is busy with other requests. Try again in a moment.";
     if (error.code === "machine_timeout") return name + " took too long to answer.";
+    if (/content of type "file" is not supported/.test(error.message || "")) {
+      return name + " runs a version of n-dexed too old to read files. Install the newest one on it from the Downloads page, then try again.";
+    }
     if (error.message) return error.message.charAt(0).toUpperCase() + error.message.slice(1) + (/[.!?]$/.test(error.message) ? "" : ".");
     if (status >= 500) return "Something went wrong on our side. Try again in a moment.";
     return "The request failed (status " + status + ").";

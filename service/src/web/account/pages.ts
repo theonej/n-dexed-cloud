@@ -18,6 +18,7 @@
 import { EMAIL_MAX_LENGTH, NAME_MAX_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../../routes/account.js';
 import {
   PLAYGROUND_DEFAULT_MAX_TOKENS,
+  PLAYGROUND_MAX_FILE_BYTES,
   PLAYGROUND_MAX_MESSAGE_LENGTH,
   PLAYGROUND_MAX_TOKENS,
   PLAYGROUND_REQUESTS_PER_MINUTE,
@@ -272,19 +273,23 @@ ${formEnd('Log in')}
 </div>
 </details>
 </section>
-<section class="card chat" aria-labelledby="chat-title">
+<section class="card chat" id="chat" aria-labelledby="chat-title">
 <div class="card-head"><h2 id="chat-title">Conversation</h2><button type="button" id="clear" class="link" disabled>Clear</button></div>
 <p class="empty" id="empty-chat">Your messages and the machine's answers appear here.</p>
 <div class="transcript" id="transcript"></div>
 <form id="ask" method="post" novalidate>
+<ul class="files" id="attached" aria-label="Files to send" hidden></ul>
 <div class="field">
 <label for="message" class="sr">Message</label>
 <textarea id="message" rows="3" maxlength="${PLAYGROUND_MAX_MESSAGE_LENGTH}" placeholder="Message your machine" aria-describedby="message-hint message-error"></textarea>
 <p class="error" id="message-error"></p>
 <p class="hint" id="message-hint">Enter sends. Shift+Enter starts a new line.</p>
 </div>
+<div class="error" id="files-error" role="alert"></div>
 <p class="alert" id="ask-error" role="alert"></p>
-<div class="actions"><button type="submit" id="send" class="primary">Send</button><button type="button" id="stop" class="secondary" hidden>Stop</button></div>
+<div class="actions"><button type="submit" id="send" class="primary">Send</button><button type="button" id="attach" class="secondary" aria-describedby="files-hint">Attach files</button><button type="button" id="stop" class="secondary" hidden>Stop</button></div>
+<input type="file" id="files" multiple hidden>
+<p class="hint" id="files-hint">Text files, such as code, notes, CSV or JSON, up to ${PLAYGROUND_MAX_FILE_BYTES >> 20} MB each. You can drop or paste them here too. They stay in the conversation and are sent again with each message.</p>
 </form>
 </section>
 </div>

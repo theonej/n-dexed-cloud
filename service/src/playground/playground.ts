@@ -12,7 +12,9 @@
 // It takes a session token only, never an API key, so programs cannot send
 // their traffic here to avoid being billed. A person can send
 // PLAYGROUND_REQUESTS_PER_MINUTE requests a minute, of a fixed shape, each
-// capped at PLAYGROUND_MAX_TOKENS tokens.
+// capped at PLAYGROUND_MAX_TOKENS tokens. A message can carry text files as
+// OpenAI-style "file" content parts, which the machine reads into the
+// prompt; their tokens count like any other prompt tokens.
 //
 // The request goes to the machine the person picked, paused or not, once it
 // is free: the lease keeps it from running alongside another request. It is
@@ -35,19 +37,95 @@ export const PLAYGROUND_DEFAULT_MAX_TOKENS = 1024;
 /** Longest message, in characters, and most messages in a conversation. */
 export const PLAYGROUND_MAX_MESSAGE_LENGTH = 32_000;
 export const PLAYGROUND_MAX_MESSAGES = 64;
+/**
+ * Files: the largest one, most in one message, and most in all of a request.
+ * The page sends a conversation's files again with every message, so the
+ * last limit covers the whole conversation. Even the largest file is far
+ * more text than a model's context window holds; with the text, a request
+ * stays within the 8 MiB a machine accepts.
+ */
+export const PLAYGROUND_MAX_FILE_BYTES = 1 << 20;
+export const PLAYGROUND_MAX_FILES_PER_MESSAGE = 10;
+export const PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST = 4 << 20;
+
+const MB = (bytes: number) => `${bytes / (1 << 20)} MB`;
+
+/**
+ * The size of a file sent as file_data, as a machine reads it: base64, plain
+ * or as a data URL ending in ;base64. Undefined when it is not that.
+ */
+export function fileBytes(data: string): number | undefined {
+  let payload = data;
+  if (data.startsWith('data:')) {
+    const comma = data.indexOf(',');
+    if (comma < 0 || !data.slice(0, comma).endsWith(';base64')) return undefined;
+    payload = data.slice(comma + 1);
+  }
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(payload)) return undefined;
+  const digits = payload.replace(/=+$/, '').length;
+  if (digits % 4 === 1) return undefined;
+  return Math.floor((digits * 3) / 4);
+}
+
+const TextPart = z.strictObject({ type: z.literal('text'), text: z.string().max(PLAYGROUND_MAX_MESSAGE_LENGTH) });
+
+const FilePart = z
+  .strictObject({
+    type: z.literal('file'),
+    file: z.strictObject({
+      filename: z.string().min(1).max(255).describe('Shown to the model with the file.'),
+      file_data: z
+        .string()
+        .refine((d) => fileBytes(d) !== undefined, 'must be base64: a data URL ending in ;base64, or plain base64')
+        .refine((d) => (fileBytes(d) ?? 0) <= PLAYGROUND_MAX_FILE_BYTES, `is larger than ${MB(PLAYGROUND_MAX_FILE_BYTES)}`)
+        .describe("The file's contents, base64-encoded: plain, or as a data URL such as `data:text/plain;base64,…`."),
+    }),
+  })
+  .describe(
+    `A text file, such as code, Markdown, CSV, JSON or a log, in UTF-8 or UTF-16 with a byte-order mark, up to ${MB(PLAYGROUND_MAX_FILE_BYTES)}. ` +
+      'The machine refuses other files, and a machine whose n-dexed is too old to read files answers 400.',
+  );
+
+const Message = z
+  .strictObject({
+    role: z.enum(['system', 'user', 'assistant']),
+    content: z.union([
+      z.string().max(PLAYGROUND_MAX_MESSAGE_LENGTH),
+      z.array(z.discriminatedUnion('type', [TextPart, FilePart])).min(1).max(PLAYGROUND_MAX_FILES_PER_MESSAGE + 1),
+    ]),
+  })
+  .superRefine((m, ctx) => {
+    if (typeof m.content === 'string') return;
+    const files = m.content.filter((p) => p.type === 'file').length;
+    if (files > PLAYGROUND_MAX_FILES_PER_MESSAGE) {
+      ctx.addIssue({ code: 'custom', path: ['content'], message: `has more than ${PLAYGROUND_MAX_FILES_PER_MESSAGE} files` });
+    }
+    const text = m.content.reduce((n, p) => n + (p.type === 'text' ? p.text.length : 0), 0);
+    if (text > PLAYGROUND_MAX_MESSAGE_LENGTH) {
+      ctx.addIssue({ code: 'custom', path: ['content'], message: `has more than ${PLAYGROUND_MAX_MESSAGE_LENGTH} characters of text` });
+    }
+  });
 
 export const PlaygroundInput = z.strictObject({
   machine: z.string().min(1).max(64).describe('The id of one of your machines. It must be online; it may be paused.'),
   messages: z
-    .array(
-      z.strictObject({
-        role: z.enum(['system', 'user', 'assistant']),
-        content: z.string().max(PLAYGROUND_MAX_MESSAGE_LENGTH),
-      }),
-    )
+    .array(Message)
     .min(1)
     .max(PLAYGROUND_MAX_MESSAGES)
-    .describe('The conversation so far, oldest first, ending with the message to answer.'),
+    .superRefine((messages, ctx) => {
+      let bytes = 0;
+      for (const m of messages) {
+        if (typeof m.content === 'string') continue;
+        for (const p of m.content) if (p.type === 'file') bytes += fileBytes(p.file.file_data) ?? 0;
+      }
+      if (bytes > PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST) {
+        ctx.addIssue({ code: 'custom', message: `hold more than ${MB(PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST)} of files` });
+      }
+    })
+    .describe(
+      'The conversation so far, oldest first, ending with the message to answer. Content is text, or an array of parts: ' +
+        `text, and text files (up to ${PLAYGROUND_MAX_FILES_PER_MESSAGE} a message and ${MB(PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST)} in all).`,
+    ),
   max_tokens: z
     .int()
     .min(1)

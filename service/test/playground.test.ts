@@ -185,6 +185,94 @@ describe('the playground', () => {
     }
   });
 
+  it('passes text files on to the machine as they came, within its limits', async () => {
+    const u = await h.signup();
+    const n = await node();
+    const m = await h.registerMachine(u.token, n);
+    const notes = Buffer.from('Dana will finish the billing export by Friday.\n').toString('base64');
+    const conversation = [
+      {
+        role: 'user',
+        content: [
+          { type: 'file', file: { filename: 'notes.txt', file_data: `data:text/plain;base64,${notes}` } },
+          { type: 'file', file: { filename: 'notes.md', file_data: notes } },
+          { type: 'text', text: 'List the action items.' },
+        ],
+      },
+      { role: 'assistant', content: 'Dana: the billing export, by Friday.' },
+      { role: 'user', content: [{ type: 'file', file: { filename: 'empty.txt', file_data: 'data:text/plain;base64,' } }] },
+    ];
+    const res = await playground(u.token, { machine: m.id, messages: conversation });
+    expect(res.status).toBe(200);
+    expect(text(res.body)).toBe('Hello, world!');
+    expect(n.requests.at(-1)!.body?.messages).toEqual(conversation);
+    const { daily } = await figures(u.token, m.id);
+    expect(daily.totals).toMatchObject({ requests: 1, nonBillableRequests: 1, totalTokens: 15, nonBillableTokens: 15 });
+
+    const file = (bytes: number, filename = 'big.txt') => ({ type: 'file', file: { filename, file_data: Buffer.alloc(bytes, 'a').toString('base64') } });
+    const ask = (...content: unknown[]) => ({ machine: m.id, messages: [{ role: 'user', content }] });
+    const MiB = 1 << 20;
+    // The largest file, and as many files as a message takes, are accepted.
+    expect((await playground(u.token, ask(file(MiB), { type: 'text', text: 'Summarise.' }))).status).toBe(200);
+    expect((await playground(u.token, ask(...Array.from({ length: 10 }, (_, i) => file(10, `f${i}.txt`))))).status).toBe(200);
+    // So are files adding up to the most a request takes, across the conversation.
+    const fourMiB = {
+      machine: m.id,
+      messages: [
+        { role: 'user', content: [file(MiB), file(MiB)] },
+        { role: 'assistant', content: 'Read them.' },
+        { role: 'user', content: [file(MiB), file(MiB)] },
+      ],
+    };
+    expect((await playground(u.token, fourMiB)).status).toBe(200);
+    const requests = n.requests.length;
+
+    for (const [body, why] of [
+      [ask(file(MiB + 1)), 'messages.0.content.0.file.file_data: is larger than 1 MB'],
+      [{ ...fourMiB, messages: [...fourMiB.messages, { role: 'assistant', content: 'Yes.' }, { role: 'user', content: [file(1)] }] }, 'messages: hold more than 4 MB of files'],
+      [ask(...Array.from({ length: 11 }, (_, i) => file(1, `f${i}.txt`))), 'messages.0.content: has more than 10 files'],
+      [ask({ type: 'text', text: 'x'.repeat(32_000) }, { type: 'text', text: 'y' }), 'messages.0.content: has more than 32000 characters of text'],
+      [ask({ type: 'file', file: { filename: 'x.txt', file_data: 'not base64!' } }), 'must be base64'],
+      [ask({ type: 'file', file: { filename: 'x.txt', file_data: 'data:text/plain,hello' } }), 'must be base64'],
+      [ask({ type: 'file', file: { filename: 'x.txt', file_data: 'QUJDR' } }), 'must be base64'],
+      [ask({ type: 'file', file: { file_id: 'file-abc123' } }), ''],
+      [ask({ type: 'file', file: { filename: '', file_data: notes } }), ''],
+      [ask({ type: 'file', file: { filename: 'x.txt', file_data: notes, mime_type: 'text/plain' } }), ''],
+      [ask({ type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }), ''],
+      [ask(), ''],
+    ] as const) {
+      const res = await playground(u.token, body);
+      expect(res.status, why || JSON.stringify(body).slice(0, 200)).toBe(400);
+      expect(res.body.error.message).toContain(why);
+    }
+    expect(n.requests.length).toBe(requests);
+  });
+
+  it('shows what a machine too old to read files says, and still counts the request as non-billable', async () => {
+    const u = await h.signup();
+    const n = await node({ readsFiles: false });
+    const m = await h.registerMachine(u.token, n);
+    const withFile = [
+      {
+        role: 'user',
+        content: [
+          { type: 'file', file: { filename: 'notes.txt', file_data: Buffer.from('hi').toString('base64') } },
+          { type: 'text', text: 'Read this.' },
+        ],
+      },
+    ];
+    const res = await playground(u.token, { machine: m.id, messages: withFile });
+    expect(res.status).toBe(400);
+    expect(res.body.error.message).toBe('messages[0]: content of type "file" is not supported; this model reads text only');
+    expect((await playground(u.token, { machine: m.id, messages })).status).toBe(200);
+
+    const { requests } = await figures(u.token, m.id);
+    expect(requests.data.map((r: any) => [r.httpStatus, r.source, r.billable])).toEqual([
+      [200, 'playground', false],
+      [400, 'playground', false],
+    ]);
+  });
+
   it('tries a paused machine, which programs still cannot reach', async () => {
     const u = await h.signup();
     const n = await node();
