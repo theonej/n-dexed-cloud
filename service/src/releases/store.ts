@@ -2,10 +2,14 @@
 // that the n-dexed repository's release workflow publishes to
 // (BINARIES_BUCKET), laid out as its scripts/publish.sh writes them:
 //
-//   <version>/n-dexed-<version>-<os>-<arch>[.exe]   the binaries
+//   <version>/n-dexed-<version>-<os>-<arch>.<ext>   the downloads: .zip (macOS) and
+//                                                  .tar.gz (Linux) archives, .exe (Windows)
 //   <version>/SHA256SUMS                           their checksums
 //   <version>/build.json                           uploaded last: the version is complete
 //   latest.json                                    build.json of the newest version
+//
+// Versions published before the archives hold bare programs instead:
+// n-dexed-<version>-<os>-<arch>, with .exe on Windows.
 //
 // The bucket stays private. The catalog is built from a listing of it, kept
 // for a minute, and each download is a presigned GET of one object that works
@@ -81,9 +85,9 @@ export class S3ReleaseSource implements ReleaseSource {
 // ---- the catalog ----
 
 export interface ReleaseFile {
-  /** The file name, such as n-dexed-0.1.1-darwin-arm64. */
+  /** The file name, such as n-dexed-0.1.1-darwin-arm64.zip. */
   name: string;
-  /** Its place in the bucket, such as 0.1.1/n-dexed-0.1.1-darwin-arm64. */
+  /** Its place in the bucket, such as 0.1.1/n-dexed-0.1.1-darwin-arm64.zip. */
   path: string;
   kind: 'binary' | 'checksums';
   /** os-arch, such as darwin-arm64, for a binary. */
@@ -111,7 +115,7 @@ export interface Catalog {
 }
 
 const VERSION = /^\d+\.\d+\.\d+$/;
-const BINARY = /^n-dexed-(\d+\.\d+\.\d+)-([a-z0-9]+)-([a-z0-9]+)(\.exe)?$/;
+const BINARY = /^n-dexed-(\d+\.\d+\.\d+)-([a-z0-9]+)-([a-z0-9]+)(\.exe|\.zip|\.tar\.gz)?$/;
 export const PLATFORM = /^[a-z0-9]+-[a-z0-9]+$/;
 
 const OS_NAMES: Record<string, string> = { darwin: 'macOS', linux: 'Linux', windows: 'Windows' };
@@ -119,6 +123,14 @@ const ARCH_NAMES: Record<string, string> = { amd64: 'x86-64', arm64: 'ARM64' };
 const MAC_ARCH_NAMES: Record<string, string> = { arm64: 'Apple Silicon', amd64: 'Intel' };
 /** The order platforms are offered in; others follow, by name. */
 const PLATFORM_ORDER = ['darwin-arm64', 'darwin-amd64', 'linux-amd64', 'linux-arm64', 'windows-amd64', 'windows-arm64'];
+
+/** The type a file is served as, so that browsers know an archive when they see one. */
+export function contentType(file: ReleaseFile): string {
+  if (file.kind === 'checksums') return 'text/plain; charset=utf-8';
+  if (file.name.endsWith('.zip')) return 'application/zip';
+  if (file.name.endsWith('.tar.gz')) return 'application/gzip';
+  return 'application/octet-stream';
+}
 
 /** "macOS (Apple Silicon)", "Linux (x86-64)". */
 export function platformLabel(os: string, arch: string): string {
@@ -279,10 +291,9 @@ export class ReleaseStore {
       file = release.files.find((f) => f.platform === q.platform);
       if (!file) throw notFound(`version ${version} has no build for ${q.platform}`, 'file_not_found');
     }
-    const contentType = file.kind === 'checksums' ? 'text/plain; charset=utf-8' : 'application/octet-stream';
     let url: string;
     try {
-      url = await this.source.link(file.path, file.name, contentType, this.linkTtlSeconds);
+      url = await this.source.link(file.path, file.name, contentType(file), this.linkTtlSeconds);
     } catch (err) {
       this.opts.onError?.(err);
       throw unavailable('downloads are unavailable right now; try again in a minute', 'downloads_unavailable', 60);

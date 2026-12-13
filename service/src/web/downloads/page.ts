@@ -18,14 +18,37 @@ export interface DownloadsPageOptions {
 
 const DESCRIPTION = 'Download n-dexed for macOS, Linux or Windows, then run its installer to enroll your machine in the n-dexed network.';
 
-/** One operating system's install steps; FILE is where the script puts the chosen file's name. */
-const install = (os: string, title: string, intro: string, lines: string[]) => `<article class="install" data-os="${os}">
+interface Steps {
+  intro: string;
+  lines: string[];
+}
+
+/** Puts in the spans the script fills: FILE stands for the file's name, FOLDER for the folder an archive unpacks to. */
+const names = (os: string, text: string) =>
+  text
+    .replaceAll('FILE', `<span class="file-name" data-os="${os}">n-dexed-…</span>`)
+    .replaceAll('FOLDER', `<span class="folder-name" data-os="${os}">n-dexed-…</span>`);
+
+/**
+ * One operating system's install steps. macOS and Linux downloads are
+ * archives, but versions published before the archives are bare programs, so
+ * those systems have a second set of steps; the script shows the one that
+ * fits the chosen file.
+ */
+const install = (os: string, title: string, archive: Steps, bare?: Steps) => {
+  const form = (name: string) => (bare ? ` data-form="${name}"${name === 'bare' ? ' hidden' : ''}` : '');
+  const intro = (steps: Steps, name: string) => `<p${form(name)}>${names(os, steps.intro)}</p>`;
+  const code = (steps: Steps, name: string) => `<pre${form(name)}><code>${steps.lines.map((l) => names(os, l)).join('\n')}</code></pre>`;
+  return `<article class="install" data-os="${os}">
 <div>
 <h3>${title}</h3>
-<p>${intro}</p>
+${[intro(archive, 'archive'), ...(bare ? [intro(bare, 'bare')] : [])].join('\n')}
 </div>
-<pre><code>${lines.map((l) => l.replaceAll('FILE', `<span class="file-name" data-os="${os}">n-dexed-…</span>`)).join('\n')}</code></pre>
+${[code(archive, 'archive'), ...(bare ? [code(bare, 'bare')] : [])].join('\n')}
 </article>`;
+};
+
+const NOTARIZED = "macOS holds back downloads that Apple hasn't notarized, as this one isn't yet: the <code>xattr</code> line lets it run.";
 
 export function renderDownloadsPage(o: DownloadsPageOptions): string {
   return `${siteHead({ title: 'Download n-dexed', description: DESCRIPTION, css: [o.siteCss, o.css], js: o.js })}
@@ -38,7 +61,7 @@ ${siteHeader(false)}
 <div class="wrap narrow">
 <p class="kicker">Download</p>
 <h1>Get n-dexed</h1>
-<p class="lede">The program that runs models on your machine and enrolls it in the network. It is a single file: download it for your platform, then run its installer.</p>
+<p class="lede">The program that runs models on your machine and enrolls it in the network. It is a single program: download it for your platform, then run its installer.</p>
 
 <div class="dl-card">
 <p class="dl-loading" id="loading">Looking for the latest version…</p>
@@ -77,18 +100,22 @@ ${siteHeader(false)}
 <p>The installer copies n-dexed into your programs folder and adds it to your <code>PATH</code>. Then it walks you through the rest: the model, the certificates, the router, and enrolling the machine with an <a href="/account">API key</a> of your account.</p>
 </div>
 <div class="installs">
-${install('darwin', 'macOS', "In Terminal. macOS holds back downloads that Apple hasn't notarized, as this one isn't yet: the first line lets it run.", [
-  'cd ~/Downloads',
-  'xattr -d com.apple.quarantine FILE',
-  'chmod +x FILE',
-  './FILE install',
-])}
-${install('linux', 'Linux', 'In a terminal:', ['cd ~/Downloads', 'chmod +x FILE', './FILE install'])}
-${install('windows', 'Windows', 'In PowerShell. <code>Unblock-File</code> takes off the mark Windows puts on downloaded files.', [
-  'cd ~\\Downloads',
-  'Unblock-File .\\FILE',
-  '.\\FILE install',
-])}
+${install(
+  'darwin',
+  'macOS',
+  { intro: `Open FILE to unpack it, if your browser hasn't already, then go on in Terminal. ${NOTARIZED}`, lines: ['cd ~/Downloads/FOLDER', 'xattr -d com.apple.quarantine n-dexed', './n-dexed install'] },
+  { intro: `In Terminal. ${NOTARIZED}`, lines: ['cd ~/Downloads', 'xattr -d com.apple.quarantine FILE', 'chmod +x FILE', './FILE install'] },
+)}
+${install(
+  'linux',
+  'Linux',
+  { intro: 'In a terminal:', lines: ['cd ~/Downloads', 'tar -xzf FILE', 'cd FOLDER', './n-dexed install'] },
+  { intro: 'In a terminal:', lines: ['cd ~/Downloads', 'chmod +x FILE', './FILE install'] },
+)}
+${install('windows', 'Windows', {
+  intro: 'In PowerShell. <code>Unblock-File</code> takes off the mark Windows puts on downloaded files.',
+  lines: ['cd ~\\Downloads', 'Unblock-File .\\FILE', '.\\FILE install'],
+})}
 </div>
 </div>
 </section>

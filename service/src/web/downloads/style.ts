@@ -70,7 +70,7 @@ export const DOWNLOADS_CSS = `
   box-shadow: var(--shadow-sm);
 }
 .install p { margin: 0; color: var(--muted); font-size: 15px; }
-.file-name { color: var(--accent); }
+.file-name, .folder-name { color: var(--accent); }
 
 /* Every version */
 .versions { display: grid; gap: 12px; }

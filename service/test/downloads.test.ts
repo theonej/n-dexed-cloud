@@ -45,6 +45,7 @@ describe('the catalog', () => {
       { key: '0.1.0/notes.txt', size: 1, modified: new Date() },
       { key: '0.1.0/n-dexed-0.0.9-linux-amd64', size: 1, modified: new Date() }, // another version's file
       { key: '0.1.0/extra/n-dexed-0.1.0-linux-amd64', size: 1, modified: new Date() },
+      { key: '0.1.0/n-dexed-0.1.0-linux-amd64.tar.gz.part', size: 1, modified: new Date() },
       { key: 'v2/build.json', size: 1, modified: new Date() },
       { key: 'README', size: 1, modified: new Date() },
     ];
@@ -53,6 +54,42 @@ describe('the catalog', () => {
     // latest.json names a version that is not complete: the newest complete one is latest.
     expect(catalog.latest).toBe('0.1.0');
     expect(catalog.releases[0]!.files).toHaveLength(PLATFORMS.length + 1);
+  });
+
+  it('offers the archives that versions come in now, beside the bare programs of older ones', () => {
+    const objects = [...version('0.1.1', '2026-12-12T23:49:17Z'), ...version('0.1.2', '2026-12-13T09:00:00Z', PLATFORMS, true)];
+    const catalog = buildCatalog(objects, latestJson('0.1.2', PLATFORMS, true));
+    expect(catalog.latest).toBe('0.1.2');
+    const [latest, older] = catalog.releases;
+    expect(latest!.files.map((f) => [f.platform, f.name])).toEqual([
+      ['darwin-arm64', 'n-dexed-0.1.2-darwin-arm64.zip'],
+      ['darwin-amd64', 'n-dexed-0.1.2-darwin-amd64.zip'],
+      ['linux-amd64', 'n-dexed-0.1.2-linux-amd64.tar.gz'],
+      ['linux-arm64', 'n-dexed-0.1.2-linux-arm64.tar.gz'],
+      ['windows-amd64', 'n-dexed-0.1.2-windows-amd64.exe'],
+      ['windows-arm64', 'n-dexed-0.1.2-windows-arm64.exe'],
+      [null, 'SHA256SUMS'],
+    ]);
+    expect(latest!.files.filter((f) => f.kind === 'binary').every((f) => f.sha256 !== null)).toBe(true);
+    expect(latest!.files[0]!.label).toBe('macOS (Apple Silicon)');
+    expect(older!.files.map((f) => f.name)).toContain('n-dexed-0.1.1-darwin-arm64');
+  });
+
+  it('serves archives as archives', async () => {
+    const objects = [...version('0.1.1', '2026-12-12T23:49:17Z'), ...version('0.1.2', '2026-12-13T09:00:00Z', PLATFORMS, true)];
+    const source = new MemoryReleaseSource(objects, latestJson('0.1.2', PLATFORMS, true));
+    const store = new ReleaseStore(source);
+    const types: [string, string][] = [
+      ['darwin-arm64', 'application/zip'],
+      ['linux-amd64', 'application/gzip'],
+      ['windows-amd64', 'application/octet-stream'],
+    ];
+    for (const [platform, type] of types) {
+      const link = await store.link({ platform });
+      expect(source.links.at(-1), platform).toEqual({ key: link.path, filename: link.name, contentType: type, ttlSeconds: 300 });
+    }
+    await store.link({ platform: 'darwin-arm64', version: '0.1.1' });
+    expect(source.links.at(-1)).toMatchObject({ filename: 'n-dexed-0.1.1-darwin-arm64', contentType: 'application/octet-stream' });
   });
 
   it('orders versions by their numbers, and trusts latest.json only for a version that is there', () => {
@@ -261,6 +298,64 @@ describe('the download page', () => {
     // The shared helpers find nothing themselves, so they work on any page that passes its elements in.
     expect([...DOWNLOAD_HELPERS.matchAll(/\$\(/g)]).toEqual([]);
     expect(SCRIPT_PARTS.extra.account).toBe(DOWNLOAD_HELPERS);
+  });
+
+  it('shows the install steps that fit the chosen file: an archive, or the bare program of an older version', () => {
+    // The install steps as the page has them, as far as showInstall looks.
+    interface El {
+      os: string;
+      hidden: boolean;
+      textContent: string;
+      dataset: Record<string, string>;
+    }
+    const articles: El[] = [];
+    const forms: El[] = [];
+    const spans: Record<string, El[]> = { file: [], folder: [] };
+    for (const [, os, body] of html.matchAll(/<article class="install" data-os="(\w+)">([\s\S]*?)<\/article>/g)) {
+      articles.push({ os: os!, hidden: false, textContent: '', dataset: { os: os! } });
+      for (const [tag, form] of body!.matchAll(/<\w+ data-form="(\w+)"[^>]*>/g)) {
+        forms.push({ os: os!, hidden: tag.includes(' hidden'), textContent: '', dataset: { form: form! } });
+      }
+      for (const [, kind] of body!.matchAll(/<span class="(file|folder)-name" data-os="\w+">/g)) {
+        spans[kind!]!.push({ os: os!, hidden: false, textContent: 'n-dexed-…', dataset: {} });
+      }
+    }
+    const document = {
+      querySelectorAll(selector: string): El[] {
+        if (selector === '.install') return articles;
+        const m = /^(?:\.install\[data-os="(\w+)"\] \[data-form\]|\.(file|folder)-name\[data-os="(\w+)"\])$/.exec(selector);
+        if (!m) throw new Error(`unexpected selector ${selector}`);
+        return m[1] ? forms.filter((e) => e.os === m[1]) : spans[m[2]!]!.filter((e) => e.os === m[3]);
+      },
+    };
+    const code = /function showInstall\(os, name\) \{[\s\S]*?\n  \}\n/.exec(DOWNLOADS_PAGE_SCRIPT)![0];
+    const showInstall = new Function('document', `${code}; return showInstall;`)(document) as (os: string, name?: string) => void;
+    const shown = (os: string) => forms.filter((e) => e.os === os && !e.hidden).map((e) => e.dataset.form);
+    const text = (kind: string, os: string) => [...new Set(spans[kind]!.filter((e) => e.os === os).map((e) => e.textContent))];
+
+    // Before a file is chosen: the archive's steps.
+    expect(shown('darwin')).toEqual(['archive', 'archive']);
+    expect(shown('linux')).toEqual(['archive', 'archive']);
+    expect(forms.filter((e) => e.os === 'windows')).toEqual([]);
+
+    showInstall('darwin', 'n-dexed-0.1.2-darwin-arm64.zip');
+    expect(articles.filter((a) => !a.hidden).map((a) => a.os)).toEqual(['darwin']);
+    expect(shown('darwin')).toEqual(['archive', 'archive']);
+    expect(text('file', 'darwin')).toEqual(['n-dexed-0.1.2-darwin-arm64.zip']);
+    expect(text('folder', 'darwin')).toEqual(['n-dexed-0.1.2-darwin-arm64']);
+
+    showInstall('linux', 'n-dexed-0.1.1-linux-amd64');
+    expect(shown('linux')).toEqual(['bare', 'bare']);
+    expect(text('file', 'linux')).toEqual(['n-dexed-0.1.1-linux-amd64']);
+
+    showInstall('linux', 'n-dexed-0.1.2-linux-amd64.tar.gz');
+    expect(shown('linux')).toEqual(['archive', 'archive']);
+    expect(text('folder', 'linux')).toEqual(['n-dexed-0.1.2-linux-amd64']);
+
+    showInstall('windows', 'n-dexed-0.1.2-windows-amd64.exe');
+    expect(text('file', 'windows')).toEqual(['n-dexed-0.1.2-windows-amd64.exe']);
+    showInstall('');
+    expect(articles.every((a) => !a.hidden)).toBe(true);
   });
 
   it('links only to places that exist', async () => {

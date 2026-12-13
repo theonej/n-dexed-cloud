@@ -24,7 +24,13 @@ const PAGE = `
   function showInstall(os, name) {
     for (const article of document.querySelectorAll(".install")) article.hidden = Boolean(os) && article.dataset.os !== os;
     if (!name) return;
+    // macOS and Linux downloads are archives that unpack to a folder of their
+    // name; older versions are bare programs, with steps of their own.
+    const archive = [".zip", ".tar.gz"].find((ext) => name.endsWith(ext));
+    const form = archive || name.endsWith(".exe") ? "archive" : "bare";
+    for (const e of document.querySelectorAll('.install[data-os="' + os + '"] [data-form]')) e.hidden = e.dataset.form !== form;
     for (const span of document.querySelectorAll('.file-name[data-os="' + os + '"]')) span.textContent = name;
+    for (const span of document.querySelectorAll('.folder-name[data-os="' + os + '"]')) span.textContent = archive ? name.slice(0, -archive.length) : name;
   }
 
   function chosen() {
