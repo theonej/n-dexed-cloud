@@ -61,6 +61,15 @@ export interface ServiceStackProps extends StackProps {
     readonly configurationSet?: string;
   };
   /**
+   * The daily report of page views and sign-ups, emailed from email.from to
+   * these addresses once a day, after hourUtc (default 13). Without
+   * addresses, no report is sent.
+   */
+  readonly report?: {
+    readonly to: string[];
+    readonly hourUtc?: number;
+  };
+  /**
    * The S3 bucket of n-dexed binaries that signed-in people download, as the
    * n-dexed repository's release workflow publishes them. The service can list
    * it and read its objects, and hands out presigned links to them. Without
@@ -91,6 +100,20 @@ function senderAddress(from: string): string {
     throw new Error(`emailFrom must be an address, or "Name <address>"; got ${JSON.stringify(from)}`);
   }
   return address;
+}
+
+/** The daily report's container settings; none without recipients. */
+function reportEnvironment(report: ServiceStackProps['report']): Record<string, string> {
+  const to = (report?.to ?? []).map((a) => a.trim()).filter(Boolean);
+  if (!to.length) return {};
+  for (const a of to) {
+    if (!/^[^\s@<>,]+@[^\s@<>,]+\.[^\s@<>,]+$/.test(a)) throw new Error(`reportEmailTo must be addresses separated by commas; got ${JSON.stringify(a)}`);
+  }
+  const hour = report?.hourUtc;
+  if (hour !== undefined && !(Number.isInteger(hour) && hour >= 0 && hour <= 23)) {
+    throw new Error(`reportHourUtc must be an hour from 0 to 23; got ${hour}`);
+  }
+  return { REPORT_EMAIL_TO: to.join(','), ...(hour !== undefined ? { REPORT_HOUR_UTC: String(hour) } : {}) };
 }
 
 export class ServiceStack extends Stack {
@@ -213,6 +236,7 @@ export class ServiceStack extends Stack {
           EMAIL_FROM: props.email.from,
           ...(props.email.region ? { SES_REGION: props.email.region } : {}),
           ...(props.email.configurationSet ? { SES_CONFIGURATION_SET: props.email.configurationSet } : {}),
+          ...reportEnvironment(props.report),
           ...(props.binaries ? { BINARIES_BUCKET: props.binaries.bucket } : {}),
           ...(props.binaries?.region ? { BINARIES_REGION: props.binaries.region } : {}),
         },

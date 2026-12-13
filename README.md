@@ -108,6 +108,8 @@ The session is kept for the browser tab, so the docs page's Try it works too. Th
 
 Emails are sent with Amazon SES from `EMAIL_FROM`, and their links point to `PUBLIC_URL` ([service/src/email/](service/src/email/)).
 
+**The daily report** emails the addresses in `REPORT_EMAIL_TO` the previous UTC day's page views and sign-ups, once a day after `REPORT_HOUR_UTC`: the day's totals, the day before, the last 7 days, and views by page. A page view is a page of the site or the account pages opened in a browser, counted by route (`/pricing`, not `/pricing?ref=x`); known bots and programs are counted apart, and nothing about the visitor is kept. Each task adds its views to the day's totals about once a minute, and counts a sign-up when it happens ([service/src/stats/](service/src/stats/)). Every task checks for a report that is due every few minutes; the one that claims the day sends it, so it goes out once however many tasks run, and a send that fails is tried again 30 minutes later. Counting starts at the first deploy that has it, and no report covers a day before that.
+
 Send a session token or an API key as `Authorization: Bearer <token>`. Errors use OpenAI's shape: `{"error": {"message", "type", "code"}}`.
 
 | Endpoint | Auth | |
@@ -164,7 +166,7 @@ Requires Node 24 or newer. No AWS account is needed: `npm run dev` runs an in-pr
 ```sh
 cd service
 npm install
-npm test                 # 199 tests: unit, HTTP API, proxying, multi-task leasing, mTLS, docs, account pages, website, downloads, earnings, pricing, published models, models page, terms of service, email links, usage reports
+npm test                 # 211 tests: unit, HTTP API, proxying, multi-task leasing, mTLS, docs, account pages, website, downloads, earnings, pricing, published models, models page, terms of service, email links, usage reports, daily report
 npm run dev              # http://127.0.0.1:8080 (website at /, docs at /docs, sign-up at /signup), accepts local http:// machines
 ```
 
@@ -199,6 +201,8 @@ The sender's domain must be verified in SES. While the SES account is in the san
 | `publicUrl` | `https://<siteDomainName>`, `https://<domainName>`, else the ALB's DNS name | The address people use. Links in emails point to it. |
 | `sesRegion` | the stack's region | Region of the SES identity. |
 | `sesConfigurationSet` | none | SES configuration set to send with, for bounce and complaint events. |
+| `reportEmailTo` | none | Addresses, separated by commas, that get the daily report of page views and sign-ups. Without it, no report is sent. |
+| `reportHourUtc` | 13 | The hour (UTC, 0–23) after which the previous day's report is sent. |
 | `certificateArn` | none | An existing ACM certificate for HTTPS, instead of the one `domainName` creates. Without either, the API is plain HTTP (testing only). |
 | `binariesBucket` | `n-dexed-binaries` | The S3 bucket of n-dexed binaries offered for download. The task may only list it and read from it. `none` turns downloads off. |
 | `binariesRegion` | the stack's region | Region of that bucket. |
@@ -242,7 +246,7 @@ The workflow stores no AWS keys. Its deploy job swaps a GitHub OIDC token for an
 | `AWS_REGION` | required | Region to deploy to, the one bootstrapped. |
 | `EMAIL_FROM` | required | As the `emailFrom` context. |
 | `DOMAIN_NAME` | recommended | As `domainName`: HTTPS and the DNS record. The deploy warns without it (or `CERTIFICATE_ARN`). |
-| `SITE_DOMAIN_NAME`, `HOSTED_ZONE_NAME`, `CERTIFICATE_ARN`, `PUBLIC_URL`, `SES_REGION`, `SES_CONFIGURATION_SET`, `BINARIES_BUCKET`, `BINARIES_REGION`, `NAT_GATEWAYS`, `MIN_TASKS`, `MAX_TASKS`, `STACK_PREFIX` | optional | As the context options above. |
+| `SITE_DOMAIN_NAME`, `HOSTED_ZONE_NAME`, `CERTIFICATE_ARN`, `PUBLIC_URL`, `SES_REGION`, `SES_CONFIGURATION_SET`, `REPORT_EMAIL_TO`, `REPORT_HOUR_UTC`, `BINARIES_BUCKET`, `BINARIES_REGION`, `NAT_GATEWAYS`, `MIN_TASKS`, `MAX_TASKS`, `STACK_PREFIX` | optional | As the context options above. |
 | `DEPLOY_RUNNER` | `ubuntu-24.04` | Runner for the deploy job. An x64 runner builds the arm64 image under emulation, which is slower; `ubuntu-24.04-arm` builds natively, if the repository can use it. |
 
 If a required variable is missing, the deploy stops with an error that names it. Actions are pinned to commit SHAs, with the version in a comment beside each.
@@ -257,6 +261,8 @@ The service reads its configuration from the environment ([service/src/config.ts
 | `EMAIL_FROM`, `PUBLIC_URL` | required | Sender of emails, and the address their links point to. |
 | `API_URL` | `PUBLIC_URL` | The API's address, when people use another name: the website's code sample shows it. |
 | `SES_REGION`, `SES_CONFIGURATION_SET` | `AWS_REGION`, none | |
+| `REPORT_EMAIL_TO` | none | Addresses, separated by commas, that get the daily report. Without it, no report is sent. |
+| `REPORT_HOUR_UTC` | 13 | The hour (UTC, 0–23) after which the previous day's report is sent. |
 | `BINARIES_BUCKET`, `BINARIES_REGION` | none, `AWS_REGION` | The bucket of n-dexed binaries. Without it, downloads are off and their endpoints return `503`. |
 | `DOWNLOAD_LINK_TTL_SECONDS` | 300 | How long a download link works. |
 | `PRICE_PER_TOKEN_USD` | 0.0001 | What a machine earns per token it serves, in dollars, as a decimal (up to 12 places). Earnings are worked out from the daily totals when asked for, so a new price applies to past months too. |

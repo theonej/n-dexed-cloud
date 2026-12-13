@@ -100,6 +100,11 @@ export interface Config {
 
   /** How long each task keeps the network figures of the public /models page before taking them again. */
   networkStatsCacheSeconds: number;
+
+  /** Who gets the daily report of page views and sign-ups; none turns it off. */
+  reportEmailTo: string[];
+  /** The hour (UTC, 0-23) after which the previous day's report is sent. */
+  reportHourUtc: number;
 }
 
 type Env = Record<string, string | undefined>;
@@ -161,6 +166,8 @@ export function loadConfig(env: Env = process.env): Config {
     downloadLinkTtlSeconds: int(env, 'DOWNLOAD_LINK_TTL_SECONDS', 300),
     pricePerTokenUsd: price(env, 'PRICE_PER_TOKEN_USD', '0.0001'),
     networkStatsCacheSeconds: int(env, 'NETWORK_STATS_CACHE_SECONDS', 60),
+    reportEmailTo: emails(env, 'REPORT_EMAIL_TO'),
+    reportHourUtc: hour(env, 'REPORT_HOUR_UTC', 13),
   };
 }
 
@@ -178,6 +185,24 @@ function url(env: Env, name: string): string | undefined {
     throw new Error(`${name} must be an http(s) URL without a query, got ${JSON.stringify(v)}`);
   }
   return v.replace(/\/+$/, '');
+}
+
+/** Comma-separated email addresses; none when unset. */
+function emails(env: Env, name: string): string[] {
+  const list = (optional(env, name) ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  for (const address of list) {
+    if (!/^[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]+$/.test(address)) {
+      throw new Error(`${name} must be email addresses separated by commas, got ${JSON.stringify(address)}`);
+    }
+  }
+  return list;
+}
+
+/** An hour of the day, 0 to 23. */
+function hour(env: Env, name: string, fallback: number): number {
+  const h = int(env, name, fallback);
+  if (h > 23) throw new Error(`${name} must be an hour from 0 to 23, got ${h}`);
+  return h;
 }
 
 function optional(env: Env, name: string): string | undefined {

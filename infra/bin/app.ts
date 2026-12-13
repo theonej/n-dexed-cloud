@@ -15,6 +15,9 @@
 //                   https://<siteDomainName>, https://<domainName>, or the load balancer's DNS name)
 //   sesRegion       region of the SES identity, when it is not the stack's region
 //   sesConfigurationSet  SES configuration set to send with, for bounce and complaint events
+//   reportEmailTo   addresses, separated by commas, that get a daily email of page views and
+//                   sign-ups (default none: no report)
+//   reportHourUtc   the hour (UTC, 0-23) after which the previous day's report is sent (default 13)
 //   certificateArn  an existing ACM certificate for HTTPS, instead of the one domainName creates
 //   binariesBucket  S3 bucket of n-dexed binaries that people download, laid out as
 //                   n-dexed's scripts/publish.sh uploads them (default n-dexed-binaries;
@@ -73,6 +76,10 @@ new ServiceStack(app, `${prefix}Service`, {
   siteDomainName: ctx('siteDomainName'),
   publicUrl: ctx('publicUrl'),
   email: { from: emailFrom, region: ctx('sesRegion'), configurationSet: ctx('sesConfigurationSet') },
+  report: {
+    to: (ctx('reportEmailTo') ?? '').split(','),
+    hourUtc: ctx('reportHourUtc') === undefined ? undefined : num('reportHourUtc', 13),
+  },
   binaries: binariesBucket === 'none' ? undefined : { bucket: binariesBucket, region: ctx('binariesRegion') },
   natGateways,
   minTasks: num('minTasks', 2),
