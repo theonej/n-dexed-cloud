@@ -187,9 +187,11 @@ export const Machine = z.strictObject({
       promptTokens: count,
       completionTokens: count,
       totalTokens: count,
+      nonBillableRequests: count.meta({ description: 'Of the requests, those that are not billable: sent from the playground.' }),
+      nonBillableTokens: count.meta({ description: 'Of the tokens, those that are not billable.' }),
       lastUsedAt: timestamp.nullable(),
     })
-    .meta({ description: 'Lifetime totals.' }),
+    .meta({ description: 'Lifetime totals, playground requests included.' }),
   createdAt: timestamp,
   updatedAt: timestamp,
   deletedAt: timestamp.optional(),
@@ -219,6 +221,14 @@ const totals = {
   completionTokens: count,
   totalTokens: count,
   durationMs: count.meta({ description: 'Sum of request durations. Divide by requests for the average.' }),
+  nonBillableRequests: count.meta({
+    description:
+      'Of the requests, those that are not billable: sent from the playground to your own machines. They are counted ' +
+      'here like any other, and earn nothing. Billable figures are the totals less the non-billable ones.',
+  }),
+  nonBillablePromptTokens: count,
+  nonBillableCompletionTokens: count,
+  nonBillableTokens: count,
 };
 
 export const UsageTotals = z.strictObject(totals);
@@ -254,6 +264,12 @@ export const RequestRecord = z.strictObject({
   model: z.string().optional(),
   route: z.enum(['chat.completions', 'completions']),
   stream: z.boolean(),
+  source: z.enum(['api', 'playground']).meta({
+    description: 'api: sent by a program. playground: sent from the playground page to one of your own machines.',
+  }),
+  billable: z.boolean().meta({
+    description: '`false` for playground requests: counted as usage, but nobody is billed for them and they earn nothing.',
+  }),
   outcome: RequestOutcome,
   httpStatus: z.number().int().meta({ description: 'Status sent to the client. 499: the client disconnected.' }),
   promptTokens: count,
@@ -311,7 +327,7 @@ const earned = {
   requests: count,
   promptTokens: count,
   completionTokens: count,
-  totalTokens: count.meta({ description: 'Prompt and completion tokens: every one earns the price.' }),
+  totalTokens: count.meta({ description: 'Billable prompt and completion tokens: every one earns the price. Playground requests are left out.' }),
   earnings: dollars,
 };
 

@@ -3,7 +3,7 @@
 // are counted in whole fractions of a dollar with BigInt, never as floats.
 
 import type { Machine, MachineStatus } from '../db/machines.js';
-import type { UsageBucket } from '../db/usage.js';
+import { type UsageBucket, billablePart } from '../db/usage.js';
 
 /** A price per token in US dollars, such as "0.0001". */
 export class TokenPrice {
@@ -105,8 +105,10 @@ function add(into: Tokens, b: Tokens) {
 }
 
 /**
- * Adds up each machine's daily usage into months and prices it. Every token a
- * machine served counts, prompt and completion alike.
+ * Adds up each machine's daily usage into months and prices it. Every
+ * billable token a machine served counts, prompt and completion alike.
+ * Requests that are not billable (the playground's) earn nothing and are
+ * left out of every figure here.
  */
 export function buildEarnings(
   price: TokenPrice,
@@ -122,7 +124,7 @@ export function buildEarnings(
     const rows: (MachineEarnings & { units: bigint })[] = [];
     for (const { machine, days } of machines) {
       const t = zero();
-      for (const d of days) if (d.period.startsWith(month)) add(t, d);
+      for (const d of days) if (d.period.startsWith(month)) add(t, billablePart(d));
       const existed = machine.status !== 'deleted' && machine.createdAt.slice(0, 7) <= month;
       if (t.requests === 0 && !existed) continue;
       const u = price.units(t.totalTokens);

@@ -17,6 +17,8 @@ export class UsageRecorder {
       {
         reqId: e.requestId,
         machineId: e.machineId,
+        source: e.source,
+        billable: e.billable,
         outcome: e.outcome,
         status: e.httpStatus,
         promptTokens: e.promptTokens,

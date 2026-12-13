@@ -266,6 +266,22 @@ describe('responses match the documentation', () => {
     check('POST /v1/chat/completions', await call('POST', '/v1/chat/completions', { token, body: { model: 'auto' } })); // the machine's 400
     check('POST /v1/chat/completions', await call('POST', '/v1/chat/completions', { token, body: [1] }));
 
+    // playground
+    const tried = check(
+      'POST /v1/playground/chat/completions',
+      await call<string>('POST', '/v1/playground/chat/completions', { token, body: { machine: machineId, messages } }),
+    );
+    const triedChunks = tried.body
+      .split('\n\n')
+      .filter((e) => e.startsWith('data: ') && e !== 'data: [DONE]')
+      .map((e) => JSON.parse(e.slice(6)));
+    for (const c of triedChunks) ChatCompletionChunk.parse(c);
+    expect(triedChunks.at(-1).usage).toBeDefined();
+    const playground = (body: unknown, as = token) => call('POST', '/v1/playground/chat/completions', { token: as, body });
+    check('POST /v1/playground/chat/completions', await playground({ machine: machineId, messages: [] }));
+    check('POST /v1/playground/chat/completions', await playground({ machine: machineId, messages }, apiKey));
+    check('POST /v1/playground/chat/completions', await playground({ machine: 'mach_missing', messages }));
+
     // downloads
     check('GET /v1/downloads', await call('GET', '/v1/downloads', { token: apiKey }));
     check('GET /v1/downloads/link', await call('GET', '/v1/downloads/link?platform=linux-amd64', { token }));
@@ -317,11 +333,13 @@ describe('responses match the documentation', () => {
     check('GET /v1/machines/{id}/usage', await call('GET', `/v1/machines/${machineId}/usage?granularity=hour`, { token }));
     check('GET /v1/machines/{id}/usage', await call('GET', `/v1/machines/${machineId}/usage?from=2026-13-01`, { token }));
     const usage = check('GET /v1/usage', await call('GET', '/v1/usage', { token }));
-    // Four reached a machine; model_not_found and the non-object body did not.
-    expect(usage.body.totals.requests).toBe(4);
+    // Five reached a machine, one of them from the playground, which is not
+    // billable; model_not_found and the refused bodies did not.
+    expect(usage.body.totals).toMatchObject({ requests: 5, nonBillableRequests: 1 });
     check('GET /v1/usage', await call('GET', '/v1/usage?from=2026-12-12&to=2026-01-01', { token }));
     const earnings = check('GET /v1/earnings', await call('GET', '/v1/earnings', { token: apiKey }));
     expect(earnings.body.months).toHaveLength(12);
+    expect(earnings.body.totals.requests).toBe(4);
     expect(earnings.body.totals.requests).toBe(4);
     check('GET /v1/earnings', await call('GET', '/v1/earnings?from=2026-13', { token }));
 
@@ -368,6 +386,9 @@ describe('responses match the documentation', () => {
       'PUT /v1/machines/{id}/models 404',
       'POST /v1/chat/completions 404',
       'POST /v1/chat/completions 400',
+      'POST /v1/playground/chat/completions 400',
+      'POST /v1/playground/chat/completions 403',
+      'POST /v1/playground/chat/completions 404',
       'GET /v1/machines/{id}/requests 400',
       'GET /v1/machines/{id}/usage 400',
       'GET /v1/usage 400',

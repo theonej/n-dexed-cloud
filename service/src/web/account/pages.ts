@@ -4,6 +4,7 @@
 //   /login           log in (with a link to reset the password), then go to /account
 //   /account         verify the address, download n-dexed, create an API key, next steps
 //   /machines        the machines registered to the account: rename, pause, check, remove
+//   /playground      send a machine messages and watch it answer; none of it counts as usage
 //   /api-keys        the account's API keys: create one, revoke one
 //   /earnings        what each machine earned, month by month
 //   /verify-email    opened from the emailed link: confirms the address
@@ -15,15 +16,27 @@
 // from the address bar.
 
 import { EMAIL_MAX_LENGTH, NAME_MAX_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../../routes/account.js';
+import {
+  PLAYGROUND_DEFAULT_MAX_TOKENS,
+  PLAYGROUND_MAX_MESSAGE_LENGTH,
+  PLAYGROUND_MAX_TOKENS,
+  PLAYGROUND_REQUESTS_PER_MINUTE,
+} from '../../playground/playground.js';
 import { FAVICON, MARK, esc } from '../shared.js';
 
-export const PAGES = ['signup', 'login', 'account', 'machines', 'api-keys', 'earnings', 'verify-email', 'reset-password'] as const;
+export const PAGES = ['signup', 'login', 'account', 'machines', 'playground', 'api-keys', 'earnings', 'verify-email', 'reset-password'] as const;
 export type PageName = (typeof PAGES)[number];
 
 /** The pages for a signed-in account, in the order of the links between them. */
-const SIGNED_IN: Partial<Record<PageName, string>> = { account: 'Account', machines: 'Machines', 'api-keys': 'API keys', earnings: 'Earnings' };
+const SIGNED_IN: Partial<Record<PageName, string>> = {
+  account: 'Account',
+  machines: 'Machines',
+  playground: 'Playground',
+  'api-keys': 'API keys',
+  earnings: 'Earnings',
+};
 /** The pages that need more than one narrow column, for their tables and lists. */
-const WIDE: readonly PageName[] = ['machines', 'api-keys', 'earnings'];
+const WIDE: readonly PageName[] = ['machines', 'playground', 'api-keys', 'earnings'];
 
 export interface PageOptions {
   /** URLs of the stylesheet and of this page's script. */
@@ -42,6 +55,7 @@ const TITLES: Record<PageName, string> = {
   login: 'Log in',
   account: 'Your account',
   machines: 'Machines',
+  playground: 'Playground',
   'api-keys': 'API keys',
   earnings: 'Earnings',
   'verify-email': 'Verify your email',
@@ -221,6 +235,63 @@ ${formEnd('Log in')}
 <div class="actions end"><button type="button" id="remove-cancel" class="secondary">Cancel</button><button type="button" id="remove-confirm" class="danger">Remove machine</button></div>
 </dialog>`,
 
+  playground: () => `<p class="lead" id="loading">Loading your machines…</p>
+<p class="alert" id="load-error" role="alert"></p>
+<section id="main" hidden>
+<h1 id="title" tabindex="-1">Playground</h1>
+<p class="lead">Send one of your machines a message and watch it answer. <strong>It's your own machine, so these requests aren't billable:</strong> they show in its usage, marked as such, and earn nothing.</p>
+<p class="empty" id="no-machines" hidden>No machines yet. Run the n-dexed installer on a machine to register it, then try it here: <a href="/downloads#install">install steps</a>.</p>
+<div class="playground" id="playground">
+<section class="card setup" aria-labelledby="setup-title">
+<h2 id="setup-title">Settings</h2>
+<div class="field">
+<label for="machine">Machine</label>
+<select id="machine" aria-describedby="machine-hint"></select>
+<p class="hint" id="machine-hint"></p>
+</div>
+<details class="more" id="more" open>
+<summary>System prompt and limits</summary>
+<div class="more-fields">
+<div class="field">
+<label for="system">System prompt</label>
+<textarea id="system" rows="4" maxlength="${PLAYGROUND_MAX_MESSAGE_LENGTH}" placeholder="Optional" aria-describedby="system-hint"></textarea>
+<p class="hint" id="system-hint">How the model should behave. Sent ahead of the conversation with every message.</p>
+</div>
+<div class="field">
+<label for="max-tokens">Max tokens</label>
+<input id="max-tokens" type="number" inputmode="numeric" min="1" max="${PLAYGROUND_MAX_TOKENS}" step="1" value="${PLAYGROUND_DEFAULT_MAX_TOKENS}" aria-describedby="max-tokens-hint max-tokens-error">
+<p class="hint" id="max-tokens-hint">The longest answer, up to ${PLAYGROUND_MAX_TOKENS.toLocaleString('en-US')} tokens.</p>
+<p class="error" id="max-tokens-error"></p>
+</div>
+<div class="field">
+<label for="temperature">Temperature</label>
+<input id="temperature" type="number" inputmode="decimal" min="0" max="2" step="0.1" placeholder="Machine's default" aria-describedby="temperature-hint temperature-error">
+<p class="hint" id="temperature-hint">From 0, focused, to 2, varied.</p>
+<p class="error" id="temperature-error"></p>
+</div>
+</div>
+</details>
+</section>
+<section class="card chat" aria-labelledby="chat-title">
+<div class="card-head"><h2 id="chat-title">Conversation</h2><button type="button" id="clear" class="link" disabled>Clear</button></div>
+<p class="empty" id="empty-chat">Your messages and the machine's answers appear here.</p>
+<div class="transcript" id="transcript"></div>
+<form id="ask" method="post" novalidate>
+<div class="field">
+<label for="message" class="sr">Message</label>
+<textarea id="message" rows="3" maxlength="${PLAYGROUND_MAX_MESSAGE_LENGTH}" placeholder="Message your machine" aria-describedby="message-hint message-error"></textarea>
+<p class="error" id="message-error"></p>
+<p class="hint" id="message-hint">Enter sends. Shift+Enter starts a new line.</p>
+</div>
+<p class="alert" id="ask-error" role="alert"></p>
+<div class="actions"><button type="submit" id="send" class="primary">Send</button><button type="button" id="stop" class="secondary" hidden>Stop</button></div>
+</form>
+</section>
+</div>
+<span class="sr" id="chat-status" role="status"></span>
+<p class="foot">Programs use an API key and the <a href="/docs#createChatCompletion">chat completions endpoint</a>, which is billable. The playground takes up to ${PLAYGROUND_REQUESTS_PER_MINUTE} messages a minute.</p>
+</section>`,
+
   'api-keys': (o) => `<p class="lead" id="loading">Loading your API keys…</p>
 <p class="alert" id="load-error" role="alert"></p>
 <section id="main" hidden>
@@ -297,7 +368,7 @@ ${formEnd('Log in')}
 </div>
 <p class="empty" id="no-machines" hidden></p>
 </section>
-<p class="foot">Months are calendar months in UTC. The figures come from the API's <a href="/docs#getEarnings">earnings endpoint</a>.</p>
+<p class="foot">Months are calendar months in UTC. Requests from the <a href="/playground">playground</a> are not billable and earn nothing, so they are left out. The figures come from the API's <a href="/docs#getEarnings">earnings endpoint</a>.</p>
 </section>`,
 
   'verify-email': () => `<h1 id="title" tabindex="-1">Verifying your email…</h1>

@@ -14,6 +14,13 @@ export type RequestOutcome =
   /** The client disconnected before the response was complete. */
   | 'client_closed';
 
+/**
+ * Where a request came from. api: a program, with an API key or a session
+ * token. playground: the /playground page, trying one of the account's own
+ * machines; counted like any other request, but never billable.
+ */
+export type UsageSource = 'api' | 'playground';
+
 /** One proxied request, as recorded for usage statistics. */
 export interface UsageEvent {
   requestId: string;
@@ -24,6 +31,13 @@ export interface UsageEvent {
   model?: string;
   route: 'chat.completions' | 'completions';
   stream: boolean;
+  source: UsageSource;
+  /**
+   * False for requests nobody is billed for, which earn nothing: playground
+   * requests, sent by an account to its own machines. Their tokens are
+   * counted all the same, and also in the rollups' nonBillable counters.
+   */
+  billable: boolean;
   outcome: RequestOutcome;
   httpStatus: number;
   promptTokens: number;
@@ -48,12 +62,30 @@ export interface UsageBucket {
   totalTokens: number;
   /** Sum of request durations, for average latency. */
   durationMs: number;
+  /** The part of the above that is not billable (UsageEvent.billable). Billable = total - nonBillable. */
+  nonBillableRequests: number;
+  nonBillablePromptTokens: number;
+  nonBillableCompletionTokens: number;
+  nonBillableTokens: number;
 }
 
 export type Granularity = 'hour' | 'day';
 
 const SK_PREFIX: Record<Granularity, string> = { hour: 'USAGE#H#', day: 'USAGE#D#' };
-const COUNTERS = ['requests', 'errors', 'promptTokens', 'completionTokens', 'totalTokens', 'durationMs'] as const;
+const COUNTERS = [
+  'requests',
+  'errors',
+  'promptTokens',
+  'completionTokens',
+  'totalTokens',
+  'durationMs',
+  // Added to only for requests that are not billable. Rollups written before
+  // these existed have none, and read as 0: everything in them was billable.
+  'nonBillableRequests',
+  'nonBillablePromptTokens',
+  'nonBillableCompletionTokens',
+  'nonBillableTokens',
+] as const;
 type Counter = (typeof COUNTERS)[number];
 /** Tries per usage report; each try loses only to a report that changed the record. */
 const MAX_REPORT_ATTEMPTS = 10;
@@ -86,16 +118,18 @@ export class UsageRepo {
    * Persists one request: a request record (expires after recordTtlDays),
    * hourly and daily rollups for the machine, a daily rollup for the account,
    * and the machine's lifetime totals. Rollups use atomic ADD, so concurrent
-   * writers from any number of tasks add up correctly.
+   * writers from any number of tasks add up correctly. A request that is not
+   * billable is counted the same way, and in the nonBillable counters too.
    */
   async record(e: UsageEvent): Promise<void> {
-    const counters = {
+    const tokens = { promptTokens: e.promptTokens, completionTokens: e.completionTokens };
+    const counters: Partial<Record<Counter, number>> = {
       requests: 1,
       errors: e.outcome === 'completed' ? 0 : 1,
-      promptTokens: e.promptTokens,
-      completionTokens: e.completionTokens,
+      ...tokens,
       totalTokens: e.promptTokens + e.completionTokens,
       durationMs: e.durationMs,
+      ...(e.billable ? {} : { nonBillableRequests: 1, ...nonBillable(tokens) }),
     };
     const startedIso = nowIso(e.startedAt);
     const recordKey = { PK: pk.machine(e.machineId), SK: `REQ#${startedIso}#${e.requestId}` };
@@ -126,6 +160,7 @@ export class UsageRepo {
         requests: 1,
         promptTokens: e.promptTokens,
         completionTokens: e.completionTokens,
+        billable: e.billable,
       }),
     ]);
   }
@@ -152,7 +187,8 @@ export class UsageRepo {
    * read, so concurrent reports cannot count twice.
    *
    * Figures the machine sent in its response stand; estimates (a client
-   * disconnected mid-stream) and earlier reports can be replaced.
+   * disconnected mid-stream) and earlier reports can be replaced. A request
+   * that is not billable stays so: its nonBillable counters move with it.
    */
   async reportUsage(accountId: string, requestId: string, report: UsageReport): Promise<ReportResult> {
     for (let attempt = 1; ; attempt++) {
@@ -165,10 +201,15 @@ export class UsageRepo {
       if (r.usageReported === true && r.reportedAt === undefined) return { status: 'machine_reported', record: r };
 
       const machineId = r.machineId as string;
-      const delta = {
+      const billable = r.billable !== false;
+      const tokens = {
         promptTokens: report.promptTokens - old.promptTokens,
         completionTokens: report.completionTokens - old.completionTokens,
-        totalTokens: report.promptTokens + report.completionTokens - old.promptTokens - old.completionTokens,
+      };
+      const delta = {
+        ...tokens,
+        totalTokens: tokens.promptTokens + tokens.completionTokens,
+        ...(billable ? {} : nonBillable(tokens)),
       };
       const reportedAt = nowIso();
       try {
@@ -195,7 +236,7 @@ export class UsageRepo {
                 },
               },
               ...this.rollups(accountId, machineId, Date.parse(r.startedAt as string), delta).map((Update) => ({ Update })),
-              { Update: this.machines.tokenCorrection(machineId, delta) },
+              { Update: this.machines.tokenCorrection(machineId, tokens, billable) },
             ],
           }),
         );
@@ -307,14 +348,37 @@ export class UsageRepo {
   }
 }
 
-/** A request record as the API returns it: without the table's own attributes. */
+/** The nonBillable counters for tokens that are not billable. */
+function nonBillable(t: { promptTokens: number; completionTokens: number }) {
+  return {
+    nonBillablePromptTokens: t.promptTokens,
+    nonBillableCompletionTokens: t.completionTokens,
+    nonBillableTokens: t.promptTokens + t.completionTokens,
+  };
+}
+
+/**
+ * A request record as the API returns it: without the table's own
+ * attributes. Records from before source and billable existed were requests
+ * from programs, and billable.
+ */
 export function requestView(item: Record<string, unknown>): Record<string, unknown> {
   const { PK: _pk, SK: _sk, type: _t, expiresAt: _e, ...rest } = item;
-  return rest;
+  return { ...rest, source: rest.source ?? 'api', billable: rest.billable ?? true };
 }
 
 export function sumBuckets(buckets: UsageBucket[]): Omit<UsageBucket, 'period'> {
-  const total = { requests: 0, errors: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, durationMs: 0 };
+  const total = Object.fromEntries(COUNTERS.map((c) => [c, 0])) as Record<Counter, number>;
   for (const b of buckets) for (const c of COUNTERS) total[c] += b[c];
   return total;
+}
+
+/** The billable part of a bucket: its figures less the nonBillable ones. */
+export function billablePart(b: UsageBucket): { requests: number; promptTokens: number; completionTokens: number; totalTokens: number } {
+  return {
+    requests: b.requests - b.nonBillableRequests,
+    promptTokens: b.promptTokens - b.nonBillablePromptTokens,
+    completionTokens: b.completionTokens - b.nonBillableCompletionTokens,
+    totalTokens: b.totalTokens - b.nonBillableTokens,
+  };
 }

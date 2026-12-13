@@ -8,6 +8,7 @@
 import type { OpenAPIV3 } from 'openapi-types';
 import { z } from 'zod';
 import type { Config } from '../config.js';
+import { PLAYGROUND_REQUESTS_PER_MINUTE, PlaygroundInput } from '../playground/playground.js';
 import {
   AuthInput,
   BearerAuthInput,
@@ -62,6 +63,7 @@ const REQUEST_SCHEMAS = {
   ChatCompletionRequest: S.ChatCompletionRequest,
   CompletionRequest: S.CompletionRequest,
   ChatMessage: S.ChatMessage,
+  PlaygroundRequest: PlaygroundInput,
 } satisfies Record<string, z.ZodType>;
 
 /** Components shown as the API sends them. */
@@ -127,6 +129,11 @@ const TAGS = [
   { name: 'Machines', description: 'Register the machines that run `n-dexed serve`, and watch their status.' },
   { name: 'Usage', description: 'Token usage per machine and per account. Days and hours are UTC.' },
   { name: 'Inference', description: 'OpenAI-compatible endpoints. Each request runs on one of your machines.' },
+  {
+    name: 'Playground',
+    description:
+      'For the [playground](/playground) page: try one of your machines. Its requests are counted as usage, marked non-billable, and earn nothing. Needs a session token.',
+  },
   {
     name: 'Downloads',
     description:
@@ -875,6 +882,67 @@ export function buildOperations(config: Config): Operation[] {
       description: 'The models your enabled, online machines serve, with how many machines serve each.',
       auth: 'any',
       responses: { '200': { description: 'The models.', schema: S.ModelList }, '401': unauthenticated },
+    },
+
+    // ---- playground ----
+    {
+      method: 'post',
+      path: '/v1/playground/chat/completions',
+      operationId: 'playgroundChat',
+      tag: 'Playground',
+      summary: 'Try a machine',
+      description:
+        'Sends a conversation to the machine you name and streams its answer back, as `/v1/chat/completions` ' +
+        'does with `"stream": true` and `stream_options.include_usage`. The machine may be paused; if it is ' +
+        `serving another request, this waits up to ${duration(config.queueTimeoutMs)} for it.\n\n` +
+        'Each request is counted as usage like any other, with a request record and its tokens in every total, ' +
+        'but it runs on your own machine, so it is marked non-billable: its record has `source: "playground"` and ' +
+        '`billable: false`, the totals count it in their `nonBillable` figures too, and earnings leave it out. ' +
+        'A usage report for it keeps it non-billable. Programs cannot use this endpoint: it takes a session token, ' +
+        `not an API key. Up to ${PLAYGROUND_REQUESTS_PER_MINUTE} requests a minute.`,
+      auth: 'session',
+      body: {
+        schema: PlaygroundInput,
+        examples: {
+          ask: {
+            value: {
+              machine: 'mach_3f9c0a1b7d2e4c5f6a7b',
+              messages: [{ role: 'user', content: 'Name three prime numbers.' }],
+              max_tokens: 256,
+            },
+          },
+        },
+      },
+      responses: {
+        '200': {
+          description: 'The answer, as an event stream of `ChatCompletionChunk` objects.',
+          headers: proxied,
+          content: {
+            'text/event-stream': sse(
+              'data: {"id":"chatcmpl-4f1c","object":"chat.completion.chunk","created":1765540800,"model":"qwen2.5-0.5b","choices":[{"index":0,"delta":{"content":"2, 3, 5"},"finish_reason":null}]}\n\n' +
+                'data: {"id":"chatcmpl-4f1c","object":"chat.completion.chunk","created":1765540800,"model":"qwen2.5-0.5b","choices":[],"usage":{"prompt_tokens":14,"completion_tokens":7,"total_tokens":21}}\n\n' +
+                'data: [DONE]\n\n',
+            ),
+          },
+        },
+        '400': error('The body is invalid, or the machine rejected the conversation: for example, it is too long for its model.'),
+        '401': unauthenticated,
+        '403': sessionOnly,
+        '404': machineNotFound,
+        '429': rateLimited,
+        '502': error(
+          'The machine could not be reached (`machine_unreachable`), refused the credentials or broke the connection ' +
+            '(`machine_failed`), or its answer could not be read (`upstream_error`).',
+        ),
+        '503': error(
+          'The machine is not online (`machine_offline`), is busy with another request ' +
+            `for ${duration(config.queueTimeoutMs)} or with requests from elsewhere (\`machine_busy\`), or its credentials ` +
+            'cannot be loaded (`credentials_unavailable`).',
+          { 'Retry-After': retryAfter },
+        ),
+        '504': error(`The machine did not finish within ${duration(config.upstreamTimeoutMs)} (\`machine_timeout\`).`),
+        default: error('An error from the machine itself, passed on with its status code.'),
+      },
     },
 
     // ---- downloads ----

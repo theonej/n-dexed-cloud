@@ -219,6 +219,7 @@ ${siteHeader(true)}
 <li><strong>Per request.</strong> Prompt and completion tokens, with the model that served them.</li>
 <li><strong>Rolled up.</strong> Hourly and daily totals for each machine, and a running lifetime total.</li>
 <li><strong>Nothing dropped.</strong> If a client hangs up mid-stream, the tokens already generated are estimated and still recorded.</li>
+<li><strong>Your own tests marked.</strong> What you send your own machines from the playground is recorded too, as non-billable: it isn't charged or paid.</li>
 </ul>
 </div>
 <div class="meter" role="img" aria-label="Illustration: one machine's prompt and completion tokens for each of the last seven days, with totals">

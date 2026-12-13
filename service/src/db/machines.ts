@@ -106,6 +106,9 @@ export interface Machine {
   totalPromptTokens: number;
   totalCompletionTokens: number;
   totalTokens: number;
+  /** Of the totals, the requests and tokens that are not billable: playground requests. */
+  totalNonBillableRequests: number;
+  totalNonBillableTokens: number;
   lastUsedAt?: string;
 
   createdAt: string;
@@ -118,6 +121,7 @@ const MACHINE_ATTRS = [
   'models', 'publishedModels', 'modelsPublishedAt', 'lastCheckedAt', 'lastOnlineAt', 'lastError',
   'lastErrorNoConnection', 'consecutiveFailures', 'network', 'leaseId', 'leaseExpiresAt',
   'lastLeasedAt', 'totalRequests', 'totalPromptTokens', 'totalCompletionTokens', 'totalTokens', 'lastUsedAt',
+  'totalNonBillableRequests', 'totalNonBillableTokens',
   'createdAt', 'updatedAt', 'deletedAt',
 ] as const;
 
@@ -239,8 +243,16 @@ export class MachineRepo {
    * Claims an idle, online machine for one request. The condition makes this
    * safe across every task of the service: of any number of concurrent
    * callers, at most one gets the machine. Returns null if it is taken.
+   * A paused machine is refused unless evenIfPaused (the playground, where
+   * its owner picks it).
    */
-  async acquireLease(machineId: string, leaseId: string, ttlMs: number, now = Date.now()): Promise<Machine | null> {
+  async acquireLease(
+    machineId: string,
+    leaseId: string,
+    ttlMs: number,
+    now = Date.now(),
+    opts: { evenIfPaused?: boolean } = {},
+  ): Promise<Machine | null> {
     try {
       const out = await this.db.doc.send(
         new UpdateCommand({
@@ -248,9 +260,17 @@ export class MachineRepo {
           Key: key.machine(machineId),
           UpdateExpression: 'SET leaseId = :lid, leaseExpiresAt = :exp, lastLeasedAt = :now',
           ConditionExpression:
-            '#st = :online AND enabled = :true AND (attribute_not_exists(leaseExpiresAt) OR leaseExpiresAt < :now)',
+            '#st = :online' +
+            (opts.evenIfPaused ? '' : ' AND enabled = :true') +
+            ' AND (attribute_not_exists(leaseExpiresAt) OR leaseExpiresAt < :now)',
           ExpressionAttributeNames: { '#st': 'status' },
-          ExpressionAttributeValues: { ':lid': leaseId, ':exp': now + ttlMs, ':now': now, ':online': 'online', ':true': true },
+          ExpressionAttributeValues: {
+            ':lid': leaseId,
+            ':exp': now + ttlMs,
+            ':now': now,
+            ':online': 'online',
+            ...(opts.evenIfPaused ? {} : { ':true': true }),
+          },
           ReturnValues: 'ALL_NEW',
         }),
       );
@@ -385,15 +405,20 @@ export class MachineRepo {
     }
   }
 
-  /** Lifetime counters on the machine item. Skipped if the machine was removed outright. */
-  async addUsage(machineId: string, usage: { requests: number; promptTokens: number; completionTokens: number }) {
+  /**
+   * Lifetime counters on the machine item; a request that is not billable is
+   * also counted in the nonBillable ones. Skipped if the machine was removed
+   * outright.
+   */
+  async addUsage(machineId: string, usage: { requests: number; promptTokens: number; completionTokens: number; billable: boolean }) {
     try {
       await this.db.doc.send(
         new UpdateCommand({
           TableName: this.db.table,
           Key: key.machine(machineId),
           UpdateExpression:
-            'SET lastUsedAt = :now ADD totalRequests :r, totalPromptTokens :p, totalCompletionTokens :c, totalTokens :t',
+            'SET lastUsedAt = :now ADD totalRequests :r, totalPromptTokens :p, totalCompletionTokens :c, totalTokens :t' +
+            (usage.billable ? '' : ', totalNonBillableRequests :r, totalNonBillableTokens :t'),
           ConditionExpression: 'attribute_exists(PK)',
           ExpressionAttributeValues: {
             ':now': nowIso(),
@@ -414,11 +439,12 @@ export class MachineRepo {
    * The update that corrects a machine's lifetime token totals, for use in a
    * transaction. Fails its condition if the machine item no longer exists.
    */
-  tokenCorrection(machineId: string, delta: { promptTokens: number; completionTokens: number }) {
+  tokenCorrection(machineId: string, delta: { promptTokens: number; completionTokens: number }, billable: boolean) {
     return {
       TableName: this.db.table,
       Key: key.machine(machineId),
-      UpdateExpression: 'ADD totalPromptTokens :p, totalCompletionTokens :c, totalTokens :t',
+      UpdateExpression:
+        'ADD totalPromptTokens :p, totalCompletionTokens :c, totalTokens :t' + (billable ? '' : ', totalNonBillableTokens :t'),
       ConditionExpression: 'attribute_exists(PK)',
       ExpressionAttributeValues: {
         ':p': delta.promptTokens,
@@ -445,6 +471,8 @@ function toMachine(item: Record<string, unknown>): Machine {
   for (const a of MACHINE_ATTRS) if (item[a] !== undefined) m[a] = item[a];
   m.models ??= [];
   m.consecutiveFailures ??= 0;
-  for (const t of ['totalRequests', 'totalPromptTokens', 'totalCompletionTokens', 'totalTokens']) m[t] ??= 0;
+  for (const t of ['totalRequests', 'totalPromptTokens', 'totalCompletionTokens', 'totalTokens', 'totalNonBillableRequests', 'totalNonBillableTokens']) {
+    m[t] ??= 0;
+  }
   return m as unknown as Machine;
 }

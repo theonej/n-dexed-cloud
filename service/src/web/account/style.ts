@@ -223,7 +223,7 @@ select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px
 .signed + main { padding-top: 3.5rem; }
 .signed + main.wide { padding-top: 2.75rem; }
 
-/* The machines, API keys and earnings pages: wider, for their lists, tables and chart. */
+/* The machines, playground, API keys and earnings pages: wider, for their lists, tables, chart and conversation. */
 main.wide { max-width: 54rem; padding-top: 8vh; }
 [tabindex="-1"]:focus { outline: none; }
 .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; margin: 0 0 1rem; }
@@ -400,17 +400,66 @@ td.never { color: var(--faint); }
 td.act { text-align: right; }
 td.act .secondary { padding: 0.25rem 0.65rem; font-size: 12.5px; }
 
+/* The playground: its settings beside the conversation, which reads like a chat. */
+.playground { display: grid; grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); gap: 1rem; align-items: start; }
+.playground .card { margin: 0; }
+.setup { display: grid; gap: 1.1rem; }
+.setup select { width: 100%; }
+textarea {
+  display: block;
+  width: 100%;
+  padding: 0.6rem 0.75rem;
+  color: var(--text);
+  background: var(--field);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  font: 15px/1.5 var(--sans);
+  resize: vertical;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
+textarea[aria-invalid="true"] { border-color: var(--red); }
+.setup textarea { font-size: 14px; }
+/* The settings past the machine fold away; on phones they start folded. */
+.more summary { width: fit-content; color: var(--muted); font-size: 13.5px; font-weight: 500; cursor: pointer; }
+.more summary:hover { color: var(--text); }
+.more[open] summary { margin-bottom: 1.1rem; }
+.more-fields { display: grid; gap: 1.1rem; }
+.chat { display: grid; gap: 1.1rem; }
+.chat .card-head { margin: 0; }
+.transcript { display: grid; gap: 1.25rem; }
+.transcript:empty { display: none; }
+.turn { display: grid; gap: 0.3rem; min-width: 0; }
+.turn .who { margin: 0; color: var(--muted); font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
+/* Answers are plain text: their line breaks and spaces kept, nothing in them read as markup. */
+.turn .said { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.6; }
+.turn.user .said { justify-self: start; max-width: 100%; padding: 0.55rem 0.85rem; background: var(--code); border-radius: 10px; }
+.turn .said:empty { display: none; }
+.turn .meta { margin: 0; color: var(--faint); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.turn .meta:empty { display: none; }
+.turn .meta.bad { color: var(--red); }
+.chat form { gap: 0.65rem; padding-top: 1.1rem; border-top: 1px solid var(--line); }
+.chat form .primary { margin-top: 0; padding: 0.55rem 1.1rem; font-size: 14.5px; }
+.chat .empty { color: var(--faint); }
+@media (max-width: 760px) {
+  .playground { grid-template-columns: minmax(0, 1fr); }
+}
+
 @media (max-width: 640px) {
   /* The mark and Log out on one row, and the tabs across the whole of the next. */
   .masthead { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "brand out" "nav nav"; gap: 0.55rem 1rem; padding: 0.7rem 1rem 0.55rem; }
   .nav { margin: 0 -0.25rem; overflow-x: auto; scrollbar-width: none; }
-  .nav a { flex: 1 0 auto; padding: 0.5rem 0.65rem; text-align: center; }
+  .nav a { flex: 1 0 auto; padding: 0.5rem; text-align: center; }
   .signed + main, .signed + main.wide { padding-top: 2.25rem; }
   .tiles { grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
   .tile { display: flex; flex-wrap: wrap; gap: 0 0.75rem; align-items: baseline; padding: 0.75rem 1rem; }
   .tile-label { flex: 1 0 100%; }
   .tile .tile-value { font-size: 1.35rem; }
   .col[aria-pressed="true"] .cap { display: none; }
+}
+/* Phones: tighter tabs, so all five fit on one row. */
+@media (max-width: 420px) {
+  .nav a { padding: 0.4rem 0.3rem; font-size: 13px; }
 }
 @media (max-width: 480px) {
   main { padding-top: 3rem; }
@@ -425,9 +474,9 @@ td.act .secondary { padding: 0.25rem 0.65rem; font-size: 12.5px; }
   .m1 { display: inline; }
   .opt { display: none; }
 }
-/* The narrowest phones: tighter tabs, so all four fit, and tighter tables. */
+/* The narrowest phones: tighter still, and tighter tables. Below 360px wide the tabs scroll. */
 @media (max-width: 380px) {
-  .nav a { padding: 0.45rem 0.4rem; font-size: 13.5px; }
+  .nav a { padding: 0.4rem 0.25rem; font-size: 12.5px; }
   th, td { padding-left: 0.4rem; padding-right: 0.4rem; }
   th .prefix { white-space: normal; word-break: break-all; }
 }

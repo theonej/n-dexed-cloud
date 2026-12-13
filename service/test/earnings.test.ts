@@ -63,6 +63,10 @@ describe('earnings by month', () => {
     completionTokens,
     totalTokens: promptTokens + completionTokens,
     durationMs: 0,
+    nonBillableRequests: 0,
+    nonBillablePromptTokens: 0,
+    nonBillableCompletionTokens: 0,
+    nonBillableTokens: 0,
   });
   const machine = (machineId: string, status: 'online' | 'offline' | 'deleted', createdAt: string) => ({
     machineId,
@@ -131,6 +135,8 @@ describe('GET /v1/earnings and the /earnings page', () => {
       machineId,
       route: 'chat.completions',
       stream: false,
+      source: 'api',
+      billable: true,
       outcome: 'completed',
       httpStatus: 200,
       promptTokens,
