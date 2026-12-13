@@ -52,7 +52,7 @@ p { text-wrap: pretty; }
 .nd { white-space: nowrap; }
 
 /* Logo */
-.logo { display: inline-flex; align-items: center; gap: 9px; color: var(--text); font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }
+.logo { display: inline-flex; align-items: center; gap: 9px; color: var(--text); font-size: 17px; font-weight: 700; letter-spacing: -0.02em; white-space: nowrap; }
 .logo:hover { text-decoration: none; }
 .mark-bg { fill: var(--accent); }
 .mark-fg { fill: none; stroke: var(--bg); stroke-width: 2.4; stroke-linecap: round; }
@@ -101,7 +101,7 @@ p { text-wrap: pretty; }
 }
 .nav-inner { display: flex; align-items: center; gap: 36px; height: 64px; }
 .nav-links { display: flex; gap: 26px; }
-.nav-links a, .nav-login { color: var(--muted); font-size: 14.5px; font-weight: 500; }
+.nav-links a, .nav-login { color: var(--muted); font-size: 14.5px; font-weight: 500; white-space: nowrap; }
 .nav-links a:hover, .nav-login:hover { color: var(--text); text-decoration: none; }
 .nav-actions { display: flex; align-items: center; gap: 18px; margin-left: auto; }
 
@@ -268,6 +268,26 @@ pre.code { margin: 8px 0 18px; }
   font-weight: 700;
 }
 .checks strong, .needs strong { color: var(--text); font-weight: 650; }
+/* Privacy: the server in its sandbox, inside the computer. */
+.privacy .checks code { font-size: 0.92em; }
+.vault { margin: 0; }
+.vault-host { padding: 22px; background: var(--surface); border: 1px solid var(--edge); border-radius: 22px; box-shadow: var(--shadow); }
+.vault-label { margin: 0 0 14px; color: var(--faint); font-size: 12.5px; font-weight: 650; letter-spacing: 0.08em; text-transform: uppercase; }
+.vault-box {
+  padding: 18px;
+  background: linear-gradient(var(--surface), var(--surface)) padding-box, var(--grad) border-box;
+  border: 2px solid transparent;
+  border-radius: 16px;
+  box-shadow: 0 14px 36px -18px color-mix(in srgb, var(--glow-2) 70%, transparent);
+}
+.vault-title { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; font-weight: 650; }
+.vault-tag { margin-left: auto; padding: 2px 10px; color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); border-radius: 999px; font-size: 12px; font-weight: 650; letter-spacing: 0.04em; }
+.vault-in { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.vault-in li { padding: 9px 12px; background: var(--wash); border: 1px solid var(--line); border-radius: 10px; font-size: 14px; }
+.vault-out { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 16px 0 0; padding: 0; list-style: none; }
+.vault-out li { display: flex; align-items: center; gap: 8px; padding: 9px 12px; color: var(--faint); border: 1px dashed var(--edge); border-radius: 10px; font-size: 14px; }
+.vault-out .icon { flex: none; width: 15px; height: 15px; margin: 0; padding: 0; color: inherit; background: none; border-radius: 0; }
+.vault figcaption { margin: 14px 4px 0; color: var(--muted); font-size: 14px; }
 .meter { padding: 26px; background: var(--surface); border: 1px solid var(--edge); border-radius: 20px; box-shadow: var(--shadow); }
 .meter-head { display: flex; justify-content: space-between; color: var(--faint); font-size: 13px; }
 .meter-head .host { color: var(--text); }
@@ -452,6 +472,7 @@ ${[
   .facts-grid > div + div { border-top: 1px solid var(--line); }
   .route { grid-template-columns: minmax(0, 1fr); justify-items: center; padding: 24px 18px; }
   .route .machines { justify-self: stretch; }
+  .vault-out { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wire { width: 2px; height: 26px; margin: 6px 0; background: repeating-linear-gradient(180deg, var(--accent) 0 7px, transparent 7px 14px); animation-name: flow-down; }
   .needs li { padding-left: 64px; }
   .final-inner { padding: 56px 20px; border-radius: 22px; }

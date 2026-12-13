@@ -42,6 +42,7 @@ describe('the website', () => {
     expect(res.headers.get('content-type')).toMatch(/^text\/css/);
     expect(res.headers.get('cache-control')).toContain('max-age');
     expect(res.headers.get('content-security-policy')).toBe(csp);
+    await res.arrayBuffer(); // read it, or the open response keeps the server from closing
   });
 
   it('leaves programs the JSON service information', async () => {
@@ -78,6 +79,7 @@ describe('the website', () => {
       const res = await fetch(h.base + path, { headers: { accept: CHROME } });
       expect(res.status, path).toBe(200);
       expect(res.headers.get('content-type'), path).toMatch(/^text\/html/);
+      await res.arrayBuffer();
     }
   });
 
@@ -104,5 +106,22 @@ describe('the website', () => {
     expect(text).not.toMatch(/[$€£¥]\s?\d|\d\s?(usd|dollars?|cents?)\b/i);
     expect(text).toContain('you get 95% of what customers pay for each request your machines serve, and n-dexed keeps 5% as its fee');
     expect(text).toContain('when and how payouts are made will be published before they begin');
+  });
+
+  // The section describes the sandbox that n-dexed serve runs in. It claims
+  // only what that sandbox enforces wherever it runs: files, programs, the
+  // check before serving.
+  it('says, near the top, how the server is sealed off from the rest of the computer', () => {
+    const text = html
+      .replaceAll('<span class="nd">n-dexed</span>', 'n-dexed')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ');
+    expect(html).toContain('<a class="nav-home" href="#privacy">Privacy</a>');
+    expect(html.indexOf('id="privacy"')).toBeLessThan(html.indexOf('id="how"'));
+    expect(text).toContain('works inside a sandbox that your operating system enforces');
+    expect(text).toContain("It can't open, read, list or change any other file");
+    expect(text).toContain("If the sandbox isn't in place, it doesn't serve.");
+    expect(text).toContain('Can n-dexed see my files?');
+    expect(text).not.toMatch(/virtual machine|\bVM\b|encrypt(ed|s) your/i);
   });
 });
