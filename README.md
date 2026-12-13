@@ -164,7 +164,7 @@ Requires Node 24 or newer. No AWS account is needed: `npm run dev` runs an in-pr
 ```sh
 cd service
 npm install
-npm test                 # 198 tests: unit, HTTP API, proxying, multi-task leasing, mTLS, docs, account pages, website, downloads, earnings, pricing, published models, models page, terms of service, email links, usage reports
+npm test                 # 199 tests: unit, HTTP API, proxying, multi-task leasing, mTLS, docs, account pages, website, downloads, earnings, pricing, published models, models page, terms of service, email links, usage reports
 npm run dev              # http://127.0.0.1:8080 (website at /, docs at /docs, sign-up at /signup), accepts local http:// machines
 ```
 
@@ -195,7 +195,8 @@ The sender's domain must be verified in SES. While the SES account is in the san
 | `emailFrom` | required | Sender of verification and password-reset emails: `Name <address>` or an address, on a domain verified in SES. The task may send from this address only. |
 | `domainName` | none | The API's DNS name, such as `api.example.com`, in a Route 53 hosted zone of the account. The stack creates its certificate (validated through DNS) and an alias record pointing at the ALB. Synth warns without it or `certificateArn`. |
 | `hostedZoneName` | `domainName` without its first label | The hosted zone of `domainName`. |
-| `publicUrl` | `https://<domainName>`, else the ALB's DNS name | The address people use. Links in emails point to it. |
+| `siteDomainName` | none | The website's DNS name, such as `example.com`, in the same hosted zone. The same service answers it: the stack adds a certificate for it and `www.<it>` to the load balancer, beside the API's, points both names at the load balancer and redirects `www` to the name itself. Both records must not exist yet, or the deploy fails. Links in emails then point to the website, and its code sample still shows the API's name. |
+| `publicUrl` | `https://<siteDomainName>`, `https://<domainName>`, else the ALB's DNS name | The address people use. Links in emails point to it. |
 | `sesRegion` | the stack's region | Region of the SES identity. |
 | `sesConfigurationSet` | none | SES configuration set to send with, for bounce and complaint events. |
 | `certificateArn` | none | An existing ACM certificate for HTTPS, instead of the one `domainName` creates. Without either, the API is plain HTTP (testing only). |
@@ -241,7 +242,7 @@ The workflow stores no AWS keys. Its deploy job swaps a GitHub OIDC token for an
 | `AWS_REGION` | required | Region to deploy to, the one bootstrapped. |
 | `EMAIL_FROM` | required | As the `emailFrom` context. |
 | `DOMAIN_NAME` | recommended | As `domainName`: HTTPS and the DNS record. The deploy warns without it (or `CERTIFICATE_ARN`). |
-| `HOSTED_ZONE_NAME`, `CERTIFICATE_ARN`, `PUBLIC_URL`, `SES_REGION`, `SES_CONFIGURATION_SET`, `BINARIES_BUCKET`, `BINARIES_REGION`, `NAT_GATEWAYS`, `MIN_TASKS`, `MAX_TASKS`, `STACK_PREFIX` | optional | As the context options above. |
+| `SITE_DOMAIN_NAME`, `HOSTED_ZONE_NAME`, `CERTIFICATE_ARN`, `PUBLIC_URL`, `SES_REGION`, `SES_CONFIGURATION_SET`, `BINARIES_BUCKET`, `BINARIES_REGION`, `NAT_GATEWAYS`, `MIN_TASKS`, `MAX_TASKS`, `STACK_PREFIX` | optional | As the context options above. |
 | `DEPLOY_RUNNER` | `ubuntu-24.04` | Runner for the deploy job. An x64 runner builds the arm64 image under emulation, which is slower; `ubuntu-24.04-arm` builds natively, if the repository can use it. |
 
 If a required variable is missing, the deploy stops with an error that names it. Actions are pinned to commit SHAs, with the version in a comment beside each.
@@ -254,6 +255,7 @@ The service reads its configuration from the environment ([service/src/config.ts
 | --- | --- | --- |
 | `TABLE_NAME`, `SECRETS_KMS_KEY_ID`, `JWT_SECRET` | required | `JWT_SECRET` comes from Secrets Manager. |
 | `EMAIL_FROM`, `PUBLIC_URL` | required | Sender of emails, and the address their links point to. |
+| `API_URL` | `PUBLIC_URL` | The API's address, when people use another name: the website's code sample shows it. |
 | `SES_REGION`, `SES_CONFIGURATION_SET` | `AWS_REGION`, none | |
 | `BINARIES_BUCKET`, `BINARIES_REGION` | none, `AWS_REGION` | The bucket of n-dexed binaries. Without it, downloads are off and their endpoints return `503`. |
 | `DOWNLOAD_LINK_TTL_SECONDS` | 300 | How long a download link works. |

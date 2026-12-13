@@ -9,8 +9,10 @@
 //                   this account: the stack creates its certificate and points it at the
 //                   load balancer (strongly recommended)
 //   hostedZoneName  hosted zone of domainName (default: domainName without its first label)
-//   publicUrl       the address people use, if not https://<domainName>; links in emails
-//                   point to it (default: that, or the load balancer's DNS name)
+//   siteDomainName  the website's DNS name, such as example.com, in the same hosted zone; the
+//                   stack serves it and www.<it> (redirected) with their own certificate
+//   publicUrl       the address people use; links in emails point to it (default:
+//                   https://<siteDomainName>, https://<domainName>, or the load balancer's DNS name)
 //   sesRegion       region of the SES identity, when it is not the stack's region
 //   sesConfigurationSet  SES configuration set to send with, for bounce and complaint events
 //   certificateArn  an existing ACM certificate for HTTPS, instead of the one domainName creates
@@ -68,6 +70,7 @@ new ServiceStack(app, `${prefix}Service`, {
   domainName: ctx('domainName'),
   hostedZoneName: ctx('hostedZoneName'),
   certificateArn: ctx('certificateArn'),
+  siteDomainName: ctx('siteDomainName'),
   publicUrl: ctx('publicUrl'),
   email: { from: emailFrom, region: ctx('sesRegion'), configurationSet: ctx('sesConfigurationSet') },
   binaries: binariesBucket === 'none' ? undefined : { bucket: binariesBucket, region: ctx('binariesRegion') },

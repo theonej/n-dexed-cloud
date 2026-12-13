@@ -47,6 +47,7 @@ jobs:
       AWS_REGION: ${{ vars.AWS_REGION }}
       EMAIL_FROM: ${{ vars.EMAIL_FROM }}
       DOMAIN_NAME: ${{ vars.DOMAIN_NAME }}
+      SITE_DOMAIN_NAME: ${{ vars.SITE_DOMAIN_NAME }}
       HOSTED_ZONE_NAME: ${{ vars.HOSTED_ZONE_NAME }}
       PUBLIC_URL: ${{ vars.PUBLIC_URL }}
       CERTIFICATE_ARN: ${{ vars.CERTIFICATE_ARN }}
@@ -110,6 +111,7 @@ jobs:
           args=(--all --require-approval never --progress events --outputs-file cdk-outputs.json -c "emailFrom=$EMAIL_FROM")
           context() { if [ -n "$2" ]; then args+=(-c "$1=$2"); fi; }
           context domainName "$DOMAIN_NAME"
+          context siteDomainName "$SITE_DOMAIN_NAME"
           context hostedZoneName "$HOSTED_ZONE_NAME"
           context publicUrl "$PUBLIC_URL"
           context certificateArn "$CERTIFICATE_ARN"
@@ -132,5 +134,7 @@ jobs:
             echo "| | |"
             echo "| --- | --- |"
             echo "| API | $api |"
+            site=$(output SiteUrl)
+            if [ -n "$site" ]; then echo "| Website | $site |"; fi
             echo "| Egress IPs | $(output EgressIps) |"
           } >> "$GITHUB_STEP_SUMMARY"

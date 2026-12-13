@@ -23,7 +23,7 @@ import { asset, html, servePages, setPageHeaders } from './pages.js';
 export function siteRoutes(app: FastifyInstance, config: Config, info: object, networkModels: NetworkModels) {
   const year = new Date().getUTCFullYear();
   const css = asset('/static/site.css', SITE_CSS);
-  const page = html(renderSitePage({ css: css.href, apiBase: `${config.publicUrl ?? 'https://api.example.com'}/v1`, year }));
+  const page = html(renderSitePage({ css: css.href, apiBase: `${config.apiUrl ?? config.publicUrl ?? 'https://api.example.com'}/v1`, year }));
   const downloadsCss = asset('/static/downloads.css', DOWNLOADS_CSS);
   const downloadsJs = asset('/static/downloads.js', DOWNLOADS_JS);
   const pricingCss = asset('/static/pricing.css', PRICING_CSS);
