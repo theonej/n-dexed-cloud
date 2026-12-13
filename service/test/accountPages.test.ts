@@ -275,13 +275,18 @@ describe('what the pages rely on from the API', () => {
 describe('the machines and API keys pages', () => {
   const SIGNED_IN = ['account', 'machines', 'api-keys', 'earnings'] as const;
 
-  it('link the signed-in pages to one another, each marking itself', () => {
+  it('link the signed-in pages to one another, each marking itself, in a bar with the mark and Log out', () => {
     for (const page of SIGNED_IN) {
-      const nav = html[page].match(/<nav class="nav" aria-label="Your account">[\s\S]*?<\/nav>/)?.[0] ?? '';
+      const bar = html[page].match(/<header class="top signed">[\s\S]*?<\/header>/)?.[0] ?? '';
+      const nav = bar.match(/<nav class="nav" aria-label="Your account">[\s\S]*?<\/nav>/)?.[0] ?? '';
       expect([...nav.matchAll(/href="\/([\w-]+)"/g)].map((m) => m[1]), page).toEqual([...SIGNED_IN]);
       expect(nav, page).toContain(`<a href="/${page}" aria-current="page">`);
       expect(nav.match(/aria-current/g), page).toHaveLength(1);
-      expect(nav, page).toContain('id="logout"');
+      // The mark leads to the website; Log out comes after the tabs.
+      expect(bar, page).toMatch(/^<header class="top signed"><div class="masthead"><a class="brand" href="\/"><svg class="mark"/);
+      expect(bar.indexOf('id="logout"'), page).toBeGreaterThan(bar.indexOf('</nav>'));
+      // It comes before the page's main content, which follows it.
+      expect(html[page].indexOf('<header class="top signed">'), page).toBeLessThan(html[page].indexOf('<main'));
     }
     for (const page of ['signup', 'login', 'verify-email', 'reset-password'] as const) expect(html[page], page).not.toContain('id="logout"');
   });

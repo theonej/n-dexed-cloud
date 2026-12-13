@@ -15,7 +15,7 @@
 // from the address bar.
 
 import { EMAIL_MAX_LENGTH, NAME_MAX_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../../routes/account.js';
-import { esc } from '../shared.js';
+import { FAVICON, MARK, esc } from '../shared.js';
 
 export const PAGES = ['signup', 'login', 'account', 'machines', 'api-keys', 'earnings', 'verify-email', 'reset-password'] as const;
 export type PageName = (typeof PAGES)[number];
@@ -49,21 +49,22 @@ const TITLES: Record<PageName, string> = {
 };
 
 export function renderPage(name: PageName, o: PageOptions): string {
-  // Signed in, the header is a bar across the top, the same on each page, with
-  // links between them; otherwise it heads the page's column.
+  // Signed in, the header is a bar across the top, the same on each page: the
+  // mark leads back to the website, tabs lead between the pages, and Log out
+  // sits at the end. Otherwise the header heads the page's column.
   const links = Object.entries(SIGNED_IN).map(([page, label]) => navLink(`/${page}`, label, page === name));
   const bar =
     name in SIGNED_IN
-      ? `<header class="top signed"><p class="brand">n-dexed cloud</p><nav class="nav" aria-label="Your account">${links.join('')}<button type="button" id="logout" class="link">Log out</button></nav></header>\n`
+      ? `<header class="top signed"><div class="masthead">${BRAND}<nav class="nav" aria-label="Your account">${links.join('')}</nav><button type="button" id="logout" class="logout">Log out</button></div></header>\n`
       : '';
-  const header = bar ? '' : '<header class="top"><p class="brand">n-dexed cloud</p></header>\n';
+  const header = bar ? '' : `<header class="top">${BRAND}</header>\n`;
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${TITLES[name]} · n-dexed cloud</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="${esc(FAVICON)}">
 <link rel="stylesheet" href="${esc(o.css)}">
 <script src="${esc(o.js)}" defer></script>
 </head>
@@ -76,6 +77,9 @@ ${header}${BODIES[name](o)}
 </html>
 `;
 }
+
+/** The mark and name, as on the website, leading back to it. */
+const BRAND = `<a class="brand" href="/">${MARK}<span>n-dexed cloud</span></a>`;
 
 const navLink = (href: string, label: string, current: boolean) =>
   `<a href="${href}"${current ? ' aria-current="page"' : ''}>${label}</a>`;

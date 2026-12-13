@@ -54,9 +54,6 @@ p { text-wrap: pretty; }
 /* Logo */
 .logo { display: inline-flex; align-items: center; gap: 9px; color: var(--text); font-size: 17px; font-weight: 700; letter-spacing: -0.02em; white-space: nowrap; }
 .logo:hover { text-decoration: none; }
-.mark-bg { fill: var(--accent); }
-.mark-fg { fill: none; stroke: var(--bg); stroke-width: 2.4; stroke-linecap: round; }
-.mark-dot { fill: var(--bg); }
 
 /* Buttons */
 .btn {

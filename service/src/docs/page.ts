@@ -6,7 +6,7 @@
 
 import { Marked } from 'marked';
 import type { OpenAPIV3 } from 'openapi-types';
-import { esc } from '../web/shared.js';
+import { FAVICON, esc } from '../web/shared.js';
 
 // Schemas generated from zod are JSON Schema 2020-12, looser than the
 // OpenAPI 3.0 types, so they are handled as plain objects.
@@ -249,7 +249,7 @@ export function renderDocsPage(doc: OpenAPIV3.Document, assets: { css: string; j
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(doc.info.title)}</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="${esc(FAVICON)}">
 <link rel="stylesheet" href="${esc(assets.css)}">
 <script src="${esc(assets.js)}" defer></script>
 </head>
