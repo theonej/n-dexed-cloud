@@ -13,7 +13,7 @@
 // owner's share of what customers pay, from pricing/rates.ts.
 
 import { NETWORK_FEE_PERCENT, OWNER_SHARE_PERCENT } from '../../pricing/rates.js';
-import { esc, keepName } from '../shared.js';
+import { FAVICON, MARK, esc, keepName } from '../shared.js';
 
 export interface SiteOptions {
   /** URL of the stylesheet. */
@@ -25,13 +25,6 @@ export interface SiteOptions {
 
 const DESCRIPTION =
   "Enroll your computer in the n-dexed network. When it's idle, it runs AI requests for other people, and every token it generates is metered and credited to you.";
-
-/** The mark: an "n" on a rounded square. Colours come from the stylesheet. */
-const MARK = `<svg class="mark" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect class="mark-bg" width="24" height="24" rx="7"/><path class="mark-fg" d="M8 17v-5.5a4 4 0 0 1 8 0V17"/><circle class="mark-dot" cx="17.5" cy="6.5" r="1.6"/></svg>`;
-
-const FAVICON = `data:image/svg+xml,${encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="7" fill="#3a63c8"/><path d="M8 17v-5.5a4 4 0 0 1 8 0V17" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/><circle cx="17.5" cy="6.5" r="1.6" fill="#fff"/></svg>`,
-)}`;
 
 const icon = (paths: string) =>
   `<svg class="icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;

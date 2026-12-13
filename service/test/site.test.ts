@@ -45,6 +45,21 @@ describe('the website', () => {
     await res.arrayBuffer(); // read it, or the open response keeps the server from closing
   });
 
+  it('gives every page the same tab icon, and the account pages the same mark', async () => {
+    const tag = (page: string) => page.match(/<link rel="icon" href="([^"]+)">/)?.[1];
+    const icon = tag(html);
+    expect(icon).toMatch(/^data:image\/svg\+xml,/);
+    const mark = html.match(/<svg class="mark"[\s\S]*?<\/svg>/)?.[0];
+    expect(mark).toBeTruthy();
+    const account = ['/signup', '/login', '/account', '/machines', '/api-keys', '/earnings', '/verify-email', '/reset-password'];
+    for (const path of [...account, '/docs', '/downloads', '/models', '/pricing', '/terms']) {
+      const page = await (await fetch(h.base + path, { headers: { accept: CHROME } })).text();
+      expect(tag(page), path).toBe(icon);
+      // The mark and name lead back to the website.
+      if (account.includes(path)) expect(page, path).toContain(`<a class="brand" href="/">${mark}<span>n-dexed cloud</span></a>`);
+    }
+  });
+
   it('leaves programs the JSON service information', async () => {
     for (const accept of [undefined, '*/*', 'application/json', 'application/json, text/html;q=0.5']) {
       const res = await h.call('GET', '/', accept ? { headers: { accept } } : {});

@@ -4,6 +4,8 @@ import { THEME_CSS } from '../shared.js';
 
 export const ACCOUNT_CSS = `${THEME_CSS}
 :root { --edge: #dcdcd8; --field: #ffffff; --bar: #3a63c8; }
+/* Room above anything scrolled to, for the signed-in bar that stays at the top. */
+html { scroll-padding-top: 5rem; }
 @media (prefers-color-scheme: dark) {
   /* Bars are a step deeper than the accent in dark mode, which is too light for a filled mark. */
   :root { --edge: #36383d; --field: #1c1d20; --bar: #638ae8; }
@@ -12,7 +14,9 @@ export const ACCOUNT_CSS = `${THEME_CSS}
 
 main { max-width: 24rem; margin: 0 auto; padding: 14vh 1.5rem 4rem; }
 .top { display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 2.25rem; }
-.brand { margin: 0; font-size: 14px; font-weight: 600; }
+.brand { display: inline-flex; gap: 0.55rem; align-items: center; color: var(--text); font-size: 14px; font-weight: 600; white-space: nowrap; border-radius: 8px; }
+.brand:hover { text-decoration: none; }
+.mark { flex: none; width: 24px; height: 24px; }
 h1 { margin: 0 0 0.35rem; font-size: 1.55rem; font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; }
 h1:focus { outline: none; }
 .lead { margin: 0 0 2rem; color: var(--muted); }
@@ -163,15 +167,61 @@ select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px
 .command .word { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-/* Signed in: a bar across the top, as wide as the widest page, with links between the account's pages. */
-.top.signed { flex-wrap: wrap; gap: 0.5rem 1.5rem; max-width: 54rem; margin: 0 auto; padding: 1.6rem 1.5rem 0; }
-.signed .brand { white-space: nowrap; }
-.signed + main { padding-top: 10vh; }
-.signed + main.wide { padding-top: 5vh; }
-.nav { display: flex; flex-wrap: wrap; gap: 0.35rem 1.1rem; align-items: baseline; justify-content: flex-end; }
-.nav a { color: var(--muted); font-size: 13.5px; }
-.nav a:hover { color: var(--text); text-decoration: none; }
-.nav a[aria-current="page"] { color: var(--text); font-weight: 500; }
+/*
+ * Signed in: a bar across the top that stays in view, the same on each page,
+ * its contents as wide as the widest page: the mark, tabs for the account's
+ * pages, and Log out at the end.
+ */
+.top.signed {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: block;
+  margin: 0;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  border-bottom: 1px solid var(--line);
+  -webkit-backdrop-filter: saturate(1.4) blur(10px);
+  backdrop-filter: saturate(1.4) blur(10px);
+}
+.masthead {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "brand nav out";
+  gap: 0.5rem 1.75rem;
+  align-items: center;
+  max-width: 54rem;
+  min-height: 3.9rem;
+  margin: 0 auto;
+  padding: 0.65rem 1.5rem;
+}
+.masthead .brand { grid-area: brand; font-size: 15px; }
+.nav { grid-area: nav; display: flex; gap: 0.25rem; align-items: center; min-width: 0; }
+.nav a {
+  padding: 0.5rem 0.85rem;
+  color: var(--muted);
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  transition: background-color 0.12s, color 0.12s;
+}
+.nav a:hover { color: var(--text); background: var(--code); text-decoration: none; }
+.nav a[aria-current="page"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 11%, transparent); }
+.logout {
+  grid-area: out;
+  padding: 0.45rem 0.9rem;
+  color: var(--muted);
+  background: none;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.logout:hover { color: var(--text); border-color: var(--faint); }
+.signed + main { padding-top: 3.5rem; }
+.signed + main.wide { padding-top: 2.75rem; }
 
 /* The machines, API keys and earnings pages: wider, for their lists, tables and chart. */
 main.wide { max-width: 54rem; padding-top: 8vh; }
@@ -341,6 +391,11 @@ td.act { text-align: right; }
 td.act .secondary { padding: 0.25rem 0.65rem; font-size: 12.5px; }
 
 @media (max-width: 640px) {
+  /* The mark and Log out on one row, and the tabs across the whole of the next. */
+  .masthead { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "brand out" "nav nav"; gap: 0.55rem 1rem; padding: 0.7rem 1rem 0.55rem; }
+  .nav { margin: 0 -0.25rem; overflow-x: auto; scrollbar-width: none; }
+  .nav a { flex: 1 0 auto; padding: 0.5rem 0.65rem; text-align: center; }
+  .signed + main, .signed + main.wide { padding-top: 2.25rem; }
   .tiles { grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
   .tile { display: flex; flex-wrap: wrap; gap: 0 0.75rem; align-items: baseline; padding: 0.75rem 1rem; }
   .tile-label { flex: 1 0 100%; }
@@ -349,9 +404,6 @@ td.act .secondary { padding: 0.25rem 0.65rem; font-size: 12.5px; }
 }
 @media (max-width: 480px) {
   main { padding-top: 3rem; }
-  .top.signed { flex-direction: column; align-items: flex-start; padding-top: 1.25rem; }
-  .signed .nav { justify-content: flex-start; gap: 0.35rem 1rem; }
-  .signed + main, .signed + main.wide { padding-top: 2.25rem; }
   .machine { padding: 0.95rem 1rem 1rem; }
   .machine-actions { display: grid; flex: 1 1 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.7rem 1rem; }
@@ -360,5 +412,11 @@ td.act .secondary { padding: 0.25rem 0.65rem; font-size: 12.5px; }
   .m3 { display: none; }
   .m1 { display: inline; }
   .opt { display: none; }
+}
+/* The narrowest phones: tighter tabs, so all four fit, and tighter tables. */
+@media (max-width: 380px) {
+  .nav a { padding: 0.45rem 0.4rem; font-size: 13.5px; }
+  th, td { padding-left: 0.4rem; padding-right: 0.4rem; }
+  th .prefix { white-space: normal; word-break: break-all; }
 }
 `;
