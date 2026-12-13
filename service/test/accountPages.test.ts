@@ -274,7 +274,7 @@ describe('what the pages rely on from the API', () => {
 });
 
 describe('the machines and API keys pages', () => {
-  const SIGNED_IN = ['account', 'machines', 'api-keys', 'earnings'] as const;
+  const SIGNED_IN = ['account', 'machines', 'playground', 'api-keys', 'earnings'] as const;
 
   it('link the signed-in pages to one another, each marking itself, in a bar with the mark and Log out', () => {
     for (const page of SIGNED_IN) {

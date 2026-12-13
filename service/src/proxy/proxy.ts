@@ -8,12 +8,16 @@
 //      elsewhere, release it and try another; nothing has reached the client
 //      yet, so this is safe.
 //   4. Relay the response, release the machine, record usage.
+//
+// The playground (playground/playground.ts) sends its requests through
+// forwardOnce, to one machine its owner picked: recorded the same way, but
+// with source "playground" and billable false.
 
 import type { IncomingMessage } from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import type { FastifyBaseLogger, FastifyReply, FastifyRequest } from 'fastify';
 import type { Config } from '../config.js';
-import type { UsageEvent } from '../db/usage.js';
+import type { UsageEvent, UsageSource } from '../db/usage.js';
 import type { ModelListView } from '../docs/schemas.js';
 import { ApiError, badGateway, badRequest, unavailable } from '../errors.js';
 import type { HealthChecker } from '../health/checker.js';
@@ -38,7 +42,7 @@ export interface ProxyDeps {
   log: FastifyBaseLogger;
 }
 
-type Attempt = { done: true } | { done: false; error: string; busy: boolean };
+export type Attempt = { done: true } | { done: false; error: string; busy: boolean; noConnection?: boolean };
 
 export async function proxyCompletion(deps: ProxyDeps, route: Route, req: FastifyRequest, reply: FastifyReply) {
   const { config, scheduler } = deps;
@@ -75,12 +79,15 @@ export async function proxyCompletion(deps: ProxyDeps, route: Route, req: Fastif
     upstreamBody,
     clientSignal: client.signal,
     started,
+    reportFailures: true,
     base: {
       requestId: req.id,
       accountId: principal.accountId,
       ...(principal.kind === 'apiKey' ? { apiKeyId: principal.apiKeyId } : {}),
       route,
       stream,
+      source: 'api',
+      billable: true,
       startedAt: started,
     },
   };
@@ -123,7 +130,48 @@ interface RequestContext {
   upstreamBody: Buffer;
   clientSignal: AbortSignal;
   started: number;
-  base: Pick<UsageEvent, 'requestId' | 'accountId' | 'apiKeyId' | 'route' | 'stream' | 'startedAt'>;
+  /** Whether a machine that fails the request is taken out of rotation (not for the playground's tries). */
+  reportFailures: boolean;
+  base: Pick<UsageEvent, 'requestId' | 'accountId' | 'apiKeyId' | 'route' | 'stream' | 'source' | 'billable' | 'startedAt'>;
+}
+
+/**
+ * Sends one streamed chat completion to one leased machine, without trying
+ * another if it fails, and records its usage with the source given: for the
+ * playground, not billable. The lease is released on every path.
+ */
+export async function forwardOnce(
+  deps: ProxyDeps,
+  lease: Lease,
+  req: FastifyRequest,
+  reply: FastifyReply,
+  r: { payload: Record<string, unknown>; source: Exclude<UsageSource, 'api'>; clientSignal: AbortSignal; started: number },
+): Promise<Attempt> {
+  const payload = { ...r.payload, stream: true, stream_options: { include_usage: true } };
+  return forward(
+    {
+      deps,
+      route: 'chat.completions',
+      req,
+      reply,
+      stream: true,
+      clientWantsUsage: true,
+      upstreamBody: Buffer.from(JSON.stringify(payload)),
+      clientSignal: r.clientSignal,
+      started: r.started,
+      reportFailures: false,
+      base: {
+        requestId: req.id,
+        accountId: lease.machine.accountId,
+        route: 'chat.completions',
+        stream: true,
+        source: r.source,
+        billable: false,
+        startedAt: r.started,
+      },
+    },
+    lease,
+  );
 }
 
 /** Sends the request to one leased machine and relays the answer. */
@@ -180,10 +228,12 @@ async function forward(ctx: RequestContext, lease: Lease): Promise<Attempt> {
       throw new ApiError(504, 'upstream_error', `the machine did not finish within ${deps.config.upstreamTimeoutMs} ms`, 'machine_timeout');
     }
     const message = err instanceof UpstreamError ? err.message : String(err);
-    await deps.health
-      .reportFailure(machine, message, { noConnection: isNoConnection(err) })
-      .catch((e: unknown) => deps.log.error({ err: e }, 'reportFailure'));
-    return { done: false, error: `${machine.name}: ${message}`, busy: false };
+    if (ctx.reportFailures) {
+      await deps.health
+        .reportFailure(machine, message, { noConnection: isNoConnection(err) })
+        .catch((e: unknown) => deps.log.error({ err: e }, 'reportFailure'));
+    }
+    return { done: false, error: `${machine.name}: ${message}`, busy: false, noConnection: isNoConnection(err) };
   }
   const timeToFirstByteMs = Date.now() - sentAt;
   const status = res.statusCode ?? 502;
@@ -194,7 +244,7 @@ async function forward(ctx: RequestContext, lease: Lease): Promise<Attempt> {
     res.resume();
     await lease.release();
     const error = `the machine answered HTTP ${status}`;
-    if (status === 401 || status === 403) {
+    if ((status === 401 || status === 403) && ctx.reportFailures) {
       await deps.health
         .reportFailure(machine, `the machine rejected the credentials (HTTP ${status})`)
         .catch((e: unknown) => deps.log.error({ err: e }, 'reportFailure'));
@@ -230,7 +280,7 @@ async function forward(ctx: RequestContext, lease: Lease): Promise<Attempt> {
     if (outcome === 'upstream_failed') {
       const why = signal.aborted ? 'timed out' : `connection broke: ${String((failure as Error)?.message ?? failure)}`;
       deps.log.warn({ machineId: machine.machineId, why }, 'stream from machine failed');
-      if (!signal.aborted) {
+      if (!signal.aborted && ctx.reportFailures) {
         await deps.health
           .reportFailure(machine, `stream ${why}`)
           .catch((e: unknown) => deps.log.error({ err: e }, 'reportFailure'));

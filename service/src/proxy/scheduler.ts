@@ -116,6 +116,33 @@ export class Scheduler {
     }
   }
 
+  /**
+   * Leases one particular machine of the account, paused or not, waiting
+   * until opts.deadline while it serves another request. For the
+   * playground, where the person picks the machine.
+   */
+  async acquireMachine(accountId: string, machineId: string, opts: Omit<AcquireOptions, 'exclude'>): Promise<Lease> {
+    let backoff = 25;
+    for (;;) {
+      opts.signal?.throwIfAborted();
+      const leaseId = newId('lease');
+      const leased = await this.repo.acquireLease(machineId, leaseId, this.leaseTtlMs, Date.now(), { evenIfPaused: true });
+      if (leased) {
+        const lease = new Lease(leased, leaseId, this);
+        this.held.add(lease);
+        return lease;
+      }
+      // Busy, or no longer online: tell them apart.
+      const m = await this.repo.getOwned(accountId, machineId);
+      if (!m) throw notFound('no machine with this id in your account');
+      if (m.status !== 'online') throw machineOffline(m);
+      const remaining = opts.deadline - Date.now();
+      if (remaining <= 0) throw unavailable(`${m.name} is busy with another request; try again shortly`, 'machine_busy', 1);
+      await this.waitForRelease(Math.min(backoff, remaining), opts.signal);
+      backoff = Math.min(backoff * 2, 1_000);
+    }
+  }
+
   /** Called by Lease.release. */
   onReleased(lease: Lease) {
     this.held.delete(lease);
@@ -151,6 +178,12 @@ export class Scheduler {
       signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
+}
+
+/** The error for a machine that is not online, by name, with what to do about it. */
+export function machineOffline(m: Pick<Machine, 'name' | 'status'>): ApiError {
+  const why = m.status === 'pending' ? 'has not passed its first check yet' : 'is offline';
+  return unavailable(`${m.name} ${why}; check it on the Machines page`, 'machine_offline', 30);
 }
 
 /** Code of the error thrown when every suitable machine already failed this request. */

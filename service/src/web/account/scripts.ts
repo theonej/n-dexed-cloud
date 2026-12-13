@@ -8,6 +8,7 @@
 // the password ends all of them.
 
 import { MACHINE_NAME_MAX_LENGTH } from '../../machines/service.js';
+import { PLAYGROUND_MAX_MESSAGES, PLAYGROUND_MAX_TOKENS } from '../../playground/playground.js';
 import { DOWNLOAD_HELPERS } from '../downloads/helpers.js';
 import type { PageName } from './pages.js';
 
@@ -168,6 +169,9 @@ const COMMON = `
   function forgetLinkToken() {
     history.replaceState(null, "", location.pathname + location.search);
   }
+  // Where the bar's tabs do not all fit, they scroll: bring this page's into view.
+  document.querySelector(".nav [aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+
   /** A link pasted into a tab already on its page changes only the hash, which loads nothing: start over. */
   function restartOnNewLink() {
     window.addEventListener("hashchange", () => location.reload());
@@ -969,6 +973,11 @@ const MACHINES = `
       card.actions.append(button);
       return button;
     };
+    // Online, a machine can be tried in the playground, where that costs nothing.
+    card.tryIt = link("/playground?machine=" + encodeURIComponent(m.id), "Try it");
+    card.tryIt.className = "secondary";
+    card.tryIt.setAttribute("aria-describedby", nameId);
+    card.actions.append(card.tryIt);
     card.check = action("Check now", "secondary", checkNow);
     card.pause = action("Pause", "secondary", togglePause);
     card.rename = action("Rename", "secondary", startRename);
@@ -1013,6 +1022,7 @@ const MACHINES = `
     else if (m.busy) states.push(state("Serving a request", "busy"));
     card.states.replaceChildren(...states);
     if (!card.pause.disabled) card.pause.textContent = m.enabled ? "Pause" : "Resume";
+    card.tryIt.hidden = m.status !== "online";
 
     const h = m.health;
     const waiting = m.published && m.published.models.some((p) => !p.confirmed);
@@ -1025,7 +1035,7 @@ const MACHINES = `
       fact("Last online", h.lastOnlineAt ? time(h.lastOnlineAt, ago(h.lastOnlineAt)) : "Never"),
       fact("Last checked", h.lastCheckedAt ? time(h.lastCheckedAt, ago(h.lastCheckedAt)) : "Not yet"),
       fact("Requests served", count(m.usage.requests)),
-      fact("Tokens", count(m.usage.totalTokens)),
+      fact("Tokens", count(m.usage.totalTokens) + (m.usage.nonBillableTokens ? " (" + count(m.usage.nonBillableTokens) + " not billable)" : "")),
       fact("Connection", connection),
       fact("Added", time(m.createdAt, day(m.createdAt))),
     );
@@ -1278,6 +1288,360 @@ const MACHINES = `
   load();
 `;
 
+const PLAYGROUND = `
+  const token = session.get();
+  if (!token) {
+    location.replace("/login");
+    return;
+  }
+  function signOut() {
+    session.clear();
+    location.replace("/login");
+  }
+  $("logout").addEventListener("click", signOut);
+
+  const MAX_TOKENS = ${PLAYGROUND_MAX_TOKENS};
+  const MAX_MESSAGES = ${PLAYGROUND_MAX_MESSAGES};
+  const picker = $("machine");
+  const system = $("system");
+  const maxTokens = $("max-tokens");
+  const temperature = $("temperature");
+  const transcript = $("transcript");
+  const message = $("message");
+  const send = $("send");
+  const stop = $("stop");
+  const clear = $("clear");
+  const askError = $("ask-error");
+  const chatStatus = $("chat-status");
+  clearOnInput([maxTokens, temperature, message]);
+  // On a phone the conversation matters more than the settings past the machine.
+  if (matchMedia("(max-width: 760px)").matches) $("more").open = false;
+
+  let machines = [];
+  let loaded = false;
+  let loadedAt = 0;
+  let loading = null;
+  /** The conversation as sent to the machine: exactly what the transcript shows. */
+  let history = [];
+  /** Aborts the request in progress, if there is one. */
+  let running = null;
+
+  /** Fetches the machines for the picker; one fetch at a time. */
+  function load() {
+    loading ??= (async () => {
+      const r = await api("GET", "/v1/machines", undefined, token);
+      loading = null;
+      if (r.status === 401) return signOut();
+      if (!r.ok || !r.body) {
+        if (loaded) return;
+        $("loading").hidden = true;
+        $("load-error").textContent = trouble(r, "Could not load your machines");
+        return;
+      }
+      loaded = true;
+      loadedAt = Date.now();
+      machines = r.body.data;
+      $("loading").hidden = true;
+      $("load-error").textContent = "";
+      $("main").hidden = false;
+      $("no-machines").hidden = machines.length > 0;
+      $("playground").hidden = machines.length === 0;
+      fillPicker();
+    })();
+    return loading;
+  }
+
+  const usable = (m) => m.status === "online";
+  const chosen = () => machines.find((m) => m.id === picker.value);
+
+  /** Lists the machines, keeping the one picked; only online ones can be picked. */
+  function fillPicker() {
+    const wanted = picker.value || new URLSearchParams(location.search).get("machine") || "";
+    const options = machines.map((m) => {
+      const option = document.createElement("option");
+      option.value = m.id;
+      let label = m.name;
+      if (m.status === "offline") label += " (offline)";
+      else if (m.status !== "online") label += " (not checked yet)";
+      else if (!m.enabled) label += " (paused)";
+      option.textContent = label;
+      option.disabled = !usable(m);
+      return option;
+    });
+    picker.replaceChildren(...options);
+    const pick = machines.find((m) => m.id === wanted && usable(m)) || machines.find(usable);
+    if (pick) picker.value = pick.id;
+    else picker.selectedIndex = -1;
+    describe();
+  }
+
+  /** What the picked machine runs, and anything to know before sending to it. */
+  function describe() {
+    const m = chosen();
+    const hint = $("machine-hint");
+    if (!m || !usable(m)) {
+      hint.replaceChildren("None of your machines is online. ", link("/machines", "Check them"), ".");
+    } else {
+      const notes = [m.models.length ? m.models[0] : "No model reported yet"];
+      if (!m.enabled) notes.push("Paused: it gets no other requests, but you can try it here");
+      else if (m.busy) notes.push("Serving a request: yours waits for it");
+      hint.textContent = notes.join(". ") + ".";
+    }
+    setRunning(running !== null);
+  }
+  picker.addEventListener("change", describe);
+
+  /** Send works with an online machine and nothing in progress; Stop only while something is. */
+  function setRunning(on) {
+    const m = chosen();
+    send.disabled = on || !m || !usable(m);
+    stop.hidden = !on;
+    clear.disabled = on || history.length === 0;
+    picker.disabled = on;
+  }
+
+  /** The settings to send, or null after showing what is wrong with them. */
+  function settings() {
+    const problems = [];
+    const max = maxTokens.value === "" ? null : Number(maxTokens.value);
+    if (max !== null && !(Number.isInteger(max) && max >= 1 && max <= MAX_TOKENS)) {
+      problems.push([maxTokens, "Enter a whole number from 1 to " + count(MAX_TOKENS) + ", or leave it empty."]);
+    }
+    const temp = temperature.value === "" ? null : Number(temperature.value);
+    if (temperature.validity.badInput || (temp !== null && !(temp >= 0 && temp <= 2))) {
+      problems.push([temperature, "Enter a number from 0 to 2, or leave it empty for the machine's default."]);
+    }
+    if (problems.length) $("more").open = true;
+    if (report(problems)) return null;
+    const out = {};
+    if (max !== null) out.max_tokens = max;
+    if (temp !== null) out.temperature = temp;
+    return out;
+  }
+
+  /** Adds a turn to the transcript: who said it, what, and a line of figures under answers. */
+  function turn(role, who, text) {
+    const el = make("article", "turn " + role);
+    const said = make("div", "said", text);
+    const meta = make("p", "meta");
+    el.append(make("p", "who", who), said, meta);
+    transcript.append(el);
+    $("empty-chat").hidden = true;
+    return { el, said, meta };
+  }
+
+  /** True when the page is scrolled to (near) its end, where new text should stay in view. */
+  const atEnd = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 96;
+
+  $("ask").addEventListener("submit", (event) => {
+    event.preventDefault();
+    ask();
+  });
+  message.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      ask();
+    }
+  });
+
+  async function ask() {
+    if (running || send.disabled) return;
+    askError.textContent = "";
+    const text = message.value.trim();
+    if (!text) return fail(message, "Write a message first.");
+    const options = settings();
+    if (!options) return;
+    const m = chosen();
+    const prompt = system.value.trim();
+    const messages = (prompt ? [{ role: "system", content: prompt }] : []).concat(history, [{ role: "user", content: text }]);
+    if (messages.length > MAX_MESSAGES) {
+      askError.textContent = "This conversation is as long as the playground allows. Clear it to start another.";
+      return;
+    }
+
+    const asked = turn("user", "You", text);
+    const answer = turn("assistant", m.name, "");
+    answer.el.setAttribute("aria-busy", "true");
+    answer.meta.textContent = "Waiting for " + m.name + "…";
+    message.value = "";
+    asked.el.scrollIntoView({ block: "nearest" });
+    const controller = new AbortController();
+    running = controller;
+    setRunning(true);
+    chatStatus.textContent = "Sent to " + m.name + ".";
+
+    const started = performance.now();
+    let first = 0;
+    const result = await stream({ machine: m.id, messages, ...options }, controller.signal, (piece) => {
+      const follow = atEnd();
+      if (!first) {
+        first = performance.now();
+        answer.meta.textContent = "";
+      }
+      answer.said.textContent += piece;
+      if (follow) answer.el.scrollIntoView({ block: "end" });
+    });
+    const ended = performance.now();
+    running = null;
+    answer.el.removeAttribute("aria-busy");
+
+    if (!result.text) {
+      // Nothing came back: take the exchange away and put the message back to send again.
+      asked.el.remove();
+      answer.el.remove();
+      $("empty-chat").hidden = history.length > 0;
+      if (!message.value) message.value = text;
+      setRunning(false);
+      if (result.stopped) {
+        chatStatus.textContent = "Stopped.";
+      } else {
+        askError.textContent = result.error || "The machine sent an empty answer.";
+        if (result.reload) load();
+      }
+      message.focus();
+      return;
+    }
+
+    history.push({ role: "user", content: text }, { role: "assistant", content: result.text });
+    setRunning(false);
+    const facts = [];
+    const u = result.usage;
+    if (u) facts.push(count(u.prompt_tokens) + " in, " + count(u.completion_tokens) + " out");
+    facts.push(seconds(ended - started));
+    if (u && first && u.completion_tokens > 1 && ended - first > 50) {
+      facts.push((u.completion_tokens / ((ended - first) / 1000)).toFixed(1) + " tokens/s");
+    }
+    if (result.stopped) facts.push("Stopped");
+    else if (result.error) facts.push(result.error);
+    else if (result.finish === "length") facts.push("Cut off at the max tokens");
+    facts.push("Not billable");
+    answer.meta.textContent = facts.join(" · ");
+    answer.meta.classList.toggle("bad", Boolean(result.error) && !result.stopped);
+    chatStatus.textContent = result.stopped ? "Stopped." : result.error ? "The answer broke off." : m.name + " answered.";
+    message.focus();
+  }
+
+  const seconds = (ms) => (ms < 10000 ? (ms / 1000).toFixed(1) : String(Math.round(ms / 1000))) + " s";
+
+  stop.addEventListener("click", () => running && running.abort());
+
+  clear.addEventListener("click", () => {
+    if (running) return;
+    history = [];
+    transcript.replaceChildren();
+    $("empty-chat").hidden = false;
+    askError.textContent = "";
+    setRunning(false);
+    chatStatus.textContent = "Conversation cleared.";
+    message.focus();
+  });
+
+  /** Why a request failed, for the line under the form. */
+  function problem(status, error, retryAfter) {
+    const m = chosen();
+    const name = m ? m.name : "The machine";
+    if (status === 0) return "Could not reach the server. Check your connection and try again.";
+    if (status === 429) return "That's a lot of messages at once. Try again in " + wait({ retryAfter }) + ".";
+    if (error.code === "machine_unreachable") return "Couldn't reach " + name + ". The Machines page has steps to make it reachable.";
+    if (error.code === "machine_offline") return name + " is no longer online. The Machines page shows why.";
+    if (error.code === "machine_busy") return name + " is busy with other requests. Try again in a moment.";
+    if (error.code === "machine_timeout") return name + " took too long to answer.";
+    if (error.message) return error.message.charAt(0).toUpperCase() + error.message.slice(1) + (/[.!?]$/.test(error.message) ? "" : ".");
+    if (status >= 500) return "Something went wrong on our side. Try again in a moment.";
+    return "The request failed (status " + status + ").";
+  }
+
+  /**
+   * Sends the conversation and reads the answer as it streams, handing each
+   * piece of text to onText. Resolves, never rejects, to what came back:
+   * { text, usage, finish, stopped, error, reload }.
+   */
+  async function stream(body, signal, onText) {
+    const out = { text: "", usage: null, finish: "", stopped: false, error: "", reload: false };
+    let res;
+    try {
+      res = await fetch("/v1/playground/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer " + token },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch {
+      if (signal.aborted) out.stopped = true;
+      else out.error = problem(0, {});
+      return out;
+    }
+    if (res.status === 401) {
+      signOut();
+      return out;
+    }
+    if (!(res.headers.get("content-type") || "").startsWith("text/event-stream")) {
+      const data = await res.json().catch(() => null);
+      const error = (data && data.error) || {};
+      out.error = problem(res.status, error, Number(res.headers.get("retry-after")) || 0);
+      out.reload = error.code === "machine_offline" || error.code === "not_found";
+      return out;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const line = (raw) => {
+      const text = raw.charCodeAt(raw.length - 1) === 13 ? raw.slice(0, -1) : raw;
+      if (!text.startsWith("data:")) return;
+      const data = text.slice(5).trim();
+      if (!data || data === "[DONE]") return;
+      let chunk;
+      try {
+        chunk = JSON.parse(data);
+      } catch {
+        return;
+      }
+      if (chunk.error) {
+        out.error = chunk.error.message ? "The machine reported an error: " + chunk.error.message : "The machine reported an error.";
+        return;
+      }
+      if (chunk.usage) out.usage = chunk.usage;
+      const choice = chunk.choices && chunk.choices[0];
+      if (!choice) return;
+      const piece = choice.delta && choice.delta.content;
+      if (piece) {
+        out.text += piece;
+        onText(piece);
+      }
+      if (choice.finish_reason) out.finish = choice.finish_reason;
+    };
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let end;
+        while ((end = buffer.indexOf(NEWLINE)) >= 0) {
+          line(buffer.slice(0, end));
+          buffer = buffer.slice(end + 1);
+        }
+      }
+      if (buffer) line(buffer);
+    } catch {
+      if (signal.aborted) out.stopped = true;
+      else out.error = "The connection broke before the answer was complete";
+    }
+    return out;
+  }
+  const NEWLINE = String.fromCharCode(10);
+
+  // Machines come and go online: look again every half minute while the page
+  // is in view, and on coming back to it.
+  setInterval(() => {
+    if (document.visibilityState === "visible" && !running) load();
+  }, 30000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && loaded && Date.now() - loadedAt > 15000) load();
+  });
+
+  load();
+`;
+
 const API_KEYS = `
   const token = session.get();
   if (!token) {
@@ -1449,6 +1813,7 @@ const BODY: Record<PageName, string> = {
   login: LOGIN,
   account: ACCOUNT,
   machines: MACHINES,
+  playground: PLAYGROUND,
   'api-keys': API_KEYS,
   earnings: EARNINGS,
   'verify-email': VERIFY_EMAIL,
@@ -1457,9 +1822,15 @@ const BODY: Record<PageName, string> = {
 
 /**
  * Code some pages need besides the shared code: the account page offers
- * n-dexed for download, and the machines and API keys pages list things.
+ * n-dexed for download, and the machines, playground and API keys pages
+ * build lists.
  */
-const EXTRA: Partial<Record<PageName, string>> = { account: DOWNLOAD_HELPERS, machines: MANAGE_HELPERS, 'api-keys': MANAGE_HELPERS };
+const EXTRA: Partial<Record<PageName, string>> = {
+  account: DOWNLOAD_HELPERS,
+  machines: MANAGE_HELPERS,
+  playground: MANAGE_HELPERS,
+  'api-keys': MANAGE_HELPERS,
+};
 
 /** The parts each script is made of, for the tests that check them against the pages. */
 export const SCRIPT_PARTS = { common: COMMON, pages: BODY, extra: EXTRA };
