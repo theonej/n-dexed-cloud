@@ -151,12 +151,13 @@ describe('the playground', () => {
       model: n.opts.model,
       messages,
       max_tokens: PLAYGROUND_DEFAULT_MAX_TOKENS,
+      output_file: { format: 'auto' },
       stream: true,
       stream_options: { include_usage: true },
     });
   });
 
-  it('passes on only what it accepts: the conversation, max_tokens and temperature', async () => {
+  it('passes on only what it accepts: the conversation, max_tokens, temperature and documents', async () => {
     const u = await h.signup();
     const n = await node();
     const m = await h.registerMachine(u.token, n);
@@ -167,13 +168,17 @@ describe('the playground', () => {
       { role: 'user', content: 'Again?' },
     ];
     expect((await playground(u.token, { machine: m.id, messages: conversation, max_tokens: 64, temperature: 0.2 })).status).toBe(200);
-    expect(n.requests.at(-1)!.body).toMatchObject({ messages: conversation, max_tokens: 64, temperature: 0.2 });
+    expect(n.requests.at(-1)!.body).toMatchObject({ messages: conversation, max_tokens: 64, temperature: 0.2, output_file: { format: 'auto' } });
+    expect((await playground(u.token, { machine: m.id, messages, documents: false })).status).toBe(200);
+    expect(n.requests.at(-1)!.body).not.toHaveProperty('output_file');
 
     for (const body of [
       { machine: m.id, messages, tools: [{ type: 'function' }] },
       { machine: m.id, messages, stream: false },
       { machine: m.id, messages, max_tokens: 4097 },
       { machine: m.id, messages, temperature: 3 },
+      { machine: m.id, messages, documents: 'yes' },
+      { machine: m.id, messages, output_file: { format: 'pdf' } },
       { machine: m.id, messages: [{ role: 'tool', content: 'x' }] },
       { machine: m.id, messages: [{ role: 'user', content: 'x', name: 'y' }] },
       { machine: m.id, messages: [] },
@@ -246,6 +251,51 @@ describe('the playground', () => {
       expect(res.body.error.message).toContain(why);
     }
     expect(n.requests.length).toBe(requests);
+  });
+
+  it('sends the document a message asks for, as a file in the stream, and only then', async () => {
+    const u = await h.signup();
+    const n = await node();
+    const m = await h.registerMachine(u.token, n);
+
+    const asked = await playground(u.token, { machine: m.id, messages: [{ role: 'user', content: 'Make it a PDF.' }] });
+    expect(asked.status).toBe(200);
+    const all = chunks(asked.body);
+    for (const c of all) ChatCompletionChunk.parse(c);
+    const files = all.filter((c) => c.choices[0]?.delta?.file);
+    expect(files).toHaveLength(1);
+    expect(all.indexOf(files[0])).toBe(all.findIndex((c) => c.choices[0]?.finish_reason) - 1);
+    const file = files[0].choices[0].delta.file;
+    expect(file).toMatchObject({ filename: 'Hello.pdf', mime_type: 'application/pdf', bytes: 14 });
+    expect(Buffer.from(file.file_data, 'base64').toString()).toBe('%PDF-1.4 hello');
+    expect(text(asked.body)).toBe('Hello, world!');
+
+    // Not asked for, or not wanted: no file.
+    for (const body of [
+      { machine: m.id, messages },
+      { machine: m.id, messages: [{ role: 'user', content: 'Make it a PDF.' }], documents: false },
+    ]) {
+      const res = await playground(u.token, body);
+      expect(res.status).toBe(200);
+      expect(chunks(res.body).some((c) => c.choices[0]?.delta?.file)).toBe(false);
+    }
+  });
+
+  it('shows what a machine too old for documents says, so that the page can send without them; older ones ignore them', async () => {
+    const u = await h.signup();
+    const n = await node({ documents: 'formats' });
+    const m = await h.registerMachine(u.token, n);
+    const res = await playground(u.token, { machine: m.id, messages });
+    expect(res.status).toBe(400);
+    expect(res.body.error.message).toMatch(/^output_file\.format "auto" is not one of/);
+    expect((await playground(u.token, { machine: m.id, messages, documents: false })).status).toBe(200);
+
+    const old = await node({ documents: 'ignores' });
+    const o = await h.registerMachine(u.token, old);
+    const answer = await playground(u.token, { machine: o.id, messages: [{ role: 'user', content: 'Make it a PDF.' }] });
+    expect(answer.status).toBe(200);
+    expect(text(answer.body)).toBe('Hello, world!');
+    expect(chunks(answer.body).some((c) => c.choices[0]?.delta?.file)).toBe(false);
   });
 
   it('shows what a machine too old to read files says, and still counts the request as non-billable', async () => {

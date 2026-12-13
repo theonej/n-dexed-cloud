@@ -935,7 +935,10 @@ export function buildOperations(config: Config): Operation[] {
         `not an API key. Up to ${PLAYGROUND_REQUESTS_PER_MINUTE} requests a minute.\n\n` +
         'A message can carry text files as `file` content parts, as on `/v1/chat/completions`: ' +
         `up to ${PLAYGROUND_MAX_FILES_PER_MESSAGE} a message, ${PLAYGROUND_MAX_FILE_BYTES >> 20} MB each and ${PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST >> 20} MB in all. ` +
-        'The machine reads them into the prompt, so their tokens count toward the context window and the prompt tokens.',
+        'The machine reads them into the prompt, so their tokens count toward the context window and the prompt tokens.\n\n' +
+        'When the last message asks for a document, as in "make it a Word document", the answer comes as a file to download too: ' +
+        'the machine gets `output_file` with format `auto` (see `/v1/chat/completions`), and the file comes in a `delta.file` chunk ' +
+        'just before the last. Send `documents: false` to leave that out.',
       auth: 'session',
       body: {
         schema: PlaygroundInput,
