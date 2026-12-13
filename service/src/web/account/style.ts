@@ -370,6 +370,16 @@ dialog .alert { margin: 0 0 1rem; color: var(--red); }
 .machine-error { margin: 0.9rem 0 0; color: var(--red); font-size: 13.5px; overflow-wrap: anywhere; }
 .machine-error:empty { display: none; }
 .machine .status { margin: 0.7rem 0 0; color: var(--muted); }
+/* How to make a machine the control plane cannot connect to reachable. */
+.forwarding { margin: 0.9rem 0 0; padding: 0.9rem 1rem 0.2rem; border: 1px solid color-mix(in srgb, var(--amber) 30%, transparent); background: color-mix(in srgb, var(--amber) 6%, transparent); border-radius: 10px; }
+.forwarding h3 { margin: 0 0 0.5rem; font-size: 14.5px; font-weight: 600; }
+.forwarding h4 { margin: 0 0 0.4rem; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.forwarding p, .forwarding li { color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
+.forwarding p { margin: 0 0 0.7rem; }
+.forwarding .router { margin: 0 0 0.7rem; padding: 0.75rem 0.9rem 0.05rem; background: var(--field); border: 1px solid var(--line); border-radius: 8px; }
+.forwarding-steps { margin: 0 0 0.7rem; padding-left: 1.3rem; }
+.forwarding-steps li { margin: 0 0 0.3rem; }
+.forwarding .forwarding-source { color: var(--faint); font-size: 12.5px; }
 
 /* The API keys page: the form, the new key, and the list. */
 .card form .pick input { flex: 1; min-width: 0; }
@@ -407,6 +417,8 @@ td.act .secondary { padding: 0.25rem 0.65rem; font-size: 12.5px; }
   .machine { padding: 0.95rem 1rem 1rem; }
   .machine-actions { display: grid; flex: 1 1 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.7rem 1rem; }
+  .forwarding { padding: 0.8rem 0.8rem 0.1rem; }
+  .forwarding .router { padding: 0.7rem 0.75rem 0.05rem; }
   .card { padding: 1rem; }
   .chart { margin-left: 2.9rem; }
   .m3 { display: none; }

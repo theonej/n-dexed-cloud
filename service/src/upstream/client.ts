@@ -188,6 +188,18 @@ export async function readBody(res: http.IncomingMessage, maxBytes: number): Pro
   return Buffer.concat(chunks);
 }
 
+// Errors that mean no connection could be made at all: refused, or nothing
+// answered. For a machine on a home network, the usual cause is that no port
+// forwarding leads to it. A name that does not resolve, a TLS failure or an
+// HTTP error mean something else, and connections that broke after they
+// were made are not counted.
+const NO_CONNECTION = new Set(['ECONNTIMEOUT', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'EHOSTDOWN', 'ETIMEDOUT']);
+
+/** Whether err means the machine could not be connected to at all. */
+export function isNoConnection(err: unknown): boolean {
+  return err instanceof UpstreamError && NO_CONNECTION.has(err.code);
+}
+
 function describe(err: NodeJS.ErrnoException): string {
   switch (err.code) {
     case 'ECONNREFUSED':

@@ -12,6 +12,7 @@ import { PAGES, type PageName } from '../src/web/account/pages.js';
 import { PAGE_SCRIPTS, SCRIPT_PARTS, SESSION_KEY } from '../src/web/account/scripts.js';
 import { FakeNode } from './support/fakeNode.js';
 import { type Harness, eventually, startHarness } from './support/harness.js';
+import { sampleNetwork } from './support/network.js';
 
 let h: Harness;
 const html = {} as Record<PageName, string>;
@@ -370,7 +371,8 @@ describe('the machines and API keys pages', () => {
       expect(['pending', 'online', 'offline']).toContain(m.status);
       expect(m.models).toEqual(expect.any(Array));
       expect(m).toHaveProperty('published');
-      expect(Object.keys(m.health).sort()).toEqual(['consecutiveFailures', 'lastCheckedAt', 'lastError', 'lastOnlineAt']);
+      expect(Object.keys(m.health).sort()).toEqual(['consecutiveFailures', 'couldNotConnect', 'lastCheckedAt', 'lastError', 'lastOnlineAt']);
+      expect(m.network).toBeNull();
       expect(m.usage).toMatchObject({ requests: 0, totalTokens: 0 });
       expect(typeof m.createdAt).toBe('string');
 
@@ -401,5 +403,35 @@ describe('the machines and API keys pages', () => {
     } finally {
       await node.close();
     }
+  });
+
+  it('get what the port forwarding help shows for a machine that could not be connected to', async () => {
+    const script = PAGE_SCRIPTS.machines;
+    const { token } = await h.signup();
+    const res = await h.call('POST', '/v1/machines', {
+      token,
+      body: { name: 'home', endpoint: 'http://127.0.0.1:1', auth: { type: 'bearer', apiKey: 'whatever-key-123456' }, network: sampleNetwork() },
+    });
+    const m = res.body.machine;
+    expect(script).toContain('m.status !== "online" && m.health.couldNotConnect');
+    expect(m.status).toBe('offline');
+    expect(m.health.couldNotConnect).toBe(true);
+
+    // Every field the help reads, present on the machine.
+    const n = m.network;
+    for (const field of ['situation', 'explanation', 'routers', 'reportedAt', 'localAddress', 'port']) {
+      expect(script).toContain(`n.${field}`);
+      expect(n).toHaveProperty(field);
+    }
+    for (const field of ['name', 'address', 'forwarding', 'externalPort', 'forwardTo', 'methods', 'steps', 'adminUrl', 'note']) {
+      expect(script).toContain(`r.${field}`);
+      for (const r of n.routers) expect(r).toHaveProperty(field);
+    }
+    expect(script).toContain('r.forwardTo.address');
+    expect(script).toContain('r.forwardTo.port');
+    for (const situation of ['carrier_nat', 'vpn', 'public_address']) expect(script).toContain(`"${situation}"`);
+    for (const forwarding of ['unsupported', 'automatic']) expect(script).toContain(`"${forwarding}"`);
+    // Text from the machine is only ever set as text, never parsed as HTML.
+    expect(script).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
   });
 });

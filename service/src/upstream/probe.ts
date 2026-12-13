@@ -1,7 +1,10 @@
 import type { Machine } from '../db/machines.js';
-import { type UpstreamClient, UpstreamError, readBody } from './client.js';
+import { type UpstreamClient, UpstreamError, isNoConnection, readBody } from './client.js';
 
-export type ProbeResult = { ok: true; models: string[]; latencyMs: number } | { ok: false; error: string };
+/** noConnection: no connection could be made at all (see isNoConnection), or nothing answered in time. */
+export type ProbeResult =
+  | { ok: true; models: string[]; latencyMs: number }
+  | { ok: false; error: string; noConnection?: boolean };
 
 /**
  * Checks that a machine answers, accepts our credentials, and which model it
@@ -35,9 +38,9 @@ export async function probeMachine(client: UpstreamClient, machine: Machine, tim
     return { ok: true, models, latencyMs: Date.now() - started };
   } catch (err) {
     if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
-      return { ok: false, error: `no answer within ${timeoutMs} ms` };
+      return { ok: false, error: `no answer within ${timeoutMs} ms`, noConnection: true };
     }
-    if (err instanceof UpstreamError) return { ok: false, error: err.message };
+    if (err instanceof UpstreamError) return { ok: false, error: err.message, noConnection: isNoConnection(err) };
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }

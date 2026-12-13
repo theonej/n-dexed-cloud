@@ -85,6 +85,7 @@ export class HealthChecker {
     return this.repo.recordHealth(machine, {
       status: stillOnline ? 'online' : 'offline',
       error: result.error,
+      noConnection: result.noConnection,
       // Still online after one failure: confirm soon, before more requests go its way.
       nextDue: machine.enabled ? nowIso(now + (stillOnline ? this.soon(5_000) : this.backoff(failures))) : undefined,
     });
@@ -94,11 +95,12 @@ export class HealthChecker {
    * The proxy reports a machine it could not reach: it leaves rotation at
    * once, and is checked again soon.
    */
-  async reportFailure(machine: Machine, error: string): Promise<void> {
+  async reportFailure(machine: Machine, error: string, opts: { noConnection?: boolean } = {}): Promise<void> {
     this.log.warn({ machineId: machine.machineId, error }, 'machine failed a request; taking it out of rotation');
     await this.repo.recordHealth(machine, {
       status: 'offline',
       error,
+      noConnection: opts.noConnection,
       nextDue: machine.enabled ? nowIso(Date.now() + this.soon(10_000)) : undefined,
     });
   }

@@ -110,6 +110,38 @@ export const PublishedModel = z.strictObject({
   }),
 });
 
+export const MachineRouter = z.strictObject({
+  name: z.string().nullable().meta({ description: 'Make and model, or make, as far as it was recognised.', examples: ['NETGEAR R7000'] }),
+  vendor: z.string().nullable().meta({ examples: ['netgear'] }),
+  address: z.string().meta({ examples: ['192.168.1.1'] }),
+  adminUrl: z.string().nullable().meta({ description: "The router's settings page.", examples: ['http://192.168.1.1/'] }),
+  internetAddress: z.string().nullable().meta({ examples: ['203.0.113.7'] }),
+  methods: z.array(z.string()).meta({ description: 'Ways it forwards ports on request.', examples: [['UPnP']] }),
+  forwarding: z.enum(['automatic', 'manual', 'unsupported']),
+  forwardTo: z.strictObject({ address: z.string(), port: z.number().int() }),
+  externalPort: z.number().int().meta({ examples: [9001] }),
+  steps: z.array(z.string()).meta({ description: 'How to set up the forwarding by hand on this make of router.' }),
+  note: z.string().nullable(),
+});
+
+export const MachineNetwork = z
+  .strictObject({
+    situation: z.enum(['behind_router', 'public_address', 'double_nat', 'carrier_nat', 'vpn']),
+    localAddress: z.string().meta({ examples: ['192.168.1.20'] }),
+    port: z.number().int().meta({ examples: [9001] }),
+    externalPort: z.number().int().meta({ examples: [9001] }),
+    publicAddress: z.string().nullable().meta({ examples: ['203.0.113.7'] }),
+    routers: z.array(MachineRouter).meta({ description: 'Nearest first.' }),
+    explanation: z.array(z.string()).meta({ description: 'What stands in the way besides port forwarding, in paragraphs.' }),
+    reportedAt: timestamp,
+  })
+  .nullable()
+  .meta({
+    description:
+      'What `n-dexed install` reported about the machine\'s network when it registered, unverified: the basis of the ' +
+      'port forwarding help on the machines page. `null`: it reported nothing.',
+  });
+
 export const Machine = z.strictObject({
   id: z.string().meta({ examples: ['mach_3f9c0a1b7d2e4c5f6a7b'] }),
   object: z.literal('machine'),
@@ -141,8 +173,14 @@ export const Machine = z.strictObject({
       description: 'Why the last check or request failed. null after a check passes.',
       examples: ['connection refused: is n-dexed serving on that port?'],
     }),
+    couldNotConnect: z.boolean().meta({
+      description:
+        'Whether the last failure was a connection that could not be made at all (refused, or nothing answered), ' +
+        'as when no port forwarding leads to the machine.',
+    }),
     consecutiveFailures: count,
   }),
+  network: MachineNetwork,
   usage: z
     .strictObject({
       requests: count,

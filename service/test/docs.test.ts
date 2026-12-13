@@ -9,6 +9,7 @@ import { type Operation, buildOpenApiDocument, buildOperations } from '../src/do
 import { ChatCompletionChunk } from '../src/docs/schemas.js';
 import { FakeNode } from './support/fakeNode.js';
 import { type Harness, type Response, startHarness } from './support/harness.js';
+import { sampleNetwork } from './support/network.js';
 
 let h: Harness;
 let node: FakeNode;
@@ -223,6 +224,11 @@ describe('responses match the documentation', () => {
     check('GET /v1/machines/{id}', await call('GET', `/v1/machines/${machineId}`, { token }));
     check('GET /v1/machines/{id}', await call('GET', '/v1/machines/mach_missing', { token }));
     check('PATCH /v1/machines/{id}', await call('PATCH', `/v1/machines/${machineId}`, { token, body: { name: 'studio-2' } }));
+    const withNetwork = check(
+      'PATCH /v1/machines/{id}',
+      await call('PATCH', `/v1/machines/${machineId}`, { token, body: { network: sampleNetwork() } }),
+    );
+    expect(withNetwork.body.machine.network.routers).toHaveLength(2);
     check('PATCH /v1/machines/{id}', await call('PATCH', `/v1/machines/${machineId}`, { token, body: {} }));
     check('POST /v1/machines/{id}/check', await call('POST', `/v1/machines/${machineId}/check`, { token }));
     check('POST /v1/machines/{id}/check', await call('POST', `/v1/machines/${generated.body.machine.id}/check`, { token }));
