@@ -11,6 +11,8 @@
 //   Request record       MACHINE#<id>          REQ#<ISO time>#<requestId>
 //   Request lookup       REQUEST#<requestId>   REQUEST                    (points to the request record)
 //   Email link token     TOKEN#<sha256>        TOKEN                      (verify an email, reset a password)
+//   Site stats/day       STATS                 DAY#<yyyy-mm-dd>           (page views, sign-ups: db/stats.ts)
+//   Stats start, report  STATS                 SINCE, REPORT#<yyyy-mm-dd>
 //
 // GSI1 lists an account's machines and API keys. GSI2 is sparse (only enabled
 // machines carry it) and keys-only: it finds machines whose health check is due.

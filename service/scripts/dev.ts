@@ -48,6 +48,8 @@ const { app, services } = buildApp({
 });
 await app.listen({ port: config.port, host: config.host });
 if (config.healthCheckEnabled) services.health.start();
+services.traffic.start();
+services.report.start();
 console.log(`API documentation: ${config.publicUrl}/docs`);
 console.log(`Sign up: ${config.publicUrl}/signup   Log in: ${config.publicUrl}/login`);
 console.log(
@@ -58,7 +60,9 @@ console.log(
 
 const stop = async () => {
   await services.health.stop();
+  await services.report.stop();
   await app.close();
+  await services.traffic.stop();
   await dynamo.close();
   process.exit(0);
 };

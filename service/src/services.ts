@@ -8,6 +8,7 @@ import { AccountRepo } from './db/accounts.js';
 import { ApiKeyRepo } from './db/apiKeys.js';
 import type { Db } from './db/client.js';
 import { MachineRepo } from './db/machines.js';
+import { StatsRepo } from './db/stats.js';
 import { TokenRepo } from './db/tokens.js';
 import { UsageRepo } from './db/usage.js';
 import { type Mailer, Outbox } from './email/mailer.js';
@@ -17,6 +18,8 @@ import { NetworkModels } from './network/models.js';
 import { UsageRecorder } from './proxy/recorder.js';
 import type { ReleaseStore } from './releases/store.js';
 import { Scheduler } from './proxy/scheduler.js';
+import { DailyReport } from './stats/report.js';
+import { TrafficCounter } from './stats/traffic.js';
 import { UpstreamClient } from './upstream/client.js';
 
 /** Login attempts allowed for one email address, whatever the client's IP. */
@@ -47,6 +50,10 @@ export interface Services {
   machineService: MachineService;
   /** Network-wide figures for the public models page. */
   networkModels: NetworkModels;
+  /** Page views and sign-ups per day, and the daily report about them. */
+  stats: StatsRepo;
+  traffic: TrafficCounter;
+  report: DailyReport;
   /** The n-dexed binaries people download; null when no bucket is configured. */
   releases: ReleaseStore | null;
   limits: {
@@ -101,6 +108,9 @@ export function createServices(
   const recorder = new UsageRecorder(usage, log);
   const machineService = new MachineService(machines, cipher, upstream, health, config);
   const networkModels = new NetworkModels(machines, usage, config.networkStatsCacheSeconds * 1000, log);
+  const stats = new StatsRepo(db);
+  const traffic = new TrafficCounter(stats, log);
+  const report = new DailyReport(stats, outbox, { to: config.reportEmailTo, hourUtc: config.reportHourUtc, siteUrl: publicUrl }, log);
   const limits = {
     signup: new RateLimiter(config.signupsPerHourPerIp, 60 * 60_000),
     login: new RateLimiter(config.loginsPerMinutePerIp, 60_000),
@@ -128,6 +138,9 @@ export function createServices(
     recorder,
     machineService,
     networkModels,
+    stats,
+    traffic,
+    report,
     releases,
     limits,
     state: { draining: false },

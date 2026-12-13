@@ -120,6 +120,16 @@ export function buildApp(opts: BuildOptions) {
     },
   }, services.networkModels);
 
+  // A page view, for the daily report: a page (HTML) that a GET answered in
+  // full. Counted by its route, so query strings and unknown paths add nothing.
+  app.addHook('onResponse', (req, reply, done) => {
+    const type = reply.getHeader('content-type');
+    if (req.method === 'GET' && reply.statusCode === 200 && typeof type === 'string' && type.startsWith('text/html') && req.routeOptions.url) {
+      services.traffic.view(req.routeOptions.url, req.headers['user-agent']);
+    }
+    done();
+  });
+
   accountRoutes(app, services);
   machineRoutes(app, services);
   earningsRoutes(app, services);
