@@ -24,6 +24,8 @@ When all suitable machines are busy, a request waits for up to `QUEUE_TIMEOUT_MS
 
 **Health.** Every task runs a health-check loop. A machine whose check is due is claimed with a conditional write, so each check runs once. The check is `GET /v1/models`, which also discovers the model the machine serves. Two failed checks take a machine offline. Offline machines are checked less often, backing off to every 5 minutes, or at once with `POST /v1/machines/:id/check`.
 
+**Published models.** A machine can also say which models it runs, with `PUT /v1/machines/:id/models` and an API key of its account, adding details the check cannot see: parameter count, context length and quantization. The list is stored as `published` on the machine and replaced on each call. It is never used for routing, since a machine could claim any model. Requests follow `models`, what the check finds. Publishing runs a check at once, so a machine that switched models gets requests for the new one straight away, and each published model is marked `confirmed` when the check found it.
+
 **Usage.** n-dexed reports `usage` in its responses. For streams, the control plane always sets `stream_options.include_usage`, reads the figures from the final chunk, and removes that chunk if the client did not ask for it. Each request is stored as:
 
 - a request record (kept 90 days);
@@ -74,14 +76,29 @@ The response shows right away whether the check passed (`status: "online"`, with
 
 The full reference is served by the API itself: a single page at **`/docs`**, rendered from the OpenAPI document, where you can also try requests, and the document itself at `/docs/json` and `/docs/yaml`. Neither needs credentials. The document is built from the zod schemas the handlers validate with ([service/src/docs/](service/src/docs/)), and it quotes the deployment's own limits and timeouts. [test/docs.test.ts](service/test/docs.test.ts) fails if a route is undocumented or a response does not match its schema.
 
-**`/`** is the public website for machine owners ([service/src/web/site/](service/src/web/site/)): what enrolling a machine involves, how tokens are metered, and the controls an owner keeps. A browser, whose `Accept` header prefers `text/html`, gets the website; everything else gets the JSON service info, as before. The site has no script: its animations are CSS, and they stop when the system asks for reduced motion. It shows token counts only, no prices or earnings, and says payout terms will be published before payouts begin.
+**`/`** is the public website for machine owners ([service/src/web/site/](service/src/web/site/)): what enrolling a machine involves, how tokens are metered, and the controls an owner keeps. A browser, whose `Accept` header prefers `text/html`, gets the website; everything else gets the JSON service info, as before. The site has no script: its animations are CSS, and they stop when the system asks for reduced motion. The home page shows token counts only, no earnings, and says payout terms will be published before payouts begin.
+
+**`/pricing`** is what requests cost, per million tokens, in four tiers by the size of the model that serves them ([service/src/pricing/rates.ts](service/src/pricing/rates.ts)). Each tier is 10% below Anthropic's standard API price for a Claude model of its class, and the page shows that price beside it:
+
+| Tier | Model size | Input / output, per 1M tokens | Set against (Anthropic's price) |
+|---|---|---|---|
+| Small | up to 8B parameters | $0.09 / $0.45 | Claude Haiku 5.5 ($0.10 / $0.50, for prompts up to 100,000 tokens) |
+| Medium | over 8B, up to 40B | $1.80 / $9.00 | Claude Sonnet 5.5 ($2.00 / $10.00) |
+| Large | over 40B, up to 200B | $3.60 / $18.00 | Claude Opus 5.5 ($4.00 / $20.00) |
+| Frontier | over 200B | $7.20 / $36.00 | Claude Fable 5.2 ($8.00 / $40.00) |
+
+Anthropic's prices were taken from its pricing page on December 12, 2026; `rates.ts` holds them, the discount and the date the page quotes, and the tests check every tier is exactly 90% of its benchmark. Prices are kept in millionths of a dollar so they stay exact. Nothing bills these prices yet: the page states them, and the API records the tokens they would apply to.
 
 People use the account pages ([service/src/web/account/](service/src/web/account/)), which call the same API:
 
 - **`/signup`**: an email address, a password (at least 10 characters) and its confirmation. Each problem is shown beside its field.
 - **`/login`**, with a link to **`/reset-password`**, which emails a link back to the same page to choose a new password.
-- **`/account`**: verify the address (with a button to send the link again), create the first API key (shown once), and the next steps. It notices when the link was opened in another tab.
+- **`/account`**: verify the address (with a button to send the link again), download n-dexed for the platform the browser runs on (or another one picked from a list), create the first API key (shown once), and the next steps. It notices when the link was opened in another tab.
+- **`/earnings`**: what the account's machines earned, month by month: this month so far, last month and the past 12 months, a chart of the 12 months, and each machine's requests, tokens and earnings in the month chosen. The account page links to it.
 - **`/verify-email`**: where the emailed link leads.
+- **`/downloads`**, styled like the website: the latest n-dexed for each platform, how to install it on macOS, Linux and Windows, and every earlier version with its `SHA256SUMS`. Signed-out visitors are asked to sign up or log in first.
+
+**Downloads** come from the S3 bucket that n-dexed's `scripts/publish.sh` uploads to (`BINARIES_BUCKET`), laid out as `<version>/n-dexed-<version>-<os>-<arch>[.exe]`, `<version>/SHA256SUMS`, `<version>/build.json` and `latest.json`. The bucket stays private. A version is listed once its `build.json` is there, which the script uploads last; the latest is the one `latest.json` names, or else the highest complete version. The listing is cached for a minute per task, and if S3 fails the last listing is served. A download is a presigned link that works for `DOWNLOAD_LINK_TTL_SECONDS`, so only signed-in people (a session or an API key) can fetch the binaries.
 
 The session is kept for the browser tab, so the docs page's Try it works too. The website, the pages and the docs share a strict content security policy: no inline code, requests only to the same origin, no framing ([service/src/routes/pages.ts](service/src/routes/pages.ts)).
 
@@ -108,17 +125,23 @@ Send a session token or an API key as `Authorization: Bearer <token>`. Errors us
 | `PATCH /v1/machines/:id` | either | `{name?, endpoint?, auth?, enabled?}`. A new endpoint or new credentials trigger a check. |
 | `DELETE /v1/machines/:id` | either | Removes the machine and erases its credentials. Its usage history stays. |
 | `POST /v1/machines/:id/check` | either | Health check now. |
+| `PUT /v1/machines/:id/models` | either | The machine publishes the models it runs: `{models: [{id, parameters?, contextLength?, quantization?}]}`, up to 16, replacing the last list. Checks the machine at once; returns it with each published model `confirmed` or not. |
 | `GET /v1/machines/:id/usage?granularity=day\|hour&from=YYYY-MM-DD&to=YYYY-MM-DD` | either | Rollups and totals. Defaults: last 30 days, or last 2 days by hour. |
 | `GET /v1/machines/:id/requests?limit=&cursor=` | either | Request records, newest first. |
 | `GET /v1/requests/:id` | either | One request record, by the id in the `x-request-id` response header. |
 | `POST /v1/requests/:id/usage` | either | `{promptTokens, completionTokens}`: report what a request used when the machine did not say. Replaces estimates and earlier reports, and corrects all totals. `409` if the machine reported different counts. |
 | `GET /v1/usage?from=&to=` | either | Account totals by day, plus each machine's share of the range. |
+| `GET /v1/earnings?from=YYYY-MM&to=YYYY-MM` | either | What each machine earned per calendar month (UTC): every token it served, prompt and completion alike, at `PRICE_PER_TOKEN_USD`. Amounts are exact decimal strings in dollars. Defaults: the last 12 months; at most 24. Deleted machines appear in the months they served requests. |
 | `POST /v1/chat/completions`, `POST /v1/completions` | either | Proxied to a machine serving `model` (`"auto"` or no model: any machine). The response has `x-ndexed-machine-id`. |
 | `GET /v1/models` | either | Models served by the account's online machines. |
+| `GET /v1/downloads` | either | Every published version of n-dexed, newest first, with each file's platform, size and (for the latest) SHA-256, and which version is latest. `503` if the server has no binaries bucket. |
+| `GET /v1/downloads/link?platform=darwin-arm64[&version=]` or `?path=` | either | A short-lived download link for one binary (the latest version unless `version` is given), or for any listed file by its `path`. `404` if there is no such release or file. |
 | `GET /` | none | The website for a browser; otherwise the service's name and its main links, as JSON. |
 | `GET /healthz` | none | Load balancer check. Does not touch DynamoDB. |
 | `GET /docs`, `GET /docs/json`, `GET /docs/yaml` | none | API reference page and the OpenAPI 3.1 document. |
-| `GET /signup`, `/login`, `/account`, `/verify-email`, `/reset-password` | none | Account pages. |
+| `GET /signup`, `/login`, `/account`, `/earnings`, `/verify-email`, `/reset-password` | none | Account pages. |
+| `GET /downloads` | none | Download page. The downloads themselves need a sign-in. |
+| `GET /pricing` | none | Pricing page. |
 
 OpenAI SDKs work unchanged:
 
@@ -135,11 +158,13 @@ Requires Node 24 or newer. No AWS account is needed: `npm run dev` runs an in-pr
 ```sh
 cd service
 npm install
-npm test                 # 136 tests: unit, HTTP API, proxying, multi-task leasing, mTLS, docs, account pages, website, email links, usage reports
+npm test                 # 178 tests: unit, HTTP API, proxying, multi-task leasing, mTLS, docs, account pages, website, downloads, earnings, pricing, published models, email links, usage reports
 npm run dev              # http://127.0.0.1:8080 (website at /, docs at /docs, sign-up at /signup), accepts local http:// machines
 ```
 
 `npm run dev` sends no email: it prints each message, links included, to the terminal, so a verification or reset link can be opened from there.
+
+Downloads are off in `npm run dev` unless `BINARIES_BUCKET` is set. With it, the dev server lists and signs links to the real bucket using your own AWS credentials, which need `s3:ListBucket` and `s3:GetObject` on it: `BINARIES_BUCKET=n-dexed-binaries AWS_REGION=us-east-1 npm run dev`. The tests use an in-memory bucket.
 
 The tests run the real app over HTTP against dynalite, with fake n-dexed servers that reproduce its endpoints, usage reporting, bearer and mTLS auth, and its `503 server_busy`. The mTLS tests create certificates with `openssl`. dynalite does not implement `TransactWriteItems`, which sign-up and email changes use, so [test/support/dynamo.ts](service/test/support/dynamo.ts) emulates it for tests and `npm run dev`. Production uses DynamoDB's real transactions.
 
@@ -168,6 +193,8 @@ The sender's domain must be verified in SES. While the SES account is in the san
 | `sesRegion` | the stack's region | Region of the SES identity. |
 | `sesConfigurationSet` | none | SES configuration set to send with, for bounce and complaint events. |
 | `certificateArn` | none | An existing ACM certificate for HTTPS, instead of the one `domainName` creates. Without either, the API is plain HTTP (testing only). |
+| `binariesBucket` | `n-dexed-binaries` | The S3 bucket of n-dexed binaries offered for download. The task may only list it and read from it. `none` turns downloads off. |
+| `binariesRegion` | the stack's region | Region of that bucket. |
 | `natGateways` | 1 | NAT gateways, which are also the fixed egress IPs. Use 2 to survive an AZ outage. |
 | `minTasks` / `maxTasks` | 2 / 10 | Fargate task count. Scales on CPU at 60%. |
 | `stackPrefix` | `NdexedCloud` | Stack name prefix. |
@@ -208,7 +235,7 @@ The workflow stores no AWS keys. Its deploy job swaps a GitHub OIDC token for an
 | `AWS_REGION` | required | Region to deploy to, the one bootstrapped. |
 | `EMAIL_FROM` | required | As the `emailFrom` context. |
 | `DOMAIN_NAME` | recommended | As `domainName`: HTTPS and the DNS record. The deploy warns without it (or `CERTIFICATE_ARN`). |
-| `HOSTED_ZONE_NAME`, `CERTIFICATE_ARN`, `PUBLIC_URL`, `SES_REGION`, `SES_CONFIGURATION_SET`, `NAT_GATEWAYS`, `MIN_TASKS`, `MAX_TASKS`, `STACK_PREFIX` | optional | As the context options above. |
+| `HOSTED_ZONE_NAME`, `CERTIFICATE_ARN`, `PUBLIC_URL`, `SES_REGION`, `SES_CONFIGURATION_SET`, `BINARIES_BUCKET`, `BINARIES_REGION`, `NAT_GATEWAYS`, `MIN_TASKS`, `MAX_TASKS`, `STACK_PREFIX` | optional | As the context options above. |
 | `DEPLOY_RUNNER` | `ubuntu-24.04` | Runner for the deploy job. An x64 runner builds the arm64 image under emulation, which is slower; `ubuntu-24.04-arm` builds natively, if the repository can use it. |
 
 If a required variable is missing, the deploy stops with an error that names it. Actions are pinned to commit SHAs, with the version in a comment beside each.
@@ -222,6 +249,9 @@ The service reads its configuration from the environment ([service/src/config.ts
 | `TABLE_NAME`, `SECRETS_KMS_KEY_ID`, `JWT_SECRET` | required | `JWT_SECRET` comes from Secrets Manager. |
 | `EMAIL_FROM`, `PUBLIC_URL` | required | Sender of emails, and the address their links point to. |
 | `SES_REGION`, `SES_CONFIGURATION_SET` | `AWS_REGION`, none | |
+| `BINARIES_BUCKET`, `BINARIES_REGION` | none, `AWS_REGION` | The bucket of n-dexed binaries. Without it, downloads are off and their endpoints return `503`. |
+| `DOWNLOAD_LINK_TTL_SECONDS` | 300 | How long a download link works. |
+| `PRICE_PER_TOKEN_USD` | 0.0001 | What a machine earns per token it serves, in dollars, as a decimal (up to 12 places). Earnings are worked out from the daily totals when asked for, so a new price applies to past months too. |
 | `TRUST_PROXY_HOPS` | 0 (1 on AWS) | Trusted `X-Forwarded-For` hops, for client IPs. |
 | `QUEUE_TIMEOUT_MS` | 30000 | Longest wait for an idle machine. |
 | `LEASE_TTL_MS` | 60000 | How long an abandoned lease blocks its machine. |

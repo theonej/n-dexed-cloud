@@ -1,0 +1,282 @@
+// Downloads of n-dexed: the catalog built from the bucket's listing, the API
+// that lists versions and hands out short-lived links, and the download page,
+// which uses the website's styles and the account pages' session.
+
+import vm from 'node:vm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ReleaseStore, buildCatalog, compareVersions, platformLabel } from '../src/releases/store.js';
+import { SCRIPT_PARTS } from '../src/web/account/scripts.js';
+import { DOWNLOAD_HELPERS } from '../src/web/downloads/helpers.js';
+import { DOWNLOADS_JS, DOWNLOADS_PAGE_SCRIPT } from '../src/web/downloads/scripts.js';
+import { MemoryReleaseSource, PLATFORMS, latestJson, sha, version } from './support/releases.js';
+import { type Harness, startHarness } from './support/harness.js';
+
+const BROWSER = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
+
+describe('the catalog', () => {
+  const sample = MemoryReleaseSource.sample();
+
+  it('offers each complete version, newest first, with its binaries in platform order and then its checksums', () => {
+    const catalog = buildCatalog(sample.objects, sample.files.get('latest.json')!);
+    expect(catalog.latest).toBe('0.1.1');
+    expect(catalog.releases.map((r) => r.version)).toEqual(['0.1.1', '0.1.0']);
+    const [latest] = catalog.releases;
+    expect(latest!.published).toBe('2026-12-12T23:49:17.000Z');
+    expect(latest!.files.map((f) => f.platform)).toEqual(['darwin-arm64', 'darwin-amd64', 'linux-amd64', 'linux-arm64', 'windows-amd64', 'windows-arm64', null]);
+    expect(latest!.files[0]).toEqual({
+      name: 'n-dexed-0.1.1-darwin-arm64',
+      path: '0.1.1/n-dexed-0.1.1-darwin-arm64',
+      kind: 'binary',
+      platform: 'darwin-arm64',
+      label: 'macOS (Apple Silicon)',
+      size: 8_000_001,
+      sha256: sha(String(PLATFORMS.indexOf('darwin-arm64'))),
+    });
+    expect(latest!.files.at(-1)).toMatchObject({ name: 'SHA256SUMS', kind: 'checksums', label: 'Checksums (SHA-256)', sha256: null });
+    expect(latest!.files.find((f) => f.platform === 'windows-arm64')!.name).toBe('n-dexed-0.1.1-windows-arm64.exe');
+    // Checksums are known for the version latest.json describes.
+    expect(catalog.releases[1]!.files.every((f) => f.sha256 === null)).toBe(true);
+  });
+
+  it('leaves out incomplete versions and anything publish.sh does not write', () => {
+    const objects = [
+      ...version('0.1.0', '2026-12-01T00:00:00Z'),
+      ...version('0.1.2', '2026-12-03T00:00:00Z').filter((o) => !o.key.endsWith('build.json')), // still uploading
+      { key: '0.1.0/notes.txt', size: 1, modified: new Date() },
+      { key: '0.1.0/n-dexed-0.0.9-linux-amd64', size: 1, modified: new Date() }, // another version's file
+      { key: '0.1.0/extra/n-dexed-0.1.0-linux-amd64', size: 1, modified: new Date() },
+      { key: 'v2/build.json', size: 1, modified: new Date() },
+      { key: 'README', size: 1, modified: new Date() },
+    ];
+    const catalog = buildCatalog(objects, latestJson('0.1.2'));
+    expect(catalog.releases.map((r) => r.version)).toEqual(['0.1.0']);
+    // latest.json names a version that is not complete: the newest complete one is latest.
+    expect(catalog.latest).toBe('0.1.0');
+    expect(catalog.releases[0]!.files).toHaveLength(PLATFORMS.length + 1);
+  });
+
+  it('orders versions by their numbers, and trusts latest.json only for a version that is there', () => {
+    const objects = [...version('0.1.9', '2026-12-01T00:00:00Z'), ...version('0.1.10', '2026-12-02T00:00:00Z')];
+    expect(buildCatalog(objects, null).latest).toBe('0.1.10');
+    expect(buildCatalog(objects, 'not json').latest).toBe('0.1.10');
+    // latest.json only moves forward, so it is right even if the listing says otherwise.
+    expect(buildCatalog(objects, latestJson('0.1.9')).latest).toBe('0.1.9');
+    expect(buildCatalog([], null)).toEqual({ latest: null, releases: [] });
+    expect(compareVersions('0.1.10', '0.1.9')).toBeGreaterThan(0);
+    expect(compareVersions('1.0.0', '0.99.99')).toBeGreaterThan(0);
+  });
+
+  it('names platforms for people', () => {
+    expect(platformLabel('darwin', 'arm64')).toBe('macOS (Apple Silicon)');
+    expect(platformLabel('darwin', 'amd64')).toBe('macOS (Intel)');
+    expect(platformLabel('linux', 'amd64')).toBe('Linux (x86-64)');
+    expect(platformLabel('windows', 'arm64')).toBe('Windows (ARM64)');
+    expect(platformLabel('freebsd', 'riscv64')).toBe('freebsd (riscv64)');
+  });
+});
+
+describe('the release store', () => {
+  it('lists the bucket at most once a minute, and keeps the last catalog while the bucket cannot be read', async () => {
+    const source = MemoryReleaseSource.sample();
+    const errors: unknown[] = [];
+    const store = new ReleaseStore(source, { cacheMs: 60_000, onError: (err) => errors.push(err) });
+    await Promise.all([store.catalog(), store.catalog(), store.catalog()]);
+    expect(source.lists).toBe(1);
+
+    const stale = new ReleaseStore(source, { cacheMs: 0, onError: (err) => errors.push(err) });
+    const first = await stale.catalog();
+    source.failing = true;
+    expect(await stale.catalog()).toEqual(first);
+    expect(errors).toHaveLength(1);
+
+    const cold = new ReleaseStore(source, { onError: (err) => errors.push(err) });
+    await expect(cold.catalog()).rejects.toMatchObject({ status: 503, code: 'downloads_unavailable' });
+  });
+
+  it('links to a binary by platform, of the latest version or another, and to any file by its path', async () => {
+    const source = MemoryReleaseSource.sample();
+    const store = new ReleaseStore(source, { linkTtlSeconds: 120 });
+    const before = Date.now();
+    const latest = await store.link({ platform: 'linux-arm64' });
+    expect(latest).toMatchObject({
+      url: 'https://binaries.example.test/0.1.1/n-dexed-0.1.1-linux-arm64?signature=test',
+      version: '0.1.1',
+      name: 'n-dexed-0.1.1-linux-arm64',
+      platform: 'linux-arm64',
+      sha256: sha(String(PLATFORMS.indexOf('linux-arm64'))),
+    });
+    const expires = Date.parse(latest.expiresAt) - before;
+    expect(expires).toBeGreaterThanOrEqual(120_000);
+    expect(expires).toBeLessThan(125_000);
+    expect(source.links.at(-1)).toEqual({
+      key: '0.1.1/n-dexed-0.1.1-linux-arm64',
+      filename: 'n-dexed-0.1.1-linux-arm64',
+      contentType: 'application/octet-stream',
+      ttlSeconds: 120,
+    });
+
+    expect(await store.link({ platform: 'windows-amd64', version: '0.1.0' })).toMatchObject({ name: 'n-dexed-0.1.0-windows-amd64.exe', sha256: null });
+    expect(await store.link({ path: '0.1.0/SHA256SUMS' })).toMatchObject({ version: '0.1.0', name: 'SHA256SUMS', platform: null });
+    expect(source.links.at(-1)!.contentType).toBe('text/plain; charset=utf-8');
+
+    await expect(store.link({ platform: 'linux-amd64', version: '9.9.9' })).rejects.toMatchObject({ status: 404, code: 'release_not_found' });
+    await expect(store.link({ platform: 'plan9-mips' })).rejects.toMatchObject({ status: 404, code: 'file_not_found' });
+    // Only files of the catalog: build.json and latest.json are not offered.
+    for (const path of ['0.1.1/build.json', 'latest.json', '../0.1.1/SHA256SUMS', '0.1.1/']) {
+      await expect(store.link({ path }), path).rejects.toMatchObject({ status: 404, code: 'file_not_found' });
+    }
+    const empty = new ReleaseStore(new MemoryReleaseSource());
+    await expect(empty.link({ platform: 'linux-amd64' })).rejects.toMatchObject({ status: 404, code: 'release_not_found' });
+  });
+});
+
+describe('the downloads API', () => {
+  let h: Harness;
+  let token: string;
+  let apiKey: string;
+
+  beforeAll(async () => {
+    h = await startHarness();
+    ({ token } = await h.signup());
+    apiKey = (await h.call('POST', '/v1/account/api-keys', { token, body: { name: 'ci' } })).body.key;
+  });
+  afterAll(async () => {
+    await h.close();
+  });
+
+  it('needs a session or an API key', async () => {
+    for (const path of ['/v1/downloads', '/v1/downloads/link?platform=linux-amd64']) {
+      expect((await h.call('GET', path)).status, path).toBe(401);
+    }
+    expect((await h.call('GET', '/v1/downloads', { token })).status).toBe(200);
+    expect((await h.call('GET', '/v1/downloads', { token: apiKey })).status).toBe(200);
+  });
+
+  it("lists the versions, with what the pages read: latest, and each file's kind, platform, label and size", async () => {
+    const res = await h.call('GET', '/v1/downloads', { token });
+    expect(res.body.latest).toBe('0.1.1');
+    const latest = res.body.releases.find((r: { version: string }) => r.version === res.body.latest);
+    for (const file of latest.files) {
+      expect(['binary', 'checksums']).toContain(file.kind);
+      expect(typeof file.label).toBe('string');
+      expect(typeof file.size).toBe('number');
+      if (file.kind === 'binary') expect(file.platform).toMatch(/^[a-z0-9]+-[a-z0-9]+$/);
+    }
+  });
+
+  it('hands out a link that nothing should keep', async () => {
+    const res = await h.call('GET', '/v1/downloads/link?platform=darwin-arm64', { token });
+    expect(res.status).toBe(200);
+    expect(res.body.url).toBe('https://binaries.example.test/0.1.1/n-dexed-0.1.1-darwin-arm64?signature=test');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect((await h.call('GET', '/v1/downloads/link?platform=linux-amd64&version=0.1.0', { token: apiKey })).body.name).toBe(
+      'n-dexed-0.1.0-linux-amd64',
+    );
+    expect((await h.call('GET', `/v1/downloads/link?path=${encodeURIComponent('0.1.1/SHA256SUMS')}`, { token })).body.name).toBe('SHA256SUMS');
+  });
+
+  it('says what is wrong with a request', async () => {
+    const bad = async (query: string) => (await h.call('GET', `/v1/downloads/link${query}`, { token })).status;
+    expect(await bad('')).toBe(400);
+    expect(await bad('?platform=linux-amd64&path=0.1.1/SHA256SUMS')).toBe(400);
+    expect(await bad('?path=0.1.1/SHA256SUMS&version=0.1.1')).toBe(400);
+    expect(await bad('?platform=Linux%20x64')).toBe(400);
+    expect(await bad('?platform=linux-amd64&version=latest')).toBe(400);
+    const missing = await h.call('GET', '/v1/downloads/link?platform=linux-amd64&version=0.9.0', { token });
+    expect(missing.status).toBe(404);
+    expect(missing.body.error.code).toBe('release_not_found');
+    expect((await h.call('GET', '/v1/downloads/link?platform=plan9-mips', { token })).body.error.code).toBe('file_not_found');
+  });
+
+  it('answers 503 when downloads are not set up', async () => {
+    const off = await startHarness({}, undefined, { releases: null });
+    try {
+      const { token } = await off.signup();
+      for (const path of ['/v1/downloads', '/v1/downloads/link?platform=linux-amd64']) {
+        const res = await off.call('GET', path, { token });
+        expect(res.status, path).toBe(503);
+        expect(res.body.error.code).toBe('downloads_unavailable');
+      }
+    } finally {
+      await off.close();
+    }
+  });
+});
+
+describe('the download page', () => {
+  let h: Harness;
+  let page: Response;
+  let html: string;
+
+  beforeAll(async () => {
+    h = await startHarness();
+    page = await fetch(`${h.base}/downloads`);
+    html = await page.text();
+  });
+  afterAll(async () => {
+    await h.close();
+  });
+
+  it('is served without credentials, in the website style, under a strict content security policy', async () => {
+    expect(page.status).toBe(200);
+    expect(page.headers.get('content-type')).toMatch(/^text\/html/);
+    const csp = page.headers.get('content-security-policy') ?? '';
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("script-src 'self'");
+    expect(html).toContain('<title>Download n-dexed</title>');
+    expect(html).not.toMatch(/<script>|<style|style="| on[a-z]+="/);
+
+    const assets = [...html.matchAll(/(?:href|src)="(\/static\/[\w-]+\.(?:css|js)\?v=\w+)"/g)].map((m) => m[1]!);
+    expect(assets).toEqual([
+      expect.stringMatching(/^\/static\/site\.css\?/),
+      expect.stringMatching(/^\/static\/downloads\.css\?/),
+      expect.stringMatching(/^\/static\/downloads\.js\?/),
+    ]);
+    for (const asset of assets) {
+      const res = await fetch(h.base + asset);
+      expect(res.status, asset).toBe(200);
+      expect(res.headers.get('cache-control')).toContain('max-age');
+      if (asset.includes('.js')) {
+        const code = await res.text();
+        expect(code).toBe(DOWNLOADS_JS);
+        new vm.Script(code); // throws on a syntax error
+      }
+    }
+    // The same header and footer as the home page.
+    const home = await (await fetch(`${h.base}/`, { headers: { accept: BROWSER } })).text();
+    const header = (doc: string) => doc.slice(doc.indexOf('<header class="nav">'), doc.indexOf('</header>'));
+    expect(header(html)).toBe(header(home).replaceAll('href="#', 'href="/#'));
+    expect(home).toContain('<a href="/downloads">Download</a>');
+  });
+
+  it('has every element its script looks up', () => {
+    const ids = new Set([...html.matchAll(/\sid="([\w-]+)"/g)].map((m) => m[1]));
+    const lookups = [...DOWNLOADS_PAGE_SCRIPT.matchAll(/\$\("([\w-]+)"\)/g)].map((m) => m[1]!);
+    expect(lookups.length).toBeGreaterThan(8);
+    for (const id of lookups) expect(ids, id).toContain(id);
+    for (const os of ['darwin', 'linux', 'windows']) {
+      expect(html).toContain(`<article class="install" data-os="${os}">`);
+      expect(html).toContain(`<span class="file-name" data-os="${os}">`);
+    }
+    // The shared helpers find nothing themselves, so they work on any page that passes its elements in.
+    expect([...DOWNLOAD_HELPERS.matchAll(/\$\(/g)]).toEqual([]);
+    expect(SCRIPT_PARTS.extra.account).toBe(DOWNLOAD_HELPERS);
+  });
+
+  it('links only to places that exist', async () => {
+    const paths = new Set([...html.matchAll(/href="(\/[\w-]*)(?:[?#][^"]*)?"/g)].map((m) => m[1]!));
+    expect([...paths]).toEqual(expect.arrayContaining(['/', '/signup', '/login', '/account', '/docs', '/downloads']));
+    for (const path of paths) {
+      const res = await fetch(h.base + path, { headers: { accept: BROWSER } });
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get('content-type'), path).toMatch(/^text\/html/);
+    }
+  });
+
+  it('is offered on the account page, where sign-up leads', async () => {
+    const account = await (await fetch(`${h.base}/account`)).text();
+    expect(account).toContain('<li id="step-download">');
+    expect(account).toContain('<select id="platform"></select>');
+    expect(account).toContain('<a href="/downloads">');
+  });
+});

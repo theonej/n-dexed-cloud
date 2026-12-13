@@ -52,6 +52,8 @@ jobs:
       CERTIFICATE_ARN: ${{ vars.CERTIFICATE_ARN }}
       SES_REGION: ${{ vars.SES_REGION }}
       SES_CONFIGURATION_SET: ${{ vars.SES_CONFIGURATION_SET }}
+      BINARIES_BUCKET: ${{ vars.BINARIES_BUCKET }}
+      BINARIES_REGION: ${{ vars.BINARIES_REGION }}
       NAT_GATEWAYS: ${{ vars.NAT_GATEWAYS }}
       MIN_TASKS: ${{ vars.MIN_TASKS }}
       MAX_TASKS: ${{ vars.MAX_TASKS }}
@@ -113,6 +115,8 @@ jobs:
           context certificateArn "$CERTIFICATE_ARN"
           context sesRegion "$SES_REGION"
           context sesConfigurationSet "$SES_CONFIGURATION_SET"
+          context binariesBucket "$BINARIES_BUCKET"
+          context binariesRegion "$BINARIES_REGION"
           context natGateways "$NAT_GATEWAYS"
           context minTasks "$MIN_TASKS"
           context maxTasks "$MAX_TASKS"

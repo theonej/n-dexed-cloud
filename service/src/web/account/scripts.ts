@@ -7,6 +7,7 @@
 // forgets it; sessions are signed tokens that expire on their own, and changing
 // the password ends all of them.
 
+import { DOWNLOAD_HELPERS } from '../downloads/helpers.js';
 import type { PageName } from './pages.js';
 
 export const SESSION_KEY = 'ndx-session';
@@ -214,6 +215,9 @@ const LOGIN = `
   const formError = $("form-error");
   clearOnInput([email, password]);
   showToggle($("show"), [password]);
+  // A page of this site that sent the visitor here to log in, such as the download page.
+  const next = new URLSearchParams(location.search).get("next");
+  const destination = next === "/downloads" || next === "/earnings" ? next : "/account";
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -226,7 +230,7 @@ const LOGIN = `
     busy(submit, "Logging in…");
     const r = await api("POST", "/v1/auth/login", { email: email.value, password: password.value });
     if (r.ok && r.body && r.body.session && session.set(r.body.session.token)) {
-      location.assign("/account");
+      location.assign(destination);
       return;
     }
     idle(submit);
@@ -353,6 +357,43 @@ const ACCOUNT = `
     $("copy-key").focus();
   });
 
+  // The download: the latest version, for this computer unless another platform is chosen.
+  async function loadDownloads() {
+    const [r, preferred] = await Promise.all([api("GET", "/v1/downloads", undefined, token), detectPlatform()]);
+    $("download-loading").hidden = true;
+    if (r.status === 401) return signOut();
+    const release = r.ok && r.body ? r.body.releases.find((x) => x.version === r.body.latest) : null;
+    if (!release) {
+      $("download-error").textContent = r.ok ? "No version has been published yet. Check back soon." : downloadTrouble(r);
+      return;
+    }
+    const select = $("platform");
+    fillPlatforms(select, release, preferred);
+    const describe = () => {
+      const file = binaries(release).find((f) => f.platform === select.value);
+      $("download-meta").textContent = file ? "Version " + release.version + " · " + formatSize(file.size) : "";
+    };
+    select.addEventListener("change", describe);
+    describe();
+    $("download").hidden = false;
+
+    $("download-button").addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      if (button.disabled) return;
+      busy(button, "Starting…");
+      $("download-error").textContent = "";
+      const d = await download(token, { platform: select.value, version: release.version });
+      if (d.status === 401) return signOut();
+      if (!d.ok) {
+        idle(button);
+        $("download-error").textContent = downloadTrouble(d);
+        return;
+      }
+      $("step-download").classList.add("done");
+      setTimeout(() => idle(button), 1500);
+    });
+  }
+
   $("copy-key").addEventListener("click", async (event) => {
     const button = event.currentTarget;
     const value = $("key-value");
@@ -370,6 +411,242 @@ const ACCOUNT = `
       $("copy-status").textContent = "API key selected. Copy it with your keyboard.";
     }
     setTimeout(() => (button.textContent = "Copy"), 2000);
+  });
+
+  load();
+  loadDownloads();
+`;
+
+const EARNINGS = `
+  const token = session.get();
+  if (!token) {
+    location.replace("/login?next=/earnings");
+    return;
+  }
+  function signOut() {
+    session.clear();
+    location.replace("/login");
+  }
+  $("logout").addEventListener("click", signOut);
+
+  let data = null;
+  let selected = "";
+  let loadedAt = 0;
+
+  // Amounts arrive as exact decimal strings, and are shown without float arithmetic.
+  const group = (digits) => digits.replace(/\\B(?=(\\d{3})+(?!\\d))/g, ",");
+  /** Decimals an amount needs: its own, without trailing zeros, and at least 2. */
+  const places = (amount) => Math.max(2, (String(amount).split(".")[1] || "").replace(/0+$/, "").length);
+  /** "$1,234.56"; with places given, exactly that many decimals (amounts have at least as many). */
+  function money(amount, decimals) {
+    const [whole, fraction = ""] = String(amount).split(".");
+    const n = decimals ?? places(amount);
+    return "$" + group(whole) + "." + fraction.padEnd(n, "0").slice(0, n);
+  }
+  const count = (n) => group(String(n));
+  const tokens = (n) => count(n) + (n === 1 ? " token" : " tokens");
+  /** "December 2026", or with a style, the month alone: "Dec" (short), "D" (narrow). */
+  function monthName(m, style) {
+    const date = new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)) - 1, 1));
+    const options = style ? { month: style, timeZone: "UTC" } : { month: "long", year: "numeric", timeZone: "UTC" };
+    return date.toLocaleDateString("en-US", options);
+  }
+  const thisMonth = () => new Date().toISOString().slice(0, 7);
+
+  async function load() {
+    const r = await api("GET", "/v1/earnings", undefined, token);
+    if (r.status === 401) return signOut();
+    if (!r.ok || !r.body) {
+      // A failed refresh keeps showing what was loaded before.
+      if (data) return;
+      $("loading").hidden = true;
+      $("load-error").textContent = trouble(r, "Could not load your earnings");
+      return;
+    }
+    data = r.body;
+    loadedAt = Date.now();
+    const months = data.months.map((m) => m.month);
+    if (!months.includes(selected)) selected = months[months.length - 1];
+    $("loading").hidden = true;
+    $("load-error").textContent = "";
+    $("main").hidden = false;
+    render();
+  }
+
+  function render() {
+    const months = data.months;
+    const last = months[months.length - 1];
+    const before = months[months.length - 2];
+    $("this-month").textContent = money(last.earnings);
+    $("this-month-tokens").textContent = tokens(last.totalTokens);
+    $("last-month").textContent = before ? money(before.earnings) : "–";
+    $("last-month-tokens").textContent = before ? tokens(before.totalTokens) : "";
+    $("year").textContent = money(data.totals.earnings);
+    $("year-tokens").textContent = tokens(data.totals.totalTokens);
+    renderChart();
+    renderMonth();
+  }
+
+  /** A round step for about four gridlines up to max dollars. */
+  function niceStep(max) {
+    if (!(max > 0)) return 0.25;
+    const rough = max / 4;
+    const power = Math.pow(10, Math.floor(Math.log10(rough)));
+    const step = [1, 2, 2.5, 5, 10].map((f) => f * power).find((s) => s >= rough);
+    return Math.max(step, 0.01);
+  }
+  const axisMoney = (v) =>
+    v >= 10000
+      ? "$" + new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(v)
+      : "$" + v.toLocaleString("en-US", { minimumFractionDigits: v % 1 ? 2 : 0, maximumFractionDigits: 2 });
+
+  function renderChart() {
+    const months = data.months;
+    // Bar heights are a picture of the amounts; the numbers shown stay exact strings.
+    const values = months.map((m) => Number(m.earnings));
+    const step = niceStep(Math.max(...values));
+    const top = Math.max(step, Math.ceil(Math.max(...values) / step - 1e-9) * step);
+
+    const ticks = $("ticks");
+    ticks.replaceChildren();
+    for (let v = 0; v <= top + step / 2; v += step) {
+      const line = document.createElement("div");
+      line.className = "tick";
+      line.style.bottom = (v / top) * 100 + "%";
+      const label = document.createElement("span");
+      label.textContent = axisMoney(Math.round(v * 100) / 100);
+      line.append(label);
+      ticks.append(line);
+    }
+
+    const columns = $("columns");
+    columns.replaceChildren();
+    months.forEach((m, i) => {
+      const col = document.createElement("button");
+      col.type = "button";
+      col.className = "col";
+      col.dataset.month = m.month;
+      col.setAttribute("aria-label", monthName(m.month) + ": " + money(m.earnings) + ", " + tokens(m.totalTokens));
+      // The selected month's amount, over its bar.
+      const cap = document.createElement("span");
+      cap.className = "cap";
+      cap.textContent = money(m.earnings);
+      const bar = document.createElement("span");
+      bar.className = "bar";
+      bar.style.height = (values[i] / top) * 100 + "%";
+      const label = document.createElement("span");
+      label.className = "col-label";
+      const short = document.createElement("span");
+      short.className = "m3";
+      short.textContent = monthName(m.month, "short");
+      const initial = document.createElement("span");
+      initial.className = "m1";
+      initial.textContent = monthName(m.month, "narrow");
+      label.append(short, initial);
+      col.append(cap, bar, label);
+
+      col.addEventListener("click", () => select(m.month));
+      col.addEventListener("pointerenter", () => showTip(col, m));
+      col.addEventListener("pointerleave", hideTip);
+      col.addEventListener("focus", () => showTip(col, m));
+      col.addEventListener("blur", hideTip);
+      columns.append(col);
+    });
+    markSelected();
+  }
+
+  /** The selected month's column is pressed, and is the one the Tab key reaches. */
+  function markSelected() {
+    for (const col of $("columns").children) {
+      const on = col.dataset.month === selected;
+      col.setAttribute("aria-pressed", String(on));
+      col.tabIndex = on ? 0 : -1;
+    }
+  }
+
+  // Left and right arrows move between months, as in one control.
+  $("columns").addEventListener("keydown", (event) => {
+    const months = data.months.map((m) => m.month);
+    const i = months.indexOf(selected);
+    const next = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: months.length - 1 }[event.key];
+    if (next === undefined || !months[next]) return;
+    event.preventDefault();
+    select(months[next]);
+    $("columns").children[next].focus();
+  });
+
+  function select(month) {
+    selected = month;
+    markSelected();
+    renderMonth();
+  }
+
+  function showTip(col, m) {
+    const tip = $("tip");
+    const value = document.createElement("strong");
+    value.textContent = money(m.earnings);
+    const detail = document.createElement("span");
+    detail.textContent = monthName(m.month) + " · " + tokens(m.totalTokens);
+    tip.replaceChildren(value, detail);
+    tip.hidden = false;
+    const chart = $("chart");
+    const bar = col.querySelector(".bar");
+    const center = col.offsetLeft + col.offsetWidth / 2;
+    const half = tip.offsetWidth / 2;
+    tip.style.left = Math.min(Math.max(center, half), chart.clientWidth - half) + "px";
+    tip.style.bottom = bar.offsetHeight + 10 + "px";
+  }
+  function hideTip() {
+    $("tip").hidden = true;
+  }
+
+  function renderMonth() {
+    const m = data.months.find((x) => x.month === selected);
+    $("month-title").textContent = monthName(m.month);
+    $("month-note").textContent = m.month === thisMonth() ? "So far this month" : "";
+    const rows = $("rows");
+    rows.replaceChildren();
+    // One number of decimals for the whole column, so the amounts line up.
+    const decimals = Math.max(places(m.earnings), ...m.machines.map((x) => places(x.earnings)));
+    for (const machine of m.machines) {
+      const row = document.createElement("tr");
+      const name = document.createElement("th");
+      name.scope = "row";
+      name.textContent = machine.name;
+      if (machine.status === "deleted") {
+        const tag = document.createElement("span");
+        tag.className = "tag";
+        tag.textContent = "deleted";
+        name.append(" ", tag);
+      }
+      row.append(name, cell(count(machine.requests), "num opt"), cell(count(machine.totalTokens), "num"), cell(money(machine.earnings, decimals), "num"));
+      rows.append(row);
+    }
+    $("total-requests").textContent = count(m.requests);
+    $("total-tokens").textContent = count(m.totalTokens);
+    $("total-earned").textContent = money(m.earnings, decimals);
+
+    const empty = m.machines.length === 0;
+    $("month-table").hidden = empty;
+    $("no-machines").hidden = !empty;
+    if (empty) {
+      const ever = data.months.some((x) => x.machines.length > 0);
+      $("no-machines").textContent = ever
+        ? "No machines were connected this month."
+        : "No machines yet. Connect one from your account page to start earning.";
+    }
+  }
+
+  function cell(text, className) {
+    const td = document.createElement("td");
+    td.className = className;
+    td.textContent = text;
+    return td;
+  }
+
+  // Coming back to the tab after a while: fetch the figures again.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && data && Date.now() - loadedAt > 60000) load();
   });
 
   load();
@@ -511,13 +788,17 @@ const BODY: Record<PageName, string> = {
   signup: SIGNUP,
   login: LOGIN,
   account: ACCOUNT,
+  earnings: EARNINGS,
   'verify-email': VERIFY_EMAIL,
   'reset-password': RESET_PASSWORD,
 };
 
+/** Code some pages need besides the shared code: the account page offers n-dexed for download. */
+const EXTRA: Partial<Record<PageName, string>> = { account: DOWNLOAD_HELPERS };
+
 /** The parts each script is made of, for the tests that check them against the pages. */
-export const SCRIPT_PARTS = { common: COMMON, pages: BODY };
+export const SCRIPT_PARTS = { common: COMMON, pages: BODY, extra: EXTRA };
 
 export const PAGE_SCRIPTS = Object.fromEntries(
-  Object.entries(BODY).map(([page, body]) => [page, `"use strict";\n(() => {${COMMON}${body}})();\n`]),
+  Object.entries(BODY).map(([page, body]) => [page, `"use strict";\n(() => {${COMMON}${EXTRA[page as PageName] ?? ''}${body}})();\n`]),
 ) as Record<PageName, string>;

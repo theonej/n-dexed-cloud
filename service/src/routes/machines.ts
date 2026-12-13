@@ -4,7 +4,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requestView, sumBuckets } from '../db/usage.js';
 import { badRequest, conflict, notFound, parse } from '../errors.js';
-import { RegisterInput, UpdateInput, machineView } from '../machines/service.js';
+import { PublishModelsInput, RegisterInput, UpdateInput, machineView } from '../machines/service.js';
 import type { Services } from '../services.js';
 import { dayPeriod, decodeCursor, encodeCursor, sleep } from '../util.js';
 import { requireVerified } from './account.js';
@@ -91,6 +91,15 @@ export function machineRoutes(app: FastifyInstance, s: Services) {
 
   app.post<IdParams>('/v1/machines/:id/check', auth, async (req) => {
     return machineView(await s.machineService.checkNow(accountId(req), req.params.id));
+  });
+
+  // The machine itself says which models it runs, with an API key of its
+  // account: when n-dexed starts, and whenever its models change.
+  app.put<IdParams>('/v1/machines/:id/models', auth, async (req) => {
+    const input = parse(PublishModelsInput, req.body);
+    const machine = await s.machineService.publishModels(accountId(req), req.params.id, input);
+    req.log.info({ machineId: machine.machineId, published: input.models.map((m) => m.id), served: machine.models }, 'models published');
+    return machineView(machine);
   });
 
   // Usage stays readable after a machine is deleted.

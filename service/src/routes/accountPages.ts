@@ -1,5 +1,5 @@
 // The account pages, for people (web/account/pages.ts): /signup, /login,
-// /account, /verify-email and /reset-password, with their stylesheet and
+// /account, /earnings, /verify-email and /reset-password, with their stylesheet and
 // scripts, built once at startup.
 
 import type { FastifyInstance } from 'fastify';
@@ -21,6 +21,7 @@ export function accountPageRoutes(app: FastifyInstance, config: Config) {
         js: js.href,
         verifyHours: config.emailVerificationTtlHours,
         resetMinutes: config.passwordResetTtlMinutes,
+        pricePerToken: config.pricePerTokenUsd,
       }),
     );
   }

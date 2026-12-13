@@ -14,6 +14,7 @@ import { type Mailer, Outbox } from './email/mailer.js';
 import { HealthChecker } from './health/checker.js';
 import { MachineService } from './machines/service.js';
 import { UsageRecorder } from './proxy/recorder.js';
+import type { ReleaseStore } from './releases/store.js';
 import { Scheduler } from './proxy/scheduler.js';
 import { UpstreamClient } from './upstream/client.js';
 
@@ -43,6 +44,8 @@ export interface Services {
   health: HealthChecker;
   recorder: UsageRecorder;
   machineService: MachineService;
+  /** The n-dexed binaries people download; null when no bucket is configured. */
+  releases: ReleaseStore | null;
   limits: {
     signup: RateLimiter;
     login: RateLimiter;
@@ -60,7 +63,14 @@ export interface Services {
   close(): void;
 }
 
-export function createServices(config: Config, db: Db, cipher: SecretCipher, mailer: Mailer, log: FastifyBaseLogger): Services {
+export function createServices(
+  config: Config,
+  db: Db,
+  cipher: SecretCipher,
+  mailer: Mailer,
+  releases: ReleaseStore | null,
+  log: FastifyBaseLogger,
+): Services {
   const accounts = new AccountRepo(db);
   const apiKeys = new ApiKeyRepo(db);
   const machines = new MachineRepo(db);
@@ -113,6 +123,7 @@ export function createServices(config: Config, db: Db, cipher: SecretCipher, mai
     health,
     recorder,
     machineService,
+    releases,
     limits,
     state: { draining: false },
     log,
@@ -125,6 +136,7 @@ export function createServices(config: Config, db: Db, cipher: SecretCipher, mai
       for (const l of Object.values(limits)) l.close();
       upstream.close();
       mailer.close?.();
+      releases?.close();
     },
   };
 }

@@ -39,33 +39,36 @@ const ICONS = {
   key: icon('<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/>'),
 };
 
-export function renderSitePage(o: SiteOptions): string {
+/** The head of a page of the website: its title, description, stylesheets and script. */
+export function siteHead(o: { title: string; description: string; css: string[]; js?: string }): string {
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>n-dexed · Get paid by the token for your idle machine</title>
-<meta name="description" content="${esc(DESCRIPTION)}">
-<meta property="og:type" content="website">
-<meta property="og:title" content="n-dexed: your idle machine, paid by the token">
-<meta property="og:description" content="${esc(DESCRIPTION)}">
+<title>${esc(o.title)}</title>
+<meta name="description" content="${esc(o.description)}">
 <meta name="theme-color" content="#fbfbfa" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#161719" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="${esc(FAVICON)}">
-<link rel="stylesheet" href="${esc(o.css)}">
-</head>
-<body>
-<a class="skip" href="#main">Skip to content</a>
+${o.css.map((href) => `<link rel="stylesheet" href="${esc(href)}">`).join('\n')}${o.js ? `\n<script src="${esc(o.js)}" defer></script>` : ''}`;
+}
+
+/** The bar at the top of every page of the website. Its section links lead to the home page from other pages. */
+export function siteHeader(onHome: boolean): string {
+  const home = onHome ? '' : '/';
+  return `<a class="skip" href="#main">Skip to content</a>
 
 <header class="nav">
 <div class="wrap nav-inner">
 <a class="logo" href="/">${MARK}<span>n-dexed</span></a>
 <nav class="nav-links" aria-label="Sections">
-<a href="#how">How it works</a>
-<a href="#metering">Paid by the token</a>
-<a href="#control">Your control</a>
-<a href="#faq">FAQ</a>
+<a href="${home}#how">How it works</a>
+<a href="${home}#metering">Paid by the token</a>
+<a href="${home}#control">Your control</a>
+<a href="${home}#faq">FAQ</a>
+<a href="/pricing">Pricing</a>
+<a href="/downloads">Download</a>
 <a href="/docs">Docs</a>
 </nav>
 <div class="nav-actions">
@@ -73,7 +76,27 @@ export function renderSitePage(o: SiteOptions): string {
 <a class="btn btn-primary btn-sm" href="/signup">Enroll a machine</a>
 </div>
 </div>
-</header>
+</header>`;
+}
+
+export function siteFooter(year: number): string {
+  return `<footer class="footer">
+<div class="wrap footer-inner">
+<a class="logo" href="/">${MARK}<span>n-dexed</span></a>
+<nav aria-label="Footer"><a href="/pricing">Pricing</a><a href="/downloads">Download</a><a href="/docs">API reference</a><a href="/signup">Sign up</a><a href="/login">Log in</a></nav>
+<span class="copyright">© ${year} n-dexed</span>
+</div>
+</footer>`;
+}
+
+export function renderSitePage(o: SiteOptions): string {
+  return `${siteHead({ title: 'n-dexed · Get paid by the token for your idle machine', description: DESCRIPTION, css: [o.css] })}
+<meta property="og:type" content="website">
+<meta property="og:title" content="n-dexed: your idle machine, paid by the token">
+<meta property="og:description" content="${esc(DESCRIPTION)}">
+</head>
+<body>
+${siteHeader(true)}
 
 <main id="main">
 <section class="hero">
@@ -273,13 +296,7 @@ export function renderSitePage(o: SiteOptions): string {
 </section>
 </main>
 
-<footer class="footer">
-<div class="wrap footer-inner">
-<a class="logo" href="/">${MARK}<span>n-dexed</span></a>
-<nav aria-label="Footer"><a href="/docs">API reference</a><a href="/signup">Sign up</a><a href="/login">Log in</a></nav>
-<span class="copyright">© ${o.year} n-dexed</span>
-</div>
-</footer>
+${siteFooter(o.year)}
 </body>
 </html>
 `;

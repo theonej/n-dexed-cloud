@@ -98,6 +98,18 @@ export const MachineStatus = z.enum(['pending', 'online', 'offline', 'deleted'])
     'offline: failed two checks in a row, or failed a request; checked again with back-off. deleted: removed.',
 });
 
+export const PublishedModel = z.strictObject({
+  id: z.string().meta({ examples: ['qwen2.5-0.5b'] }),
+  parameters: z.number().int().nullable().meta({ description: 'Parameter count, as the machine gave it.', examples: [494032768] }),
+  contextLength: z.number().int().nullable().meta({ description: 'In tokens, as the machine gave it.', examples: [32768] }),
+  quantization: z.string().nullable().meta({ examples: ['Q8_0'] }),
+  confirmed: z.boolean().meta({
+    description:
+      'Whether the machine served this model at its last successful check. Requests for a model go only to ' +
+      'machines that served it, whatever they publish.',
+  }),
+});
+
 export const Machine = z.strictObject({
   id: z.string().meta({ examples: ['mach_3f9c0a1b7d2e4c5f6a7b'] }),
   object: z.literal('machine'),
@@ -107,9 +119,16 @@ export const Machine = z.strictObject({
   status: MachineStatus,
   busy: z.boolean().meta({ description: 'Whether a request holds the machine right now.', examples: [false] }),
   models: z.array(z.string()).meta({
-    description: 'Models the machine reported at its last successful check.',
+    description: 'Models the machine reported at its last successful check. Requests are routed by this list.',
     examples: [['qwen2.5-0.5b']],
   }),
+  published: z
+    .strictObject({
+      publishedAt: timestamp,
+      models: z.array(PublishedModel),
+    })
+    .nullable()
+    .meta({ description: 'The models the machine last published about itself, with their details. `null`: it never has.' }),
   auth: z.strictObject({
     type: z.enum(['mtls', 'bearer']),
     caCert: Certificate.nullable().meta({ description: 'The authority trusted for the machine\'s certificate. `null`: public authorities.' }),
@@ -238,6 +257,53 @@ export const AccountUsage = z.strictObject({
   }),
 });
 
+// ---- earnings ----
+
+const month = z.string().meta({ examples: ['2026-12'] });
+const dollars = z
+  .string()
+  .regex(/^\d+\.\d{2,12}$/)
+  .meta({
+    description:
+      'US dollars, as a decimal string: the tokens times the price per token, exactly. It has as many decimals as the price, and at least 2.',
+    examples: ['12.3456'],
+  });
+const price = z.string().regex(/^\d+(\.\d+)?$/).meta({ description: 'US dollars per token, as a decimal string.', examples: ['0.0001'] });
+const earned = {
+  requests: count,
+  promptTokens: count,
+  completionTokens: count,
+  totalTokens: count.meta({ description: 'Prompt and completion tokens: every one earns the price.' }),
+  earnings: dollars,
+};
+
+export const MachineEarnings = z.strictObject({
+  machineId: z.string(),
+  name: z.string(),
+  status: MachineStatus,
+  ...earned,
+});
+
+export const MonthEarnings = z.strictObject({
+  month,
+  pricePerToken: price.meta({ description: "The price this month's tokens are counted at." }),
+  ...earned,
+  machines: z.array(MachineEarnings).meta({
+    description:
+      'Highest earnings first: each machine that served requests in the month, and each other machine that existed then and is not deleted.',
+  }),
+});
+
+export const Earnings = z.strictObject({
+  object: z.literal('earnings'),
+  currency: z.literal('usd'),
+  pricePerToken: price.meta({ description: 'The price per token now.' }),
+  from: month,
+  to: month,
+  totals: z.strictObject(earned),
+  months: z.array(MonthEarnings).meta({ description: 'Every month of the range, oldest first, including those without requests.' }),
+});
+
 // ---- inference ----
 
 export const Model = z.strictObject({
@@ -349,6 +415,49 @@ export const CompletionRequest = z.looseObject({
   prompt: z.union([z.string(), z.array(z.string()).length(1)]).meta({ description: 'A string, or an array holding one string.' }),
 });
 
+// ---- downloads ----
+
+const sha256 = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/)
+  .nullable()
+  .meta({ description: 'SHA-256 of the file, in hex. Given for the latest version; for others, see its checksums file.' });
+
+export const ReleaseFile = z.strictObject({
+  name: z.string().meta({ description: 'The file name.', examples: ['n-dexed-0.1.1-darwin-arm64'] }),
+  path: z.string().meta({ description: 'Names the file to `GET /v1/downloads/link`.', examples: ['0.1.1/n-dexed-0.1.1-darwin-arm64'] }),
+  kind: z.enum(['binary', 'checksums']).meta({ description: '`binary`: the program. `checksums`: SHA256SUMS of the version.' }),
+  platform: z
+    .string()
+    .nullable()
+    .meta({ description: 'For a binary, its operating system and CPU as `os-arch`.', examples: ['darwin-arm64'] }),
+  label: z.string().meta({ description: 'For people.', examples: ['macOS (Apple Silicon)'] }),
+  size: count.meta({ description: 'Bytes.' }),
+  sha256,
+});
+
+export const Release = z.strictObject({
+  version: z.string().meta({ examples: ['0.1.1'] }),
+  published: timestamp.meta({ description: 'When the version was complete.' }),
+  files: z.array(ReleaseFile).meta({ description: 'The binaries, in platform order, then the checksums.' }),
+});
+
+export const ReleaseCatalog = z.strictObject({
+  latest: z.string().nullable().meta({ description: 'The newest version; null before the first is published.', examples: ['0.1.1'] }),
+  releases: z.array(Release).meta({ description: 'Newest first.' }),
+});
+
+export const DownloadLink = z.strictObject({
+  url: z.string().meta({ description: 'Downloads the file. It needs no credentials, and works until `expiresAt`.' }),
+  expiresAt: timestamp,
+  version: z.string().meta({ examples: ['0.1.1'] }),
+  name: z.string().meta({ description: 'The name the file is saved under.', examples: ['n-dexed-0.1.1-darwin-arm64'] }),
+  path: z.string().meta({ examples: ['0.1.1/n-dexed-0.1.1-darwin-arm64'] }),
+  platform: z.string().nullable().meta({ examples: ['darwin-arm64'] }),
+  size: count.meta({ description: 'Bytes.' }),
+  sha256,
+});
+
 // ---- service ----
 
 export const Health = z.strictObject({
@@ -361,6 +470,8 @@ export const ServiceInfo = z.strictObject({
   docs: z.string().meta({ examples: ['/docs'] }),
   signup: z.string().meta({ description: 'The sign-up page.', examples: ['/signup'] }),
   login: z.string().meta({ description: 'The log-in page.', examples: ['/login'] }),
+  downloads: z.string().meta({ description: 'The download page.', examples: ['/downloads'] }),
+  pricing: z.string().meta({ description: 'The pricing page.', examples: ['/pricing'] }),
   openapi: z.string().meta({ examples: ['/docs/json'] }),
   endpoints: z.record(z.string(), z.array(z.string())),
 });

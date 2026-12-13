@@ -353,13 +353,13 @@ ${[
 
 /* FAQ */
 .faq { border-top: 1px solid var(--line); }
-details { border-bottom: 1px solid var(--line); }
-summary { position: relative; padding: 22px 44px 22px 0; cursor: pointer; font-size: 17px; font-weight: 600; list-style: none; }
-summary::-webkit-details-marker { display: none; }
-summary::after { content: "+"; position: absolute; top: 50%; right: 6px; color: var(--faint); font-size: 24px; font-weight: 400; line-height: 1; transform: translateY(-50%); transition: transform 0.2s ease; }
-details[open] summary::after { transform: translateY(-50%) rotate(45deg); }
-summary:hover { color: var(--accent); }
-details p { max-width: 46rem; margin: -4px 0 24px; color: var(--muted); }
+.faq details { border-bottom: 1px solid var(--line); }
+.faq summary { position: relative; padding: 22px 44px 22px 0; cursor: pointer; font-size: 17px; font-weight: 600; list-style: none; }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after { content: "+"; position: absolute; top: 50%; right: 6px; color: var(--faint); font-size: 24px; font-weight: 400; line-height: 1; transform: translateY(-50%); transition: transform 0.2s ease; }
+.faq details[open] summary::after { transform: translateY(-50%) rotate(45deg); }
+.faq summary:hover { color: var(--accent); }
+.faq details p { max-width: 46rem; margin: -4px 0 24px; color: var(--muted); }
 
 /* Closing call to action */
 .final { padding: 112px 0; }

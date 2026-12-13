@@ -3,6 +3,7 @@ import { loadConfig } from './config.js';
 import { KmsCipher, LocalCipher } from './crypto/cipher.js';
 import { createDb } from './db/client.js';
 import { SesMailer } from './email/mailer.js';
+import { ReleaseStore, S3ReleaseSource } from './releases/store.js';
 
 const config = loadConfig();
 if (!config.emailFrom) throw new Error('EMAIL_FROM is required: verification and password-reset emails are sent from it, through SES');
@@ -14,7 +15,16 @@ const mailer = new SesMailer({
   region: config.sesRegion ?? config.awsRegion,
   configurationSet: config.sesConfigurationSet,
 });
-const { app, services } = buildApp({ config, db, cipher, mailer });
+const { app, services } = buildApp({ config, db, cipher, mailer, releases: releaseStore() });
+
+/** The binaries people download, from BINARIES_BUCKET; without it, downloads are off. */
+function releaseStore(): ReleaseStore | null {
+  if (!config.binariesBucket) return null;
+  return new ReleaseStore(new S3ReleaseSource(config.binariesBucket, config.binariesRegion ?? config.awsRegion), {
+    linkTtlSeconds: config.downloadLinkTtlSeconds,
+    onError: (err) => app.log.warn({ err }, 'could not read the binaries bucket'),
+  });
+}
 
 await app.listen({ port: config.port, host: config.host });
 if (config.healthCheckEnabled) services.health.start();

@@ -16,6 +16,20 @@ export interface MachineAuth {
   clientCert?: string;
 }
 
+/**
+ * A model as the machine itself describes it (PUT /v1/machines/{id}/models).
+ * Nothing here is verified: requests are routed by Machine.models, what the
+ * control plane finds on the machine.
+ */
+export interface PublishedModel {
+  id: string;
+  /** Parameter count, as the machine counts it from the model file. */
+  parameters?: number;
+  contextLength?: number;
+  /** Main weight type, such as Q4_K_M or F16. */
+  quantization?: string;
+}
+
 /** Decrypted form of Machine.encryptedSecret. */
 export interface MachineSecret {
   apiKey?: string;
@@ -39,6 +53,9 @@ export interface Machine {
   enabled: boolean;
   /** Models the machine reported at its last successful health check. */
   models: string[];
+  /** The models the machine last published, replaced as a whole each time. */
+  publishedModels?: PublishedModel[];
+  modelsPublishedAt?: string;
   lastCheckedAt?: string;
   lastOnlineAt?: string;
   lastError?: string;
@@ -62,7 +79,7 @@ export interface Machine {
 
 const MACHINE_ATTRS = [
   'machineId', 'accountId', 'name', 'endpoint', 'auth', 'encryptedSecret', 'credentialVersion', 'status', 'enabled',
-  'models', 'lastCheckedAt', 'lastOnlineAt', 'lastError', 'consecutiveFailures', 'leaseId', 'leaseExpiresAt',
+  'models', 'publishedModels', 'modelsPublishedAt', 'lastCheckedAt', 'lastOnlineAt', 'lastError', 'consecutiveFailures', 'leaseId', 'leaseExpiresAt',
   'lastLeasedAt', 'totalRequests', 'totalPromptTokens', 'totalCompletionTokens', 'totalTokens', 'lastUsedAt',
   'createdAt', 'updatedAt', 'deletedAt',
 ] as const;
