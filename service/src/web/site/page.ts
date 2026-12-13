@@ -1,6 +1,11 @@
 // The website at /, for people deciding whether to enroll a machine in the
-// n-dexed network: what they get (paid by the token for idle time), how it
-// works, what stays in their control, and what they need.
+// n-dexed network: what they get (paid by the token for idle time), how the
+// server is sealed off from the rest of their computer, how it works, what
+// stays in their control, and what they need.
+//
+// The privacy section describes the sandbox that n-dexed's serve command
+// runs in (internal/sandbox in the n-dexed repository): keep it to what the
+// sandbox enforces on every platform it runs on.
 //
 // No script: the page is plain HTML, and its motion is CSS only, so it works
 // under the strict content security policy of every page (routes/pages.ts).
@@ -68,9 +73,9 @@ export function siteHeader(onHome: boolean): string {
 <div class="wrap nav-inner">
 <a class="logo" href="/">${MARK}<span>n-dexed</span></a>
 <nav class="nav-links" aria-label="Sections">
+<a class="nav-home" href="${home}#privacy">Privacy</a>
 <a class="nav-home" href="${home}#how">How it works</a>
 <a class="nav-home" href="${home}#metering">Paid by the token</a>
-<a class="nav-home" href="${home}#control">Your control</a>
 <a class="nav-home" href="${home}#faq">FAQ</a>
 <a href="/models">Models</a>
 <a href="/pricing">Pricing</a>
@@ -143,8 +148,41 @@ ${siteHeader(true)}
 <div class="wrap facts-grid">
 <div><strong>Idle time only</strong><span>One request at a time, and only when your machine is free.</span></div>
 <div><strong>Metered per token</strong><span>Prompt and completion tokens, recorded for every request.</span></div>
-<div><strong>Mutual TLS</strong><span>Only the network's own certificate can reach your server.</span></div>
+<div><strong>Sandboxed</strong><span>Your operating system keeps the server out of your files.</span></div>
 <div><strong>Leave any time</strong><span>One command removes your machine and revokes its access.</span></div>
+</div>
+</section>
+
+<section id="privacy" class="section alt privacy">
+<div class="wrap split">
+<div>
+<p class="kicker">Privacy</p>
+<h2>Sealed off from everything else on your computer</h2>
+<p>${keepName('The n-dexed server, the part that takes requests and runs the model, works inside a sandbox that your operating system enforces. It has its own folder, and nothing else: no request, model or bug can make it open your files.')}</p>
+<ul class="checks">
+<li><strong>Its own folder, and no other.</strong> It reads and writes <code>~/.n-dexed</code>, where its model, certificates and settings live. It can't open, read, list or change any other file: not your documents, photos, email or browser data.</li>
+<li><strong>Enforced by the operating system.</strong> The macOS sandbox or Linux's Landlock blocks everything else for the whole server and anything it starts. Nothing inside the sandbox can lift it.</li>
+<li><strong>No other programs.</strong> It can't start programs, or reach your keychain or keyring, SSH agents or the system's message bus.</li>
+<li><strong>Checked before it serves.</strong> The server first makes sure it can't see your home folder. If the sandbox isn't in place, it doesn't serve.</li>
+<li><strong>Requests carry only text.</strong> A request asks the model to write. There is no way to ask for a file, and the model has no tools.</li>
+</ul>
+</div>
+<figure class="vault" aria-labelledby="vault-caption">
+<div class="vault-host">
+<p class="vault-label">Your computer</p>
+<div class="vault-box">
+<p class="vault-title">${MARK}<span>n-dexed server</span><span class="vault-tag">sandbox</span></p>
+<ul class="vault-in" aria-label="What the server can use">
+<li>Model</li><li><code>~/.n-dexed</code></li><li>Network</li><li>GPU</li>
+</ul>
+</div>
+<ul class="vault-out" aria-label="Out of the server's reach">
+<li>${ICONS.lock}Documents</li><li>${ICONS.lock}Photos</li><li>${ICONS.lock}Downloads</li>
+<li>${ICONS.lock}Email</li><li>${ICONS.lock}Browser data</li><li>${ICONS.lock}Passwords</li>
+</ul>
+</div>
+<figcaption id="vault-caption">The server can use only what's inside the sandbox. The rest of your computer is out of its reach.</figcaption>
+</figure>
 </div>
 </section>
 
@@ -281,6 +319,7 @@ ${siteHeader(true)}
 <details><summary>Can I still use my computer?</summary><p>Yes. Your machine serves one request at a time, and only when it's free. A request does use the GPU or CPU while it runs, so you may notice it during heavy work. Stop the server whenever you want the machine to yourself.</p></details>
 <details><summary>How are tokens counted?</summary><p>From the usage each response reports: prompt tokens, which the request sent, and completion tokens, which your machine generated. If a client disconnects partway through a stream, the completion is estimated from what was already streamed, and the record is marked as estimated.</p></details>
 <details><summary>How and when do I get paid?</summary>${keepName(`<p>Earnings follow the tokens your machines serve: you get ${OWNER_SHARE_PERCENT}% of what customers pay for each request your machines serve, and n-dexed keeps ${NETWORK_FEE_PERCENT}% as its fee, as the <a href="/terms#fee">terms of service</a> set out. n-dexed is in early access: when and how payouts are made will be published before they begin.</p>`)}</details>
+<details><summary>Can n-dexed see my files?</summary>${keepName('<p>No. The n-dexed server runs in a sandbox that your operating system enforces: it can read and write its own folder, <code>~/.n-dexed</code>, and no other file, and it can\'t start other programs. It checks that the sandbox is in place before it serves, and won\'t serve without it.</p>')}</details>
 <details><summary>Is it safe to open a port on my network?</summary><p>Your server accepts only connections that present a certificate it issued, so nobody else can use it. You can also limit the port to the network's fixed addresses. The installer never takes over a port that another device already forwards.</p></details>
 <details><summary>Which models can my machine serve?</summary><p>Open-weight models in GGUF format, including Llama 3.2, Qwen 2.5, Qwen 3, SmolLM2 and TinyLlama. The installer measures your hardware and recommends one.</p></details>
 <details><summary>Can I leave the network?</summary><p>Any time. <code>n-dexed cloud deregister</code> removes your machine and revokes the network's certificate, which ends its access at once.</p></details>
