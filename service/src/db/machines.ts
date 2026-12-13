@@ -1,6 +1,6 @@
 import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { nowIso } from '../util.js';
-import { type Db, batchDelete, isConditionFailed, queryAll } from './client.js';
+import { type Db, batchDelete, batchGet, isConditionFailed, queryAll } from './client.js';
 import { GSI1, GSI2, HEALTH_PARTITION, key, pk } from './table.js';
 import { buildUpdate, withCondition } from './update.js';
 
@@ -130,6 +130,21 @@ export class MachineRepo {
     });
     const machines = items.map(toMachine);
     return opts.includeDeleted ? machines : machines.filter((m) => m.status !== 'deleted');
+  }
+
+  /**
+   * Every enabled machine of every account: GSI2 (sparse, keys only) has
+   * exactly those, then the items themselves. For network-wide figures; it
+   * reads the whole fleet, so callers cache what they make of it.
+   */
+  async listEnabled(): Promise<Machine[]> {
+    const keys = await queryAll<{ PK: string; SK: string }>(this.db, {
+      IndexName: GSI2,
+      KeyConditionExpression: 'GSI2PK = :pk',
+      ExpressionAttributeValues: { ':pk': HEALTH_PARTITION },
+    });
+    const items = await batchGet<Record<string, unknown>>(this.db, keys.map((k) => ({ PK: k.PK, SK: k.SK })));
+    return items.map(toMachine).filter((m) => m.enabled && m.status !== 'deleted');
   }
 
   /**

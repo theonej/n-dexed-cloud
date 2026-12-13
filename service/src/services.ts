@@ -13,6 +13,7 @@ import { UsageRepo } from './db/usage.js';
 import { type Mailer, Outbox } from './email/mailer.js';
 import { HealthChecker } from './health/checker.js';
 import { MachineService } from './machines/service.js';
+import { NetworkModels } from './network/models.js';
 import { UsageRecorder } from './proxy/recorder.js';
 import type { ReleaseStore } from './releases/store.js';
 import { Scheduler } from './proxy/scheduler.js';
@@ -44,6 +45,8 @@ export interface Services {
   health: HealthChecker;
   recorder: UsageRecorder;
   machineService: MachineService;
+  /** Network-wide figures for the public models page. */
+  networkModels: NetworkModels;
   /** The n-dexed binaries people download; null when no bucket is configured. */
   releases: ReleaseStore | null;
   limits: {
@@ -97,6 +100,7 @@ export function createServices(
   );
   const recorder = new UsageRecorder(usage, log);
   const machineService = new MachineService(machines, cipher, upstream, health, config);
+  const networkModels = new NetworkModels(machines, usage, config.networkStatsCacheSeconds * 1000, log);
   const limits = {
     signup: new RateLimiter(config.signupsPerHourPerIp, 60 * 60_000),
     login: new RateLimiter(config.loginsPerMinutePerIp, 60_000),
@@ -123,6 +127,7 @@ export function createServices(
     health,
     recorder,
     machineService,
+    networkModels,
     releases,
     limits,
     state: { draining: false },

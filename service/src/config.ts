@@ -91,6 +91,9 @@ export interface Config {
 
   /** What machines earn per token they serve, prompt and completion alike: US dollars as a decimal string, such as "0.0001". */
   pricePerTokenUsd: string;
+
+  /** How long each task keeps the network figures of the public /models page before taking them again. */
+  networkStatsCacheSeconds: number;
 }
 
 type Env = Record<string, string | undefined>;
@@ -150,6 +153,7 @@ export function loadConfig(env: Env = process.env): Config {
     binariesRegion: optional(env, 'BINARIES_REGION'),
     downloadLinkTtlSeconds: int(env, 'DOWNLOAD_LINK_TTL_SECONDS', 300),
     pricePerTokenUsd: price(env, 'PRICE_PER_TOKEN_USD', '0.0001'),
+    networkStatsCacheSeconds: int(env, 'NETWORK_STATS_CACHE_SECONDS', 60),
   };
 }
 

@@ -472,6 +472,7 @@ export const ServiceInfo = z.strictObject({
   login: z.string().meta({ description: 'The log-in page.', examples: ['/login'] }),
   downloads: z.string().meta({ description: 'The download page.', examples: ['/downloads'] }),
   pricing: z.string().meta({ description: 'The pricing page.', examples: ['/pricing'] }),
+  models: z.string().meta({ description: 'The models running on the network, with their servers and token capacity.', examples: ['/models'] }),
   openapi: z.string().meta({ examples: ['/docs/json'] }),
   endpoints: z.record(z.string(), z.array(z.string())),
 });

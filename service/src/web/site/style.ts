@@ -46,6 +46,8 @@ p { text-wrap: pretty; }
 
 .skip { position: absolute; top: -60px; left: 12px; z-index: 100; padding: 8px 14px; color: var(--bg); background: var(--text); border-radius: 8px; }
 .skip:focus { top: 12px; }
+/* Read by screen readers, not shown. */
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Logo */
 .logo { display: inline-flex; align-items: center; gap: 9px; color: var(--text); font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }
@@ -228,6 +230,11 @@ h2 { margin: 0 0 18px; font-size: clamp(1.85rem, 3.4vw, 2.6rem); font-weight: 72
 h3 { margin: 0 0 8px; font-size: 18px; font-weight: 650; letter-spacing: -0.015em; }
 .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 72px; align-items: center; }
 .split.top { align-items: start; }
+/* Three cards of explanation (the pricing and models pages). */
+.facts-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.facts-list article { padding: 26px; background: var(--surface); border: 1px solid var(--edge); border-radius: 18px; }
+.facts-list p { margin: 0; color: var(--muted); font-size: 15px; }
+.facts-list strong { color: var(--text); font-variant-numeric: tabular-nums; }
 
 /* Steps */
 .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; margin: 0; padding: 0; list-style: none; }
@@ -418,11 +425,15 @@ ${[
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
+/* Too narrow for every link of the header: the home page's section links go first. */
+@media (max-width: 1180px) {
+  .nav-home { display: none; }
+}
 @media (max-width: 960px) {
   .nav-links { display: none; }
   .hero { padding: 56px 0 72px; }
   .hero-grid, .split { grid-template-columns: minmax(0, 1fr); gap: 48px; }
-  .steps, .features { grid-template-columns: minmax(0, 1fr); }
+  .steps, .features, .facts-list { grid-template-columns: minmax(0, 1fr); }
   .facts-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .facts-grid > div:nth-child(odd) { border-left: 0; padding-left: 0; }
   .facts-grid > div:nth-child(n + 3) { border-top: 1px solid var(--line); }

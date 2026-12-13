@@ -54,7 +54,11 @@ export function siteHead(o: { title: string; description: string; css: string[];
 ${o.css.map((href) => `<link rel="stylesheet" href="${esc(href)}">`).join('\n')}${o.js ? `\n<script src="${esc(o.js)}" defer></script>` : ''}`;
 }
 
-/** The bar at the top of every page of the website. Its section links lead to the home page from other pages. */
+/**
+ * The bar at the top of every page of the website. Its section links (nav-home)
+ * lead to the home page from other pages; where the bar is too narrow for every
+ * link, they give way to the links to other pages.
+ */
 export function siteHeader(onHome: boolean): string {
   const home = onHome ? '' : '/';
   return `<a class="skip" href="#main">Skip to content</a>
@@ -63,10 +67,11 @@ export function siteHeader(onHome: boolean): string {
 <div class="wrap nav-inner">
 <a class="logo" href="/">${MARK}<span>n-dexed</span></a>
 <nav class="nav-links" aria-label="Sections">
-<a href="${home}#how">How it works</a>
-<a href="${home}#metering">Paid by the token</a>
-<a href="${home}#control">Your control</a>
-<a href="${home}#faq">FAQ</a>
+<a class="nav-home" href="${home}#how">How it works</a>
+<a class="nav-home" href="${home}#metering">Paid by the token</a>
+<a class="nav-home" href="${home}#control">Your control</a>
+<a class="nav-home" href="${home}#faq">FAQ</a>
+<a href="/models">Models</a>
 <a href="/pricing">Pricing</a>
 <a href="/downloads">Download</a>
 <a href="/docs">Docs</a>
@@ -83,7 +88,7 @@ export function siteFooter(year: number): string {
   return `<footer class="footer">
 <div class="wrap footer-inner">
 <a class="logo" href="/">${MARK}<span>n-dexed</span></a>
-<nav aria-label="Footer"><a href="/pricing">Pricing</a><a href="/downloads">Download</a><a href="/docs">API reference</a><a href="/signup">Sign up</a><a href="/login">Log in</a></nav>
+<nav aria-label="Footer"><a href="/models">Models</a><a href="/pricing">Pricing</a><a href="/downloads">Download</a><a href="/docs">API reference</a><a href="/signup">Sign up</a><a href="/login">Log in</a></nav>
 <span class="copyright">© ${year} n-dexed</span>
 </div>
 </footer>`;

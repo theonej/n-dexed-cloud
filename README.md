@@ -89,6 +89,8 @@ The full reference is served by the API itself: a single page at **`/docs`**, re
 
 Anthropic's prices were taken from its pricing page on December 12, 2026; `rates.ts` holds them, the discount and the date the page quotes, and the tests check every tier is exactly 90% of its benchmark. Prices are kept in millionths of a dollar so they stay exact. Nothing bills these prices yet: the page states them, and the API records the tokens they would apply to.
 
+**`/models`** shows what the whole network is running, to anyone, without a sign-in ([service/src/network/models.ts](service/src/network/models.ts), [service/src/web/models/](service/src/web/models/)). For each model that machines published with `PUT /v1/machines/:id/models`, it shows how many servers run it and its token capacity. A server counts for a model only while it is enabled and online and its last health check found that model on it, so a model a server only claims to run is left out. Capacity is generation speed. A server's speed is its completion tokens over the past 7 days divided by the time it spent on requests; a server serves one request at a time, so the speeds of a model's servers add up. The daily figure is that speed kept up for 24 hours. The time includes reading prompts, so the figures run a little under pure generation speed. A server that generated fewer than 1,000 tokens in the week is not measured yet, and the page says how many of a model's servers its figure comes from. The page names no machines or accounts. Each task works the figures out at most once every `NETWORK_STATS_CACHE_SECONDS`: it reads every enabled machine, then the last 7 daily totals of each one running a model. If that fails, the last figures are served, or a `503` page if there are none yet.
+
 People use the account pages ([service/src/web/account/](service/src/web/account/)), which call the same API:
 
 - **`/signup`**: an email address, a password (at least 10 characters) and its confirmation. Each problem is shown beside its field.
@@ -142,6 +144,7 @@ Send a session token or an API key as `Authorization: Bearer <token>`. Errors us
 | `GET /signup`, `/login`, `/account`, `/earnings`, `/verify-email`, `/reset-password` | none | Account pages. |
 | `GET /downloads` | none | Download page. The downloads themselves need a sign-in. |
 | `GET /pricing` | none | Pricing page. |
+| `GET /models` | none | The models running on the network, with each one's servers and token capacity. |
 
 OpenAI SDKs work unchanged:
 
@@ -158,7 +161,7 @@ Requires Node 24 or newer. No AWS account is needed: `npm run dev` runs an in-pr
 ```sh
 cd service
 npm install
-npm test                 # 178 tests: unit, HTTP API, proxying, multi-task leasing, mTLS, docs, account pages, website, downloads, earnings, pricing, published models, email links, usage reports
+npm test                 # 190 tests: unit, HTTP API, proxying, multi-task leasing, mTLS, docs, account pages, website, downloads, earnings, pricing, published models, models page, email links, usage reports
 npm run dev              # http://127.0.0.1:8080 (website at /, docs at /docs, sign-up at /signup), accepts local http:// machines
 ```
 
@@ -252,6 +255,7 @@ The service reads its configuration from the environment ([service/src/config.ts
 | `BINARIES_BUCKET`, `BINARIES_REGION` | none, `AWS_REGION` | The bucket of n-dexed binaries. Without it, downloads are off and their endpoints return `503`. |
 | `DOWNLOAD_LINK_TTL_SECONDS` | 300 | How long a download link works. |
 | `PRICE_PER_TOKEN_USD` | 0.0001 | What a machine earns per token it serves, in dollars, as a decimal (up to 12 places). Earnings are worked out from the daily totals when asked for, so a new price applies to past months too. |
+| `NETWORK_STATS_CACHE_SECONDS` | 60 | How long each task reuses the figures on `/models` before working them out again. |
 | `TRUST_PROXY_HOPS` | 0 (1 on AWS) | Trusted `X-Forwarded-For` hops, for client IPs. |
 | `QUEUE_TIMEOUT_MS` | 30000 | Longest wait for an idle machine. |
 | `LEASE_TTL_MS` | 60000 | How long an abandoned lease blocks its machine. |
@@ -275,5 +279,5 @@ The service reads its configuration from the environment ([service/src/config.ts
 - **Logging out forgets the session in that browser tab only.** Sessions are signed tokens that expire on their own; changing the password ends all of them.
 - **Long non-streaming requests.** A non-streaming request sends nothing until generation ends, so it must finish within the ALB idle timeout (900 s, configurable up to 4000 s). Streams have no such limit.
 - **Waiting requests are not served in order.** They poll with backoff, plus an instant wake-up when a lease is released on the same task, so there is no strict first-in-first-out order across tasks.
-- **Very large fleets.** The health-check index (GSI2) uses one partition key. For tens of thousands of machines, shard it (`HEALTH#0`…`HEALTH#9`).
+- **Very large fleets.** The health-check index (GSI2) uses one partition key. For tens of thousands of machines, shard it (`HEALTH#0`…`HEALTH#9`). At that size the `/models` page, which reads every enabled machine once a minute per task, should read totals kept up to date by the health checks instead.
 - **Usage on disconnect.** When the client disconnects, prompt tokens are unknown until someone reports them with `POST /v1/requests/:id/usage`. n-dexed logs them, but does not report them itself yet; a small change there, or a sidecar reading its log, could call the endpoint with the `x-request-id` it receives.

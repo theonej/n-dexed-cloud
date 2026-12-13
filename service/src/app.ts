@@ -75,7 +75,7 @@ export function buildApp(opts: BuildOptions) {
     return { status: 'ok', activeLeases: services.scheduler.activeLeases };
   });
 
-  // The website for browsers (/, /downloads and /pricing); for programs, the service information.
+  // The website for browsers (/, /downloads, /pricing and /models); for programs, the service information.
   siteRoutes(app, config, {
     name: 'n-dexed cloud control plane',
     docs: '/docs',
@@ -83,6 +83,7 @@ export function buildApp(opts: BuildOptions) {
     login: '/login',
     downloads: '/downloads',
     pricing: '/pricing',
+    models: '/models',
     openapi: '/docs/json',
     endpoints: {
       auth: [
@@ -116,7 +117,7 @@ export function buildApp(opts: BuildOptions) {
       inference: ['POST /v1/chat/completions', 'POST /v1/completions', 'GET /v1/models'],
       downloads: ['GET /v1/downloads', 'GET /v1/downloads/link'],
     },
-  });
+  }, services.networkModels);
 
   accountRoutes(app, services);
   machineRoutes(app, services);

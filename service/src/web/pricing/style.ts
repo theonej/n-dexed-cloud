@@ -2,7 +2,6 @@
 // stylesheet, and uses its colours, sections and buttons.
 
 export const PRICING_CSS = `
-.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .price-hero { padding: 72px 0 40px; }
 .price-hero h1 { margin: 0 0 18px; }
 .price-hero .lede { max-width: 40rem; margin-bottom: 0; }
@@ -37,11 +36,6 @@ export const PRICING_CSS = `
   .vs { margin: 0; align-self: start; }
 }
 
-.facts-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
-.facts-list article { padding: 26px; background: var(--surface); border: 1px solid var(--edge); border-radius: 18px; }
-.facts-list p { margin: 0; color: var(--muted); font-size: 15px; }
-.facts-list strong { color: var(--text); font-variant-numeric: tabular-nums; }
-
 .price-end { text-align: center; }
 .price-end .lede { margin: 0 auto 28px; }
 .price-end .cta { justify-content: center; }
@@ -50,7 +44,6 @@ export const PRICING_CSS = `
   .tiers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 960px) {
-  .facts-list { grid-template-columns: minmax(0, 1fr); }
   .price-tiers { padding-bottom: 72px; }
 }
 @media (max-width: 560px) {
