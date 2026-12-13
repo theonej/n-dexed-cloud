@@ -291,16 +291,14 @@ describe('the download page', () => {
     const lookups = [...DOWNLOADS_PAGE_SCRIPT.matchAll(/\$\("([\w-]+)"\)/g)].map((m) => m[1]!);
     expect(lookups.length).toBeGreaterThan(8);
     for (const id of lookups) expect(ids, id).toContain(id);
-    for (const os of ['darwin', 'linux', 'windows']) {
-      expect(html).toContain(`<article class="install" data-os="${os}">`);
-      expect(html).toContain(`<span class="file-name" data-os="${os}">`);
-    }
+    for (const os of ['darwin', 'linux', 'windows']) expect(html).toContain(`<article class="install" data-os="${os}">`);
+    expect(html).toContain('<span class="file-name" data-os="windows">');
     // The shared helpers find nothing themselves, so they work on any page that passes its elements in.
     expect([...DOWNLOAD_HELPERS.matchAll(/\$\(/g)]).toEqual([]);
     expect(SCRIPT_PARTS.extra.account).toBe(DOWNLOAD_HELPERS);
   });
 
-  it('shows the install steps that fit the chosen file: an archive, or the bare program of an older version', () => {
+  it('shows the install steps of the chosen platform, with the name of the Windows file', () => {
     // The install steps as the page has them, as far as showInstall looks.
     interface El {
       os: string;
@@ -308,78 +306,102 @@ describe('the download page', () => {
       textContent: string;
       dataset: Record<string, string>;
     }
-    const articles: El[] = [];
-    const forms: El[] = [];
-    const spans: Record<string, El[]> = { file: [], folder: [] };
-    for (const [, os, body] of html.matchAll(/<article class="install" data-os="(\w+)">([\s\S]*?)<\/article>/g)) {
-      articles.push({ os: os!, hidden: false, textContent: '', dataset: { os: os! } });
-      for (const [tag, form] of body!.matchAll(/<\w+ data-form="(\w+)"[^>]*>/g)) {
-        forms.push({ os: os!, hidden: tag.includes(' hidden'), textContent: '', dataset: { form: form! } });
-      }
-      for (const [, kind] of body!.matchAll(/<span class="(file|folder)-name" data-os="\w+">/g)) {
-        spans[kind!]!.push({ os: os!, hidden: false, textContent: 'n-dexed-…', dataset: {} });
-      }
-    }
+    const articles: El[] = [...html.matchAll(/<article class="install" data-os="(\w+)">/g)].map(([, os]) => ({
+      os: os!,
+      hidden: false,
+      textContent: '',
+      dataset: { os: os! },
+    }));
+    const spans: El[] = [...html.matchAll(/<span class="file-name" data-os="(\w+)">/g)].map(([, os]) => ({
+      os: os!,
+      hidden: false,
+      textContent: 'n-dexed-…',
+      dataset: {},
+    }));
     const document = {
       querySelectorAll(selector: string): El[] {
         if (selector === '.install') return articles;
-        const m = /^(?:\.install\[data-os="(\w+)"\] \[data-form\]|\.(file|folder)-name\[data-os="(\w+)"\])$/.exec(selector);
+        const m = /^\.file-name\[data-os="(\w+)"\]$/.exec(selector);
         if (!m) throw new Error(`unexpected selector ${selector}`);
-        return m[1] ? forms.filter((e) => e.os === m[1]) : spans[m[2]!]!.filter((e) => e.os === m[3]);
+        return spans.filter((e) => e.os === m[1]);
       },
     };
     const code = /function showInstall\(os, name\) \{[\s\S]*?\n  \}\n/.exec(DOWNLOADS_PAGE_SCRIPT)![0];
     const showInstall = new Function('document', `${code}; return showInstall;`)(document) as (os: string, name?: string) => void;
-    const shown = (os: string) => forms.filter((e) => e.os === os && !e.hidden).map((e) => e.dataset.form);
-    const text = (kind: string, os: string) => [...new Set(spans[kind]!.filter((e) => e.os === os).map((e) => e.textContent))];
+    const shown = () => articles.filter((a) => !a.hidden).map((a) => a.os);
 
-    // Before a file is chosen: the archive's steps.
-    expect(shown('darwin')).toEqual(['archive', 'archive']);
-    expect(shown('linux')).toEqual(['archive', 'archive']);
-    expect(forms.filter((e) => e.os === 'windows')).toEqual([]);
-
-    showInstall('darwin', 'n-dexed-0.1.2-darwin-arm64.zip');
-    expect(articles.filter((a) => !a.hidden).map((a) => a.os)).toEqual(['darwin']);
-    expect(shown('darwin')).toEqual(['archive', 'archive']);
-    expect(text('file', 'darwin')).toEqual(['n-dexed-0.1.2-darwin-arm64.zip']);
-    expect(text('folder', 'darwin')).toEqual(['n-dexed-0.1.2-darwin-arm64']);
-
-    showInstall('linux', 'n-dexed-0.1.1-linux-amd64');
-    expect(shown('linux')).toEqual(['bare', 'bare']);
-    expect(text('file', 'linux')).toEqual(['n-dexed-0.1.1-linux-amd64']);
-
-    showInstall('linux', 'n-dexed-0.1.2-linux-amd64.tar.gz');
-    expect(shown('linux')).toEqual(['archive', 'archive']);
-    expect(text('folder', 'linux')).toEqual(['n-dexed-0.1.2-linux-amd64']);
-
-    showInstall('windows', 'n-dexed-0.1.2-windows-amd64.exe');
-    expect(text('file', 'windows')).toEqual(['n-dexed-0.1.2-windows-amd64.exe']);
+    showInstall('darwin', 'n-dexed-0.1.5-darwin-arm64.zip');
+    expect(shown()).toEqual(['darwin']);
+    expect(spans.map((e) => e.textContent)).toEqual(['n-dexed-…', 'n-dexed-…']);
+    showInstall('windows', 'n-dexed-0.1.5-windows-amd64.exe');
+    expect(shown()).toEqual(['windows']);
+    expect(spans.map((e) => e.textContent)).toEqual(['n-dexed-0.1.5-windows-amd64.exe', 'n-dexed-0.1.5-windows-amd64.exe']);
     showInstall('');
-    expect(articles.every((a) => !a.hidden)).toBe(true);
+    expect(shown()).toEqual(['darwin', 'linux', 'windows']);
   });
 
-  it('offers a terminal command that downloads the chosen file and starts its installer', () => {
-    const code = /function installCommand\(name, url\) \{[\s\S]*?\n  \}\n/.exec(DOWNLOADS_PAGE_SCRIPT)![0];
-    const installCommand = new Function(`${code}; return installCommand;`)() as (name: string, url: string) => string[];
-    const url = 'https://binaries.example.test/0.1.5/f?X-Amz-Signature=ab&X-Amz-Date=1';
-    const quoted = `'${url}'`;
-    expect(installCommand('n-dexed-0.1.5-darwin-arm64.zip', url)).toEqual([
-      'cd "$(mktemp -d)" && curl -fL -o n-dexed-0.1.5-darwin-arm64.zip ',
-      quoted,
-      ' && unzip -q n-dexed-0.1.5-darwin-arm64.zip && ./n-dexed-0.1.5-darwin-arm64/n-dexed install',
-    ]);
-    expect(installCommand('n-dexed-0.1.5-linux-arm64.tar.gz', url).join('')).toBe(
-      `cd "$(mktemp -d)" && curl -fL -o n-dexed-0.1.5-linux-arm64.tar.gz ${quoted} && tar -xzf n-dexed-0.1.5-linux-arm64.tar.gz && ./n-dexed-0.1.5-linux-arm64/n-dexed install`,
+  it('offers the install command on macOS and Linux, and the Download button on Windows', () => {
+    const code = /const installsByCommand = [^\n]*\n/.exec(DOWNLOAD_HELPERS)![0];
+    const installsByCommand = new Function(`${code}; return installsByCommand;`)() as (platform: string) => boolean;
+    expect(PLATFORMS.filter(installsByCommand)).toEqual(['darwin-amd64', 'darwin-arm64', 'linux-amd64', 'linux-arm64']);
+    expect(html).toContain('<code id="command">');
+    expect(html).toContain('<button type="button" class="btn btn-primary" id="download">Download</button>');
+    expect(html).toContain('<a href="/install.sh">Read the script</a>');
+  });
+
+  it("keeps the command's download code fresh, asking for a new one only as it is about to run out", async () => {
+    const code = /function keepInstallCommand\(element, token, answered\) \{[\s\S]*?\n  \}\n/.exec(DOWNLOAD_HELPERS)![0];
+    let now = Date.parse('2026-12-13T12:00:00Z');
+    let refuse = false;
+    const asked: string[] = [];
+    const answers: number[] = [];
+    const timers: number[] = [];
+    const api = async (method: string, path: string, _body: unknown, token: string) => {
+      asked.push(`${method} ${path} ${token}`);
+      if (refuse) return { ok: false, status: 401, body: { error: { code: 'invalid_credentials' } } };
+      const n = asked.length;
+      return { ok: true, status: 200, body: { code: `c${n}`, expiresAt: new Date(now + 3_600_000).toISOString(), command: `curl … c${n}` } };
+    };
+    const clock = { now: () => now, parse: Date.parse };
+    const document = { createElement: () => ({ className: '', textContent: '' }) };
+    const keep = new Function('api', 'setTimeout', 'clearTimeout', 'Date', 'document', `${code}; return keepInstallCommand;`)(
+      api,
+      (_fn: () => void, ms: number) => timers.push(ms),
+      () => {},
+      clock,
+      document,
     );
-    expect(installCommand('n-dexed-0.1.5-windows-amd64.exe', url).join('')).toBe(
-      `cd $env:TEMP; curl.exe -fL -o n-dexed-0.1.5-windows-amd64.exe ${quoted}; if ($?) { ./n-dexed-0.1.5-windows-amd64.exe install }`,
-    );
-    // The bare programs of older versions.
-    expect(installCommand('n-dexed-0.1.1-linux-amd64', url).join('')).toBe(
-      `cd "$(mktemp -d)" && curl -fL -o n-dexed ${quoted} && chmod +x n-dexed && ./n-dexed install`,
-    );
-    // A quote cannot end the link early.
-    expect(installCommand('n-dexed-0.1.5-darwin-arm64.zip', "https://x.test/a'b")[1]).toBe("'https://x.test/a%27b'");
+    type Node = string | { className: string; textContent: string };
+    const element = {
+      nodes: ['Getting the command…'] as Node[],
+      replaceChildren(...nodes: Node[]) {
+        this.nodes = nodes;
+      },
+      get textContent() {
+        return this.nodes.map((n) => (typeof n === 'string' ? n : n.textContent)).join('');
+      },
+    };
+    const command = keep(element, 'tok', (r: { status: number }) => answers.push(r.status));
+
+    expect((await command.get()).code).toBe('c1');
+    expect(element.textContent).toBe('curl … c1');
+    // A span to each word, and spaces between them, so that lines break only between words.
+    expect(element.nodes).toEqual([{ className: 'word', textContent: 'curl' }, ' ', { className: 'word', textContent: '…' }, ' ', { className: 'word', textContent: 'c1' }]);
+    // Renewed five minutes before the code runs out.
+    expect(timers).toEqual([3_300_000]);
+    // Copying again soon after takes the same code.
+    now += 30 * 60_000;
+    expect((await command.get()).code).toBe('c1');
+    // Within five minutes of the end: a new code first.
+    now += 26 * 60_000;
+    expect((await command.get()).code).toBe('c2');
+    expect(asked).toEqual(['POST /v1/downloads/code tok', 'POST /v1/downloads/code tok']);
+    // A refusal goes to the page, and the command stays as it was.
+    refuse = true;
+    now += 60 * 60_000;
+    expect(await command.get()).toBeNull();
+    expect(answers).toEqual([200, 200, 401]);
+    expect(element.textContent).toBe('curl … c2');
   });
 
   it('links only to places that exist', async () => {
@@ -396,6 +418,8 @@ describe('the download page', () => {
     const account = await (await fetch(`${h.base}/account`)).text();
     expect(account).toContain('<li id="step-download">');
     expect(account).toContain('<select id="platform"></select>');
+    expect(account).toContain('<code id="command">');
+    expect(account).toContain('<a href="/install.sh">Read the script</a>');
     expect(account).toContain('<a href="/downloads">');
   });
 });

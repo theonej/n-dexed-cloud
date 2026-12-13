@@ -358,7 +358,7 @@ const ACCOUNT = `
     $("copy-key").focus();
   });
 
-  // The download: the latest version, for this computer unless another platform is chosen.
+  // n-dexed: the latest version, for this computer unless another platform is chosen.
   async function loadDownloads() {
     const [r, preferred] = await Promise.all([api("GET", "/v1/downloads", undefined, token), detectPlatform()]);
     $("download-loading").hidden = true;
@@ -370,13 +370,30 @@ const ACCOUNT = `
     }
     const select = $("platform");
     fillPlatforms(select, release, preferred);
+    // macOS and Linux install with the command, Windows with the downloaded file.
+    const command = keepInstallCommand($("command"), token, (r) => {
+      if (r.status === 401) return signOut();
+      $("download-error").textContent = r.ok ? "" : downloadTrouble(r);
+    });
     const describe = () => {
       const file = binaries(release).find((f) => f.platform === select.value);
       $("download-meta").textContent = file ? "Version " + release.version + " · " + formatSize(file.size) : "";
+      const byCommand = installsByCommand(select.value);
+      $("download-button").hidden = byCommand;
+      $("command-box").hidden = !byCommand;
+      $("download-error").textContent = "";
+      if (byCommand) command.get();
     };
     select.addEventListener("change", describe);
     describe();
     $("download").hidden = false;
+
+    $("copy-command").addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      if (!(await command.get())) return;
+      await copyText($("command"), button, $("command-status"), "Command");
+      $("step-download").classList.add("done");
+    });
 
     $("download-button").addEventListener("click", async (event) => {
       const button = event.currentTarget;

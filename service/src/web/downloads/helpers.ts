@@ -60,6 +60,61 @@ export const DOWNLOAD_HELPERS = `
     return r;
   }
 
+  /** Whether a platform installs with the command (macOS and Linux) rather than a downloaded file (Windows). */
+  const installsByCommand = (platform) => /^(darwin|linux)-/.test(platform);
+
+  /**
+   * The command that installs n-dexed on macOS and Linux, in a code element:
+   * the API gives it with a download code that works for an hour, and a new
+   * one is asked for before that runs out. Each answer of the API goes to
+   * answered(r), so the page can see a 401 or an error.
+   */
+  function keepInstallCommand(element, token, answered) {
+    const margin = 300000; // five minutes
+    let current = null;
+    let timer = 0;
+    async function renew() {
+      clearTimeout(timer);
+      const r = await api("POST", "/v1/downloads/code", undefined, token);
+      answered(r);
+      if (!r.ok || !r.body || !r.body.command) return (current = null);
+      current = r.body;
+      // A word to a span, so that lines break only between words: never after a hyphen of "--" or of the code.
+      element.replaceChildren(
+        ...current.command.split(" ").flatMap((word, i) => {
+          const span = document.createElement("span");
+          span.className = "word";
+          span.textContent = word;
+          return i ? [" ", span] : [span];
+        }),
+      );
+      timer = setTimeout(renew, Math.max(30000, Date.parse(current.expiresAt) - Date.now() - margin));
+      return current;
+    }
+    return {
+      /** The command, with a new code first if there is none yet or it runs out within five minutes; null if the API said no. */
+      get: () => (current && Date.parse(current.expiresAt) - Date.now() > margin ? Promise.resolve(current) : renew()),
+      stop: () => clearTimeout(timer),
+    };
+  }
+
+  /** Copies an element's text, or selects it where the clipboard is out of reach, and says which on the button and in a status. */
+  async function copyText(element, button, status, what) {
+    try {
+      await navigator.clipboard.writeText(element.textContent);
+      button.textContent = "Copied";
+      status.textContent = what + " copied.";
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      button.textContent = "Selected";
+      status.textContent = what + " selected. Copy it with your keyboard.";
+    }
+    setTimeout(() => (button.textContent = "Copy"), 2000);
+  }
+
   /** What went wrong with a download, in a sentence. */
   function downloadTrouble(r) {
     if (r.error.code === "downloads_unavailable") return "Downloads aren't available right now. Try again in a minute.";

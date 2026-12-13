@@ -458,6 +458,15 @@ export const DownloadLink = z.strictObject({
   sha256,
 });
 
+export const DownloadCode = z.strictObject({
+  code: z.string().meta({ description: 'Lets `GET /v1/downloads/file` download without credentials, until `expiresAt`.', examples: ['tbqx3k.Xr3vN0aB4c5d6e7f8g9h0i'] }),
+  expiresAt: timestamp,
+  command: z.string().meta({
+    description: 'The command that installs n-dexed on macOS or Linux with the code: it runs the install script, `/install.sh`.',
+    examples: ['curl -fsSL https://example.com/install.sh | sh -s -- tbqx3k.Xr3vN0aB4c5d6e7f8g9h0i'],
+  }),
+});
+
 // ---- service ----
 
 export const Health = z.strictObject({
