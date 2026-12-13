@@ -65,10 +65,11 @@ export async function startHarness(
   async function call<T = any>(
     method: string,
     path: string,
-    opts: { token?: string; body?: unknown; headers?: Record<string, string> } = {},
+    opts: { token?: string; body?: unknown; headers?: Record<string, string>; redirect?: 'follow' | 'manual' | 'error' } = {},
   ): Promise<Response<T>> {
     const res = await fetch(base + path, {
       method,
+      ...(opts.redirect ? { redirect: opts.redirect } : {}),
       headers: {
         ...(opts.body !== undefined ? { 'content-type': 'application/json' } : {}),
         ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),

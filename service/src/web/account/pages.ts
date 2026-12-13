@@ -156,15 +156,21 @@ ${formEnd('Log in')}
 <p id="verify-done" hidden>Your address is verified.</p>
 </li>
 <li id="step-download">
-<h2>Download n-dexed</h2>
+<h2>Get n-dexed</h2>
 <p>The program that runs models on your machine and enrolls it in the network.</p>
 <p class="hint" id="download-loading">Looking for the latest version…</p>
 <div class="download" id="download" hidden>
 <label for="platform">Platform</label>
 <div class="pick"><select id="platform"></select><button type="button" id="download-button" class="primary">Download</button></div>
+<div class="command" id="command-box" hidden>
+<p class="hint">Paste this in a terminal on the machine:</p>
+<div class="copy"><code id="command">Getting the command…</code><button type="button" id="copy-command" class="secondary">Copy</button></div>
+<p class="hint">It puts n-dexed on the machine's <code>PATH</code>. The code at its end works for an hour. <a href="/install.sh">Read the script</a></p>
+</div>
 <p class="hint" id="download-meta"></p>
 </div>
 <p class="error" id="download-error" role="alert"></p>
+<span class="sr" id="command-status" role="status"></span>
 <p class="hint"><a href="/downloads">Other versions, and how to install</a></p>
 </li>
 <li id="step-key">
@@ -181,7 +187,7 @@ ${formEnd('Log in')}
 </li>
 <li>
 <h2>Connect a machine</h2>
-<p>On the machine, run the file you downloaded with <code>install</code>. It sets up the server and registers the machine with your API key. <a href="/downloads#install">Install steps</a></p>
+<p>On the machine, run <code>n-dexed install</code> in a new terminal, or on Windows the file you downloaded, with <code>install</code>. It sets up the server and registers the machine with your API key. <a href="/downloads#install">Install steps</a></p>
 <p>Or run <code>n-dexed serve</code> on a machine that can be reached over HTTPS, then <a href="/docs#registerMachine">register it</a> yourself.</p>
 <p>Your machines, and whether each is online, are on the <a href="/machines">Machines</a> page.</p>
 </li>

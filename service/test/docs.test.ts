@@ -127,6 +127,8 @@ describe('responses match the documentation', () => {
     const type = res.headers.get('content-type') ?? '';
     if (res.status === 204) {
       expect(res.body).toBeUndefined();
+    } else if (res.status >= 300 && res.status < 400) {
+      expect(res.headers.get('location'), `${operation} ${res.status}: location`).toBeTruthy();
     } else if (type.startsWith('application/json')) {
       if (!doc.schema) throw new Error(`${operation} ${res.status} has no documented JSON body`);
       const parsed = doc.schema.safeParse(res.body);
@@ -139,7 +141,7 @@ describe('responses match the documentation', () => {
       throw new Error(`${operation} answered with an unexpected content type: ${type}`);
     }
     for (const name of Object.keys(doc.headers ?? {})) {
-      if (res.status < 300 && name.startsWith('x-')) expect(res.headers.get(name), `${operation}: ${name}`).toBeTruthy();
+      if (res.status < 400 && name.startsWith('x-')) expect(res.headers.get(name), `${operation}: ${name}`).toBeTruthy();
     }
     seen.add(`${operation} ${res.status}`);
     return res;
@@ -264,11 +266,21 @@ describe('responses match the documentation', () => {
     check('GET /v1/downloads/link', await call('GET', '/v1/downloads/link?path=0.1.0/SHA256SUMS', { token: apiKey }));
     check('GET /v1/downloads/link', await call('GET', '/v1/downloads/link', { token }));
     check('GET /v1/downloads/link', await call('GET', '/v1/downloads/link?platform=plan9-mips', { token }));
+    const issued = check('POST /v1/downloads/code', await call('POST', '/v1/downloads/code', { token }));
+    check('POST /v1/downloads/code', await call('POST', '/v1/downloads/code'));
+    const file = (query: string, token?: string) => call('GET', `/v1/downloads/file?${query}`, { redirect: 'manual', ...(token ? { token } : {}) });
+    check('GET /v1/downloads/file', await file(`platform=linux-amd64&code=${issued.body.code}`));
+    check('GET /v1/downloads/file', await file('platform=darwin-arm64', apiKey));
+    check('GET /v1/downloads/file', await file('platform=linux-amd64&code=0.AAAAAAAAAAAAAAAAAAAAAA'));
+    check('GET /v1/downloads/file', await file('platform=linux-amd64'));
+    check('GET /v1/downloads/file', await file(`code=${issued.body.code}`));
+    check('GET /v1/downloads/file', await file(`platform=plan9-mips&code=${issued.body.code}`));
     const off = await startHarness({}, undefined, { releases: null });
     try {
       const offToken = (await off.signup()).token;
       check('GET /v1/downloads', await off.call('GET', '/v1/downloads', { token: offToken }));
       check('GET /v1/downloads/link', await off.call('GET', '/v1/downloads/link?platform=linux-amd64', { token: offToken }));
+      check('POST /v1/downloads/code', await off.call('POST', '/v1/downloads/code', { token: offToken }));
     } finally {
       await off.close();
     }
@@ -324,8 +336,8 @@ describe('responses match the documentation', () => {
     check('DELETE /v1/account', await call('DELETE', '/v1/account', { token, body: { password } })); // 401: changed above
     check('DELETE /v1/account', await call('DELETE', '/v1/account', { token, body: { password: `${password}!` } }));
 
-    // Every operation was seen succeeding.
-    const succeeded = [...operations.keys()].filter((op) => ![...seen].some((s) => s.startsWith(`${op} 2`)));
+    // Every operation was seen succeeding (or redirecting, as GET /v1/downloads/file does).
+    const succeeded = [...operations.keys()].filter((op) => ![...seen].some((s) => s.startsWith(`${op} 2`) || s.startsWith(`${op} 3`)));
     expect(succeeded).toEqual([]);
     // And the error cases above really were errors of the documented kinds.
     for (const expected of [
@@ -359,6 +371,12 @@ describe('responses match the documentation', () => {
       'GET /v1/downloads/link 400',
       'GET /v1/downloads/link 404',
       'GET /v1/downloads/link 503',
+      'GET /v1/downloads/file 302',
+      'GET /v1/downloads/file 400',
+      'GET /v1/downloads/file 401',
+      'GET /v1/downloads/file 404',
+      'POST /v1/downloads/code 401',
+      'POST /v1/downloads/code 503',
       'POST /v1/requests/{requestId}/usage 400',
       'POST /v1/requests/{requestId}/usage 409',
       'DELETE /v1/machines/{id} 404',

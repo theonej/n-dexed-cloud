@@ -153,6 +153,14 @@ select {
 select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
 .pick .primary { flex: none; padding: 0.55rem 1rem; font-size: 14.5px; }
 .steps .download + .error { margin: -0.25rem 0 0.75rem; }
+/* On macOS and Linux, the command that installs n-dexed, in place of the button. */
+.command { display: grid; gap: 0.4rem; margin-top: 0.35rem; }
+.steps .command p { margin: 0; }
+/* It has the column's width, with Copy under it, and breaks between its words, which stay whole on a line unless one is longer than the line. */
+.command .copy { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.35rem; padding: 0.55rem 0.45rem 0.45rem 0.8rem; }
+.command .copy code { word-break: normal; }
+.command .copy .secondary { justify-self: end; }
+.command .word { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Signed in: a bar across the top, as wide as the widest page, with links between the account's pages. */

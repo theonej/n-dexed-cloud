@@ -28,7 +28,7 @@ import {
   UpdateAccountInput,
   VerifyEmailInput,
 } from '../routes/account.js';
-import { DownloadLinkQuery } from '../routes/downloads.js';
+import { DownloadFileQuery, DownloadLinkQuery } from '../routes/downloads.js';
 import { AccountUsageQuery, ReportUsageInput, RequestsQuery, UsageQuery } from '../routes/machines.js';
 import { EarningsQuery, MAX_EARNINGS_MONTHS } from '../routes/earnings.js';
 import { LOGIN_ATTEMPTS_PER_EMAIL, PASSWORD_RESETS_PER_EMAIL, VERIFICATION_EMAILS_PER_ACCOUNT } from '../services.js';
@@ -99,6 +99,7 @@ const RESPONSE_SCHEMAS = {
   Release: S.Release,
   ReleaseCatalog: S.ReleaseCatalog,
   DownloadLink: S.DownloadLink,
+  DownloadCode: S.DownloadCode,
   Health: S.Health,
   ServiceInfo: S.ServiceInfo,
 } satisfies Record<string, z.ZodType>;
@@ -122,7 +123,8 @@ const TAGS = [
   { name: 'Inference', description: 'OpenAI-compatible endpoints. Each request runs on one of your machines.' },
   {
     name: 'Downloads',
-    description: 'The n-dexed program, for each operating system and CPU. These endpoints need a session token or an API key.',
+    description:
+      'The n-dexed program, for each operating system and CPU. These endpoints need a session token or an API key; the install script downloads with a download code instead.',
   },
   { name: 'Service', description: 'Health and metadata of the control plane itself.' },
 ] as const;
@@ -909,6 +911,61 @@ export function buildOperations(config: Config): Operation[] {
         '400': error('Neither `platform` nor `path` was given, or both were, or a value is malformed.'),
         '401': unauthenticated,
         '404': error('No such version (`release_not_found`), or no such file in it (`file_not_found`).'),
+        '503': downloadsUnavailable,
+      },
+    },
+    {
+      method: 'get',
+      path: '/v1/downloads/file',
+      operationId: 'downloadFile',
+      tag: 'Downloads',
+      summary: 'Download a file',
+      description:
+        'Redirects to the link that downloads one file, named as for a link. ' +
+        'In place of credentials, it takes a download code from `POST /v1/downloads/code`: the install script downloads n-dexed this way.\n\n' +
+        'For example, to download the latest build for Linux on x86-64:\n\n' +
+        '```sh\ncurl -fLo n-dexed.tar.gz -H "Authorization: Bearer $NDEXED_API_KEY" \\\n' +
+        '  "https://<this host>/v1/downloads/file?platform=linux-amd64"\n```',
+      auth: 'any',
+      query: queryParams(DownloadFileQuery, {
+        platform: 'The operating system and CPU, as `os-arch`, such as `linux-amd64`.',
+        version: 'With `platform`: the version, such as `0.1.1`. Default: the latest.',
+        path: "Instead of `platform`: a file by its `path` from the list, such as a version's checksums.",
+        code: 'A download code, in place of a session token or an API key.',
+      }),
+      responses: {
+        '302': {
+          description: 'To the link that downloads the file.',
+          headers: {
+            Location: { description: 'The link. It needs no credentials and works for a few minutes.', schema: { type: 'string' } },
+            'x-n-dexed-file': { description: 'The name of the file, such as `n-dexed-0.1.5-linux-amd64.tar.gz`.', schema: { type: 'string' } },
+            'x-n-dexed-version': { description: 'Its version, such as `0.1.5`.', schema: { type: 'string' } },
+            'x-n-dexed-sha256': { description: 'Its SHA-256, in hex, when it is known: for the latest version.', schema: { type: 'string' } },
+          },
+        },
+        '400': error('Neither `platform` nor `path` was given, or both were, or a value is malformed.'),
+        '401': error('The credentials or the download code are missing, invalid or expired (`invalid_credentials`).', {
+          'WWW-Authenticate': { description: 'Bearer realm="n-dexed-cloud"', schema: { type: 'string' } },
+        }),
+        '404': error('No such version (`release_not_found`), or no such file in it (`file_not_found`).'),
+        '503': downloadsUnavailable,
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/downloads/code',
+      operationId: 'createDownloadCode',
+      tag: 'Downloads',
+      summary: 'Get a download code',
+      description:
+        `A code that lets \`GET /v1/downloads/file\` download without credentials, for ${duration(config.downloadCodeTtlSeconds * 1000)}, ` +
+        'and the command that installs n-dexed on macOS or Linux with it. ' +
+        '[/downloads](/downloads) and [/account](/account) show the command. It runs the install script, [/install.sh](/install.sh), which downloads ' +
+        "the latest version for the computer it runs on, unpacks it, puts the program in `~/.local/bin` and adds that folder to the shell's `PATH`.",
+      auth: 'any',
+      responses: {
+        '200': { description: 'The code, and the command.', schema: S.DownloadCode },
+        '401': unauthenticated,
         '503': downloadsUnavailable,
       },
     },

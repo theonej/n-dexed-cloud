@@ -116,7 +116,7 @@ export function buildApp(opts: BuildOptions) {
         'GET /v1/earnings',
       ],
       inference: ['POST /v1/chat/completions', 'POST /v1/completions', 'GET /v1/models'],
-      downloads: ['GET /v1/downloads', 'GET /v1/downloads/link'],
+      downloads: ['GET /v1/downloads', 'GET /v1/downloads/link', 'GET /v1/downloads/file', 'POST /v1/downloads/code'],
     },
   }, services.networkModels);
 

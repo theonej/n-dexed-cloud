@@ -52,22 +52,14 @@ export const DOWNLOADS_CSS = `
 .dl-card .dl-sha { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; margin: 6px 0 0; font-size: 13px; }
 .dl-sha span { color: var(--faint); }
 .dl-sha code { padding: 0; background: none; color: var(--muted); font-size: 12px; word-break: break-all; }
-/* The terminal command: the link in it is long, so it shows shortened but copies whole. */
-.dl-terminal { margin-top: 24px; padding-top: 22px; border-top: 1px solid var(--edge); }
+/* The command that installs on macOS and Linux, in place of the Download button. */
+.dl-terminal { margin-top: 18px; }
 .dl-command { display: flex; gap: 10px; align-items: stretch; }
-.dl-command pre { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dl-command pre { flex: 1 1 auto; min-width: 0; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dl-command .btn { flex: 0 0 auto; min-width: 84px; font-family: var(--sans); cursor: pointer; }
-.dl-url {
-  display: inline-block;
-  max-width: 14em;
-  overflow: hidden;
-  color: var(--accent);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  vertical-align: bottom;
-}
+/* Its words stay whole on a line, unless one is longer than the line. */
+.dl-command .word { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .dl-card .dl-hint { margin: 10px 0 0; color: var(--faint); font-size: 13.5px; }
-.dl-card .dl-hint:empty { display: none; }
 .dl-error { margin: 16px 0 0; padding: 10px 14px; color: var(--red); background: color-mix(in srgb, var(--red) 9%, transparent); border-radius: 10px; font-size: 14.5px; }
 .dl-card .dl-error { margin: 16px 0 0; color: var(--red); }
 .dl-error:empty { display: none; }
@@ -86,7 +78,8 @@ export const DOWNLOADS_CSS = `
   box-shadow: var(--shadow-sm);
 }
 .install p { margin: 0; color: var(--muted); font-size: 15px; }
-.file-name, .folder-name { color: var(--accent); }
+.file-name { color: var(--accent); }
+.install-note { max-width: 46rem; margin: 22px 0 0; color: var(--muted); font-size: 14.5px; }
 
 /* Every version */
 .versions { display: grid; gap: 12px; }

@@ -94,6 +94,8 @@ export interface Config {
   binariesRegion: string | undefined;
   /** How long a download link works. */
   downloadLinkTtlSeconds: number;
+  /** How long the download code in the install command (install.sh) works. */
+  downloadCodeTtlSeconds: number;
 
   /** What machines earn per token they serve, prompt and completion alike: US dollars as a decimal string, such as "0.0001". */
   pricePerTokenUsd: string;
@@ -164,6 +166,7 @@ export function loadConfig(env: Env = process.env): Config {
     binariesBucket: optional(env, 'BINARIES_BUCKET'),
     binariesRegion: optional(env, 'BINARIES_REGION'),
     downloadLinkTtlSeconds: int(env, 'DOWNLOAD_LINK_TTL_SECONDS', 300),
+    downloadCodeTtlSeconds: int(env, 'DOWNLOAD_CODE_TTL_SECONDS', 3600),
     pricePerTokenUsd: price(env, 'PRICE_PER_TOKEN_USD', '0.0001'),
     networkStatsCacheSeconds: int(env, 'NETWORK_STATS_CACHE_SECONDS', 60),
     reportEmailTo: emails(env, 'REPORT_EMAIL_TO'),

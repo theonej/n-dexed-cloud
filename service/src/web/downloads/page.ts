@@ -2,12 +2,14 @@
 // for this computer, every version for every platform, and how to install.
 //
 // Downloads need an account, because the binaries are in a private bucket:
-// the script (scripts.ts) lists the versions with the tab's session and asks
-// the API for a short-lived link to the chosen file. It also shows a terminal
-// command that downloads the file with such a link and starts its installer:
-// that way no browser download warning comes up, nor macOS's hold on
-// downloaded programs. Signed out, the page says so and offers to sign up or
-// log in; the install steps show either way.
+// the script (scripts.ts) lists the versions with the tab's session. On
+// macOS and Linux it shows the command that runs the install script
+// (/install.sh) with a download code from the API: the script downloads the
+// program and puts it on the PATH, and files that curl downloads get neither
+// a browser's warning nor macOS's hold on downloaded programs. On Windows it
+// asks the API for a short-lived link to the installer and starts the
+// download. Signed out, the page says so and offers to sign up or log in;
+// the install steps show either way.
 
 import { siteFooter, siteHead, siteHeader } from '../site/page.js';
 
@@ -19,39 +21,16 @@ export interface DownloadsPageOptions {
   year: number;
 }
 
-const DESCRIPTION = 'Download n-dexed for macOS, Linux or Windows, then run its installer to enroll your machine in the n-dexed network.';
+const DESCRIPTION = 'Install n-dexed on macOS or Linux with one command, or download it for Windows, then run its installer to enroll your machine in the n-dexed network.';
 
-interface Steps {
-  intro: string;
-  lines: string[];
-}
-
-/** Puts in the spans the script fills: FILE stands for the file's name, FOLDER for the folder an archive unpacks to. */
-const names = (os: string, text: string) =>
-  text
-    .replaceAll('FILE', `<span class="file-name" data-os="${os}">n-dexed-…</span>`)
-    .replaceAll('FOLDER', `<span class="folder-name" data-os="${os}">n-dexed-…</span>`);
-
-/**
- * One operating system's install steps. macOS and Linux downloads are
- * archives, but versions published before the archives are bare programs, so
- * those systems have a second set of steps; the script shows the one that
- * fits the chosen file.
- */
-const install = (os: string, title: string, archive: Steps, bare?: Steps) => {
-  const form = (name: string) => (bare ? ` data-form="${name}"${name === 'bare' ? ' hidden' : ''}` : '');
-  const intro = (steps: Steps, name: string) => `<p${form(name)}>${names(os, steps.intro)}</p>`;
-  const code = (steps: Steps, name: string) => `<pre${form(name)}><code>${steps.lines.map((l) => names(os, l)).join('\n')}</code></pre>`;
-  return `<article class="install" data-os="${os}">
+/** One operating system's install steps. FILE stands for the downloaded file's name, which the script puts in. */
+const install = (os: string, title: string, intro: string, lines: string[]) => `<article class="install" data-os="${os}">
 <div>
 <h3>${title}</h3>
-${[intro(archive, 'archive'), ...(bare ? [intro(bare, 'bare')] : [])].join('\n')}
+<p>${intro}</p>
 </div>
-${[code(archive, 'archive'), ...(bare ? [code(bare, 'bare')] : [])].join('\n')}
+<pre><code>${lines.join('\n').replaceAll('FILE', `<span class="file-name" data-os="${os}">n-dexed-…</span>`)}</code></pre>
 </article>`;
-};
-
-const NOTARIZED = "macOS holds back downloads that Apple hasn't notarized, as this one isn't yet: the <code>xattr</code> line lets it run.";
 
 export function renderDownloadsPage(o: DownloadsPageOptions): string {
   return `${siteHead({ title: 'Download n-dexed', description: DESCRIPTION, css: [o.siteCss, o.css], js: o.js })}
@@ -64,7 +43,7 @@ ${siteHeader(false)}
 <div class="wrap narrow">
 <p class="kicker">Download</p>
 <h1>Get n-dexed</h1>
-<p class="lede">The program that runs models on your machine and enrolls it in the network. It is a single program: download it for your platform, then run its installer.</p>
+<p class="lede">The program that runs models on your machine and enrolls it in the network. It is a single program: one command installs it on macOS and Linux, and Windows has an installer to download.</p>
 
 <div class="dl-card">
 <p class="dl-loading" id="loading">Looking for the latest version…</p>
@@ -85,17 +64,17 @@ ${siteHeader(false)}
 <select id="platform"></select>
 <button type="button" class="btn btn-primary" id="download">Download</button>
 </div>
-<p class="dl-meta" id="file-meta"></p>
-<p class="dl-sha" id="file-sha" hidden><span>SHA-256</span><code id="file-sha-value"></code></p>
 <div class="dl-terminal" id="terminal" hidden>
-<p class="dl-label" id="terminal-label">Or download and install it from Terminal</p>
+<p class="dl-label" id="terminal-label">Paste this in a terminal</p>
 <div class="dl-command">
-<pre><code id="command"></code></pre>
+<pre><code id="command">Getting the command…</code></pre>
 <button type="button" class="btn btn-ghost" id="copy-command">Copy</button>
 </div>
-<p class="dl-hint" id="command-note"></p>
+<p class="dl-hint">It downloads n-dexed for the computer it runs on, puts it in <code>~/.local/bin</code> and adds that folder to your <code>PATH</code>. The code at its end works for an hour. <a href="/install.sh">Read the script</a></p>
 <span class="sr" id="command-status" role="status"></span>
 </div>
+<p class="dl-meta" id="file-meta"></p>
+<p class="dl-sha" id="file-sha" hidden><span>SHA-256</span><code id="file-sha-value"></code></p>
 </div>
 
 <p class="dl-error" id="error" role="alert"></p>
@@ -109,27 +88,19 @@ ${siteHeader(false)}
 <div class="section-head">
 <p class="kicker">Install</p>
 <h2>Then run its installer</h2>
-<p>The installer copies n-dexed into your programs folder and adds it to your <code>PATH</code>. Then it walks you through the rest: the model, the certificates, the router, and enrolling the machine with an <a href="/account">API key</a> of your account.</p>
-<p>The command beside the download button starts it for you. For a file you downloaded, these are the steps.</p>
+<p>It walks you through the rest: the model, the certificates, the router, and enrolling the machine with an <a href="/account">API key</a> of your account.</p>
 </div>
 <div class="installs">
+${install('darwin', 'macOS', 'After the command, in a new Terminal window:', ['n-dexed install'])}
+${install('linux', 'Linux', 'After the command, in a new terminal:', ['n-dexed install'])}
 ${install(
-  'darwin',
-  'macOS',
-  { intro: `Open FILE to unpack it, if your browser hasn't already, then go on in Terminal. ${NOTARIZED}`, lines: ['cd ~/Downloads/FOLDER', 'xattr -d com.apple.quarantine n-dexed', './n-dexed install'] },
-  { intro: `In Terminal. ${NOTARIZED}`, lines: ['cd ~/Downloads', 'xattr -d com.apple.quarantine FILE', 'chmod +x FILE', './FILE install'] },
+  'windows',
+  'Windows',
+  'In PowerShell. <code>Unblock-File</code> takes off the mark Windows puts on downloaded files. The installer copies n-dexed into your programs folder and adds it to your <code>PATH</code>.',
+  ['cd ~\\Downloads', 'Unblock-File .\\FILE', '.\\FILE install'],
 )}
-${install(
-  'linux',
-  'Linux',
-  { intro: 'In a terminal:', lines: ['cd ~/Downloads', 'tar -xzf FILE', 'cd FOLDER', './n-dexed install'] },
-  { intro: 'In a terminal:', lines: ['cd ~/Downloads', 'chmod +x FILE', './FILE install'] },
-)}
-${install('windows', 'Windows', {
-  intro: 'In PowerShell. <code>Unblock-File</code> takes off the mark Windows puts on downloaded files.',
-  lines: ['cd ~\\Downloads', 'Unblock-File .\\FILE', '.\\FILE install'],
-})}
 </div>
+<p class="install-note">A macOS or Linux file from the versions below installs by hand: unpack it, then run <code>./n-dexed install</code> in the folder it unpacks to. On macOS, run <code>xattr -d com.apple.quarantine n-dexed</code> there first: macOS holds back downloads that Apple hasn't notarized, as n-dexed isn't yet.</p>
 </div>
 </section>
 

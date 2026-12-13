@@ -1,12 +1,13 @@
-// The website: its home page at /, the download page at /downloads, the
-// pricing page at /pricing, the models page at /models and the terms of
-// service at /terms. The root URL answers programs with the service
+// The website: its home page at /, the download page at /downloads (and the
+// install script it offers, /install.sh), the pricing page at /pricing, the
+// models page at /models and the terms of service at /terms. The root URL answers programs with the service
 // information (JSON), as before: only a request whose Accept header prefers
 // HTML, as a browser's does, gets the page.
 
 import type { FastifyInstance } from 'fastify';
 import type { Config } from '../config.js';
 import type { NetworkModels, NetworkModelsSnapshot } from '../network/models.js';
+import { installScript } from '../web/downloads/install.js';
 import { renderDownloadsPage } from '../web/downloads/page.js';
 import { renderModelsPage } from '../web/models/page.js';
 import { MODELS_CSS } from '../web/models/style.js';
@@ -37,6 +38,12 @@ export function siteRoutes(app: FastifyInstance, config: Config, info: object, n
     '/static/models.css': modelsCss,
     '/static/terms.css': termsCss,
     '/downloads': html(renderDownloadsPage({ siteCss: css.href, css: downloadsCss.href, js: downloadsJs.href, year })),
+    // Plain text, so that people can read it before they run it.
+    '/install.sh': {
+      type: 'text/plain; charset=utf-8',
+      body: installScript(config.apiUrl ?? config.publicUrl ?? `http://localhost:${config.port}`),
+      cache: 'public, max-age=300',
+    },
     '/pricing': html(renderPricingPage({ siteCss: css.href, css: pricingCss.href, year })),
     '/terms': html(renderTermsPage({ siteCss: css.href, css: termsCss.href, year, recordDays: config.usageRecordTtlDays })),
   });

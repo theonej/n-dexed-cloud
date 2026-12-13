@@ -16,6 +16,7 @@ import { HealthChecker } from './health/checker.js';
 import { MachineService } from './machines/service.js';
 import { NetworkModels } from './network/models.js';
 import { UsageRecorder } from './proxy/recorder.js';
+import { DownloadCodes } from './releases/codes.js';
 import type { ReleaseStore } from './releases/store.js';
 import { Scheduler } from './proxy/scheduler.js';
 import { DailyReport } from './stats/report.js';
@@ -56,6 +57,8 @@ export interface Services {
   report: DailyReport;
   /** The n-dexed binaries people download; null when no bucket is configured. */
   releases: ReleaseStore | null;
+  /** The codes in the install command, which let install.sh download without a sign-in. */
+  downloadCodes: DownloadCodes;
   limits: {
     signup: RateLimiter;
     login: RateLimiter;
@@ -142,6 +145,7 @@ export function createServices(
     traffic,
     report,
     releases,
+    downloadCodes: new DownloadCodes(config.jwtSecret, config.downloadCodeTtlSeconds),
     limits,
     state: { draining: false },
     log,

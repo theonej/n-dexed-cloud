@@ -97,14 +97,16 @@ People use the account pages ([service/src/web/account/](service/src/web/account
 
 - **`/signup`**: an email address, a password (at least 10 characters) and its confirmation. Each problem is shown beside its field. A line above the button says that creating an account accepts the terms of service.
 - **`/login`**, with a link to **`/reset-password`**, which emails a link back to the same page to choose a new password.
-- **`/account`**: verify the address (with a button to send the link again), download n-dexed for the platform the browser runs on (or another one picked from a list), create the first API key (shown once), and the next steps. It notices when the link was opened in another tab.
+- **`/account`**: verify the address (with a button to send the link again), get n-dexed for the platform the browser runs on (or another one picked from a list): on macOS and Linux a command to paste in a terminal, on Windows the installer to download, create the first API key (shown once), and the next steps. It notices when the link was opened in another tab.
 - **`/machines`**: the account's machines, each with whether it is online, paused or serving a request, its address, models, last check, requests and tokens served, and how the control plane connects to it. Each one can be checked at once, paused or resumed, renamed or removed (after a confirmation). The page looks again every 30 seconds while it is in view. Machines are added by the installer, or with `POST /v1/machines`.
 - **`/api-keys`**: the account's API keys, by name and the start of the key, with when each was created and last used. A new key is shown once; revoking one asks first. An unverified account can see its keys but not create any.
 - **`/earnings`**: what the account's machines earned, month by month: this month so far, last month and the past 12 months, a chart of the 12 months, and each machine's requests, tokens and earnings in the month chosen. These four signed-in pages share a bar across the top with links between them.
 - **`/verify-email`**: where the emailed link leads.
-- **`/downloads`**, styled like the website: the latest n-dexed for each platform, how to install it on macOS, Linux and Windows, and every earlier version with its `SHA256SUMS`. Signed-out visitors are asked to sign up or log in first.
+- **`/downloads`**, styled like the website: the latest n-dexed for each platform (the install command for macOS and Linux, a Download button for Windows), how to run its installer, and every earlier version with its `SHA256SUMS`. Signed-out visitors are asked to sign up or log in first.
 
-**Downloads** come from the S3 bucket that n-dexed's `scripts/publish.sh` uploads to (`BINARIES_BUCKET`), laid out as `<version>/n-dexed-<version>-<os>-<arch>.<ext>` (a `.zip` for macOS and a `.tar.gz` for Linux, each unpacking to a folder of that name with the program `n-dexed` in it, and the `.exe` for Windows; versions published before the archives hold the bare programs, `n-dexed-<version>-<os>-<arch>[.exe]`), `<version>/SHA256SUMS`, `<version>/build.json` and `latest.json`. The download page shows the install steps that fit the chosen file. The bucket stays private. A version is listed once its `build.json` is there, which the script uploads last; the latest is the one `latest.json` names, or else the highest complete version. The listing is cached for a minute per task, and if S3 fails the last listing is served. A download is a presigned link that works for `DOWNLOAD_LINK_TTL_SECONDS`, so only signed-in people (a session or an API key) can fetch the binaries.
+**Downloads** come from the S3 bucket that n-dexed's `scripts/publish.sh` uploads to (`BINARIES_BUCKET`), laid out as `<version>/n-dexed-<version>-<os>-<arch>.<ext>` (a `.zip` for macOS and a `.tar.gz` for Linux, each unpacking to a folder of that name with the program `n-dexed` in it, and the `.exe` for Windows; versions published before the archives hold the bare programs, `n-dexed-<version>-<os>-<arch>[.exe]`), `<version>/SHA256SUMS`, `<version>/build.json` and `latest.json`. The bucket stays private. A version is listed once its `build.json` is there, which the script uploads last; the latest is the one `latest.json` names, or else the highest complete version. The listing is cached for a minute per task, and if S3 fails the last listing is served. A download is a presigned link that works for `DOWNLOAD_LINK_TTL_SECONDS`, so only signed-in people (a session or an API key) can fetch the binaries.
+
+**The install script** for macOS and Linux, `/install.sh` (`service/src/web/downloads/install.sh`), is what the command on `/account` and `/downloads` runs: `curl -fsSL https://<site>/install.sh | sh -s -- <code>`. It downloads the latest version for the computer it runs on through `GET /v1/downloads/file`, checks its SHA-256, unpacks it, and puts the program in `~/.local/bin` (or where `n-dexed install` put it before, or `N_DEXED_BIN_DIR`). Then it adds that folder to `PATH` in the startup file of the user's shell (zsh, bash or fish), as `n-dexed install` does, unless `N_DEXED_NO_MODIFY_PATH=1`. The code at the end of the command comes from `POST /v1/downloads/code` and works for `DOWNLOAD_CODE_TTL_SECONDS`, so the command needs no session token or API key. A code is its expiry time and an HMAC of it (keyed from `JWT_SECRET`): the server stores nothing. The server fills in its own address (`API_URL`, or `PUBLIC_URL`) when it serves the script, and the build copies the script next to its module in `dist/`.
 
 The session is kept for the browser tab, so the docs page's Try it works too. The website, the pages and the docs share a strict content security policy: no inline code, requests only to the same origin, no framing ([service/src/routes/pages.ts](service/src/routes/pages.ts)).
 
@@ -144,11 +146,14 @@ Send a session token or an API key as `Authorization: Bearer <token>`. Errors us
 | `GET /v1/models` | either | Models served by the account's online machines. |
 | `GET /v1/downloads` | either | Every published version of n-dexed, newest first, with each file's platform, size and (for the latest) SHA-256, and which version is latest. `503` if the server has no binaries bucket. |
 | `GET /v1/downloads/link?platform=darwin-arm64[&version=]` or `?path=` | either | A short-lived download link for one binary (the latest version unless `version` is given), or for any listed file by its `path`. `404` if there is no such release or file. |
+| `POST /v1/downloads/code` | either | `{code, expiresAt, command}`: a download code, and the command that runs the install script with it. |
+| `GET /v1/downloads/file?platform=linux-amd64[&version=][&code=]` or `?path=` | either, or `code` | A `302` to the file's download link, with its name, version and SHA-256 in `x-n-dexed-file`, `x-n-dexed-version` and `x-n-dexed-sha256`. A download code works in place of credentials. |
 | `GET /` | none | The website for a browser; otherwise the service's name and its main links, as JSON. |
 | `GET /healthz` | none | Load balancer check. Does not touch DynamoDB. |
 | `GET /docs`, `GET /docs/json`, `GET /docs/yaml` | none | API reference page and the OpenAPI 3.1 document. |
 | `GET /signup`, `/login`, `/account`, `/earnings`, `/verify-email`, `/reset-password` | none | Account pages. |
 | `GET /downloads` | none | Download page. The downloads themselves need a sign-in. |
+| `GET /install.sh` | none | The install script for macOS and Linux, as plain text. Downloading with it needs a download code. |
 | `GET /pricing` | none | Pricing page. |
 | `GET /models` | none | The models running on the network, with each one's servers and token capacity. |
 | `GET /terms` | none | Terms of service. |
@@ -168,7 +173,7 @@ Requires Node 24 or newer. No AWS account is needed: `npm run dev` runs an in-pr
 ```sh
 cd service
 npm install
-npm test                 # 211 tests: unit, HTTP API, proxying, multi-task leasing, mTLS, docs, account pages, website, downloads, earnings, pricing, published models, models page, terms of service, email links, usage reports, daily report
+npm test                 # 233 tests: unit, HTTP API, proxying, multi-task leasing, mTLS, docs, account pages, website, downloads, the install script (run with sh, dash and bash), earnings, pricing, published models, models page, terms of service, email links, usage reports, daily report
 npm run dev              # http://127.0.0.1:8080 (website at /, docs at /docs, sign-up at /signup), accepts local http:// machines
 ```
 
@@ -267,6 +272,7 @@ The service reads its configuration from the environment ([service/src/config.ts
 | `REPORT_HOUR_UTC` | 13 | The hour (UTC, 0–23) after which the previous day's report is sent. |
 | `BINARIES_BUCKET`, `BINARIES_REGION` | none, `AWS_REGION` | The bucket of n-dexed binaries. Without it, downloads are off and their endpoints return `503`. |
 | `DOWNLOAD_LINK_TTL_SECONDS` | 300 | How long a download link works. |
+| `DOWNLOAD_CODE_TTL_SECONDS` | 3600 | How long the download code in the install command works. |
 | `PRICE_PER_TOKEN_USD` | 0.0001 | What a machine earns per token it serves, in dollars, as a decimal (up to 12 places). Earnings are worked out from the daily totals when asked for, so a new price applies to past months too. |
 | `NETWORK_STATS_CACHE_SECONDS` | 60 | How long each task reuses the figures on `/models` before working them out again. |
 | `TRUST_PROXY_HOPS` | 0 (1 on AWS) | Trusted `X-Forwarded-For` hops, for client IPs. |
