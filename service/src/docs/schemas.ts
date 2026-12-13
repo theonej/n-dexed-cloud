@@ -373,6 +373,23 @@ export const ModelList = z.strictObject({ object: z.literal('list'), data: z.arr
 const TokenUsage = z.looseObject({ prompt_tokens: count, completion_tokens: count, total_tokens: count });
 const finishReason = z.enum(['stop', 'length']).meta({ description: '`stop`: the model finished or hit a stop sequence. `length`: `max_tokens` reached.' });
 
+const OutputFile = z
+  .looseObject({
+    filename: z.string().meta({ examples: ['response.pdf'] }),
+    mime_type: z.string().optional().meta({ examples: ['application/pdf'] }),
+    bytes: count.optional().meta({ description: "The file's size." }),
+    file_data: z.string().optional().meta({ description: 'The file, base64-encoded.' }),
+    notes: z
+      .array(z.string())
+      .optional()
+      .meta({ description: "What the file could not keep, such as characters a PDF's fonts lack. Only when there are any." }),
+    error: z
+      .string()
+      .optional()
+      .meta({ description: 'Why there is no file, such as an answer with no data for a spreadsheet. Then there is no file_data.' }),
+  })
+  .meta({ description: 'The reply as a file, when the request had output_file.' });
+
 export const ChatCompletion = z.looseObject({
   id: z.string().meta({ examples: ['chatcmpl-4f1c…'] }),
   object: z.literal('chat.completion'),
@@ -381,7 +398,7 @@ export const ChatCompletion = z.looseObject({
   choices: z.array(
     z.looseObject({
       index: z.number().int(),
-      message: z.looseObject({ role: z.literal('assistant'), content: z.string() }),
+      message: z.looseObject({ role: z.literal('assistant'), content: z.string(), file: OutputFile.optional() }),
       finish_reason: finishReason,
     }),
   ),
@@ -397,7 +414,9 @@ export const ChatCompletionChunk = z.looseObject({
     .array(
       z.looseObject({
         index: z.number().int(),
-        delta: z.looseObject({ role: z.literal('assistant').optional(), content: z.string().optional() }),
+        delta: z
+          .looseObject({ role: z.literal('assistant').optional(), content: z.string().optional(), file: OutputFile.optional() })
+          .meta({ description: 'With output_file, the file comes in a chunk of its own, just before the one with finish_reason.' }),
         finish_reason: finishReason.nullable(),
       }),
     )
@@ -452,16 +471,66 @@ const generation = {
   n: z.literal(1).optional().meta({ description: 'Choices to generate. Only 1 is supported.' }),
 };
 
+const TextPart = z.object({ type: z.literal('text'), text: z.string() });
+
+const FilePart = z
+  .object({
+    type: z.literal('file'),
+    file: z.object({
+      filename: z.string().optional().meta({ description: 'Shown to the model with the file.', examples: ['notes.txt'] }),
+      file_data: z.string().meta({
+        description: "The file's contents, base64-encoded: plain, or as a data URL such as `data:text/plain;base64,…`.",
+      }),
+    }),
+  })
+  .meta({
+    description:
+      'A text file, such as code, Markdown, CSV, JSON or a log, in UTF-8 or UTF-16 with a byte-order mark. ' +
+      'It reaches the model with its name, before or after the text parts as you order them, and counts toward the context window. ' +
+      'PDFs, Word and Excel files and images are refused, and so is `file_id`: there is no Files API. ' +
+      'A machine whose n-dexed is too old to read files answers 400.',
+  });
+
 export const ChatMessage = z.object({
   role: z.enum(['system', 'developer', 'user', 'assistant']),
   content: z
-    .union([z.string(), z.array(z.object({ type: z.literal('text'), text: z.string() })), z.null()])
-    .meta({ description: 'Text, or an array of text parts. Images and tool calls are not supported.' }),
+    .union([z.string(), z.array(z.union([TextPart, FilePart])), z.null()])
+    .meta({ description: 'Text, or an array of parts: text, and text files. Images and tool calls are not supported.' }),
 });
+
+const OutputFileRequest = z
+  .object({
+    format: z
+      .enum(['docx', 'pdf', 'csv', 'tsv', 'text'])
+      .optional()
+      .meta({
+        description:
+          'docx, pdf, csv and tsv convert the reply; text keeps it as the model wrote it. Without a format, the filename decides: ' +
+          'a name that does not end in .docx, .pdf, .csv or .tsv gets text. Give a format, a filename or both.',
+      }),
+    filename: z
+      .string()
+      .optional()
+      .meta({
+        description: "The name the file comes with. Default: response.<format>, or response.txt for text. With a format, it has to end in that format's extension.",
+        examples: ['report.pdf'],
+      }),
+    paper: z
+      .enum(['letter', 'a4'])
+      .optional()
+      .meta({ description: "Page size of Word documents and PDFs. Default: the machine's." }),
+  })
+  .meta({
+    description:
+      'An n-dexed extension: the reply comes as a file too, in message.file, base64-encoded: a Word document or PDF made from the Markdown the model writes, ' +
+      'a spreadsheet from its table or CSV, or a text file. For a document or spreadsheet, the machine adds a sentence to the last user message saying what the reply will become; ' +
+      'it counts toward prompt_tokens. A machine whose n-dexed is too old for files ignores the field and replies without message.file.',
+  });
 
 export const ChatCompletionRequest = z.looseObject({
   ...generation,
   messages: z.array(ChatMessage).min(1),
+  output_file: OutputFileRequest.optional(),
 });
 
 export const CompletionRequest = z.looseObject({
