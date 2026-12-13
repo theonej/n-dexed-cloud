@@ -1,15 +1,17 @@
-// The account pages (/signup, /login, /account, /verify-email,
-// /reset-password): they are served under a strict policy, their forms follow
-// the API's rules, their scripts find the elements they look up, and the API
-// answers the way those scripts expect.
+// The account pages (/signup, /login, /account, /machines, /api-keys,
+// /verify-email, /reset-password): they are served under a strict policy,
+// their forms follow the API's rules, their scripts find the elements they
+// look up, and the API answers the way those scripts expect.
 
 import vm from 'node:vm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DOCS_JS } from '../src/docs/assets.js';
-import { EMAIL_MAX_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../src/routes/account.js';
+import { MACHINE_NAME_MAX_LENGTH } from '../src/machines/service.js';
+import { EMAIL_MAX_LENGTH, NAME_MAX_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../src/routes/account.js';
 import { PAGES, type PageName } from '../src/web/account/pages.js';
 import { PAGE_SCRIPTS, SCRIPT_PARTS, SESSION_KEY } from '../src/web/account/scripts.js';
-import { type Harness, startHarness } from './support/harness.js';
+import { FakeNode } from './support/fakeNode.js';
+import { type Harness, eventually, startHarness } from './support/harness.js';
 
 let h: Harness;
 const html = {} as Record<PageName, string>;
@@ -266,6 +268,133 @@ describe('what the pages rely on from the API', () => {
       expect(SCRIPT_PARTS.common).toContain('"email_unavailable"');
     } finally {
       h.mailer.failing = false;
+    }
+  });
+});
+
+describe('the machines and API keys pages', () => {
+  const SIGNED_IN = ['account', 'machines', 'api-keys', 'earnings'] as const;
+
+  it('link the signed-in pages to one another, each marking itself', () => {
+    for (const page of SIGNED_IN) {
+      const nav = html[page].match(/<nav class="nav" aria-label="Your account">[\s\S]*?<\/nav>/)?.[0] ?? '';
+      expect([...nav.matchAll(/href="\/([\w-]+)"/g)].map((m) => m[1]), page).toEqual([...SIGNED_IN]);
+      expect(nav, page).toContain(`<a href="/${page}" aria-current="page">`);
+      expect(nav.match(/aria-current/g), page).toHaveLength(1);
+      expect(nav, page).toContain('id="logout"');
+    }
+    for (const page of ['signup', 'login', 'verify-email', 'reset-password'] as const) expect(html[page], page).not.toContain('id="logout"');
+  });
+
+  it("check names against the API's limits, and ask before what can't be undone", () => {
+    expect(tag('api-keys', 'key-name')).toContain(`maxlength="${NAME_MAX_LENGTH}"`);
+    expect(tag('api-keys', 'key-count')).toContain(`data-max="${h.config.maxApiKeysPerAccount}"`);
+    expect(PAGE_SCRIPTS.machines).toContain(`const MAX_NAME = ${MACHINE_NAME_MAX_LENGTH};`);
+    // The rename field the script makes has a label and an error, like the fields on the pages.
+    for (const part of ['label.htmlFor = id;', 'input.setAttribute("aria-describedby", id + "-error");', 'error.id = id + "-error";']) {
+      expect(SCRIPT_PARTS.pages.machines).toContain(part);
+    }
+    expect(tag('machines', 'remove-dialog')).toMatch(/^<dialog /);
+    expect(tag('api-keys', 'revoke-dialog')).toMatch(/^<dialog /);
+    // A machine is added by the installer, which the page points to.
+    expect(html.machines).toContain('href="/downloads#install"');
+  });
+
+  it('lists, creates and revokes API keys the way the API keys page expects', async () => {
+    const script = PAGE_SCRIPTS['api-keys'];
+    const { token } = await h.signup();
+    expect(script).toContain('api("GET", "/v1/account/api-keys", undefined, token)');
+    expect((await h.call('GET', '/v1/account/api-keys', { token })).body).toEqual({ object: 'list', data: [] });
+
+    expect(script).toContain('api("POST", "/v1/account/api-keys", { name: label }, token)');
+    const created = await h.call('POST', '/v1/account/api-keys', { token, body: { name: '  laptop  ' } });
+    expect(created.status).toBe(201);
+    const key = created.body.apiKey;
+    expect(key).toEqual({ id: expect.any(String), object: 'api_key', name: 'laptop', prefix: expect.any(String), createdAt: expect.any(String), lastUsedAt: null });
+    // The page shows the prefix, and the secret once.
+    expect(created.body.key.startsWith(key.prefix)).toBe(true);
+    expect((await h.call('GET', '/v1/account/api-keys', { token })).body.data).toEqual([key]);
+
+    // Once used, the list says when.
+    expect((await h.call('GET', '/v1/models', { token: created.body.key })).status).toBe(200);
+    await eventually(async () => (await h.call('GET', '/v1/account/api-keys', { token })).body.data[0].lastUsedAt);
+
+    expect(script).toContain('api("DELETE", "/v1/account/api-keys/" + encodeURIComponent(k.id), undefined, token)');
+    expect((await h.call('DELETE', `/v1/account/api-keys/${key.id}`, { token })).status).toBe(204);
+    expect((await h.call('GET', '/v1/models', { token: created.body.key })).status).toBe(401);
+    expect((await h.call('GET', '/v1/account/api-keys', { token })).body.data).toEqual([]);
+    // Revoked again, from another tab: the page takes the 404 as done.
+    expect((await h.call('DELETE', `/v1/account/api-keys/${key.id}`, { token })).status).toBe(404);
+    expect(script).toContain('r.status !== 404');
+  });
+
+  it('tells the API keys page when the account is unverified, or has all the keys it can', async () => {
+    const script = PAGE_SCRIPTS['api-keys'];
+    const unverified = await h.signup(undefined, undefined, { verify: false });
+    const refused = await h.call('POST', '/v1/account/api-keys', { token: unverified.token, body: { name: 'ci' } });
+    expect(refused.body.error.code).toBe('email_not_verified');
+    expect(script).toContain('"email_not_verified"');
+    expect(script).toContain('verified = a.body.emailVerified');
+
+    const small = await startHarness({ maxApiKeysPerAccount: 1 });
+    try {
+      expect(await (await fetch(`${small.base}/api-keys`)).text()).toContain('data-max="1"');
+      const { token } = await small.signup();
+      expect((await small.call('POST', '/v1/account/api-keys', { token, body: { name: 'one' } })).status).toBe(201);
+      const full = await small.call('POST', '/v1/account/api-keys', { token, body: { name: 'two' } });
+      expect(full.status).toBe(400);
+      expect(full.body.error.code).toBe('api_key_limit');
+      expect(script).toContain('"api_key_limit"');
+    } finally {
+      await small.close();
+    }
+  });
+
+  it('lists, pauses, renames, checks and removes machines the way the machines page expects', async () => {
+    const script = PAGE_SCRIPTS.machines;
+    const node = await FakeNode.start();
+    try {
+      const { token } = await h.signup();
+      const registered = await h.registerMachine(token, node, { name: 'studio' });
+      const path = `/v1/machines/${registered.id}`;
+
+      expect(script).toContain('api("GET", "/v1/machines", undefined, token)');
+      const [m] = (await h.call('GET', '/v1/machines', { token })).body.data;
+      // Every field a card shows.
+      expect(m).toMatchObject({ id: registered.id, name: 'studio', endpoint: node.url, enabled: true, busy: false, auth: { type: 'bearer', clientCert: null } });
+      expect(['pending', 'online', 'offline']).toContain(m.status);
+      expect(m.models).toEqual(expect.any(Array));
+      expect(m).toHaveProperty('published');
+      expect(Object.keys(m.health).sort()).toEqual(['consecutiveFailures', 'lastCheckedAt', 'lastError', 'lastOnlineAt']);
+      expect(m.usage).toMatchObject({ requests: 0, totalTokens: 0 });
+      expect(typeof m.createdAt).toBe('string');
+
+      expect(script).toContain('api("PATCH", path(card), { enabled }, token)');
+      const paused = await h.call('PATCH', path, { token, body: { enabled: false } });
+      expect(paused.status).toBe(200);
+      expect(paused.body.machine.enabled).toBe(false);
+      expect((await h.call('PATCH', path, { token, body: { enabled: true } })).body.machine.enabled).toBe(true);
+
+      expect(script).toContain('api("PATCH", path(card), { name }, token)');
+      expect((await h.call('PATCH', path, { token, body: { name: ' garage ' } })).body.machine.name).toBe('garage');
+      expect((await h.call('PATCH', path, { token, body: { name: 'x'.repeat(MACHINE_NAME_MAX_LENGTH + 1) } })).status).toBe(400);
+
+      expect(script).toContain('api("POST", path(card, "/check"), undefined, token)');
+      const checked = await h.call('POST', `${path}/check`, { token });
+      expect(checked.status).toBe(200);
+      expect(checked.body).toMatchObject({ id: registered.id, status: 'online' });
+      expect(checked.body.health.lastCheckedAt).toEqual(expect.any(String));
+
+      expect(script).toContain('api("DELETE", path(card), undefined, token)');
+      expect((await h.call('DELETE', path, { token })).status).toBe(204);
+      expect((await h.call('GET', '/v1/machines', { token })).body.data).toEqual([]);
+      // Removed again, from another tab: the page takes the 404 as done.
+      expect((await h.call('DELETE', path, { token })).status).toBe(404);
+      expect(script).toContain('r.status !== 404');
+      for (const action of ['/check', '']) expect((await h.call(action ? 'POST' : 'PATCH', path + action, { token, body: action ? undefined : { enabled: false } })).status).toBe(404);
+      expect(script).toContain('if (r.status === 404) return gone(card);');
+    } finally {
+      await node.close();
     }
   });
 });

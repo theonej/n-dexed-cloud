@@ -53,7 +53,10 @@ export const BearerAuthInput = z.object({
 export const AuthInput = z.discriminatedUnion('type', [MtlsAuthInput, BearerAuthInput]);
 export type AuthInput = z.infer<typeof AuthInput>;
 
-const name = z.string().trim().min(1).max(100);
+/** Longest machine name. Also used by the machines page (web/account/), which checks it before sending. */
+export const MACHINE_NAME_MAX_LENGTH = 100;
+
+const name = z.string().trim().min(1).max(MACHINE_NAME_MAX_LENGTH);
 const endpoint = z
   .string()
   .trim()

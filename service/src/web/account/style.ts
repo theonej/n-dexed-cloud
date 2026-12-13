@@ -155,14 +155,19 @@ select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px
 .steps .download + .error { margin: -0.25rem 0 0.75rem; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-/* Signed in: links between the account's pages. */
+/* Signed in: a bar across the top, as wide as the widest page, with links between the account's pages. */
+.top.signed { flex-wrap: wrap; gap: 0.5rem 1.5rem; max-width: 54rem; margin: 0 auto; padding: 1.6rem 1.5rem 0; }
+.signed .brand { white-space: nowrap; }
+.signed + main { padding-top: 10vh; }
+.signed + main.wide { padding-top: 5vh; }
 .nav { display: flex; flex-wrap: wrap; gap: 0.35rem 1.1rem; align-items: baseline; justify-content: flex-end; }
 .nav a { color: var(--muted); font-size: 13.5px; }
 .nav a:hover { color: var(--text); text-decoration: none; }
 .nav a[aria-current="page"] { color: var(--text); font-weight: 500; }
 
-/* The earnings page: wider, for its chart and table. */
+/* The machines, API keys and earnings pages: wider, for their lists, tables and chart. */
 main.wide { max-width: 54rem; padding-top: 8vh; }
+[tabindex="-1"]:focus { outline: none; }
 .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; margin: 0 0 1rem; }
 .tile, .card { background: var(--field); border: 1px solid var(--line); border-radius: 12px; }
 .tile { padding: 0.95rem 1.1rem 1rem; }
@@ -242,6 +247,91 @@ tfoot th, tfoot td { padding-bottom: 0; font-weight: 600; border-bottom: 0; }
 .tag { padding: 0.05rem 0.45rem; color: var(--faint); border: 1px solid var(--line); border-radius: 999px; font-size: 11.5px; font-weight: 400; }
 .empty { margin: 0; color: var(--muted); font-size: 14.5px; }
 
+/* A button for something that can't be undone; a quieter one where several sit together. */
+.danger { padding: 0.45rem 0.9rem; color: var(--bg); background: var(--red); border: 0; border-radius: 8px; font-size: 13.5px; font-weight: 500; }
+.danger:hover:not(:disabled) { opacity: 0.88; }
+.secondary.danger-text { color: var(--red); }
+dialog {
+  width: min(27rem, calc(100% - 2rem));
+  padding: 1.3rem 1.4rem 1.2rem;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 18px 50px rgb(0 0 0 / 0.22);
+}
+dialog::backdrop { background: rgb(0 0 0 / 0.38); }
+dialog h2 { margin: 0 0 0.5rem; font-size: 16px; font-weight: 600; }
+dialog p { margin: 0 0 1rem; color: var(--muted); font-size: 14.5px; overflow-wrap: anywhere; }
+dialog .alert { margin: 0 0 1rem; color: var(--red); }
+.actions.end { justify-content: flex-end; }
+
+/* The machines page: a card for each machine. */
+.page-head { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; justify-content: space-between; margin: 0 0 0.35rem; }
+.page-head h1 { margin: 0; }
+.machines { display: grid; gap: 0.75rem; margin: 0 0 1rem; }
+.machine { padding: 1.05rem 1.25rem 1.15rem; background: var(--field); border: 1px solid var(--line); border-radius: 12px; }
+.machine-head { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; align-items: center; justify-content: space-between; }
+.machine-title { display: flex; flex-wrap: wrap; gap: 0.35rem 0.6rem; align-items: center; min-width: 0; }
+.machine h2 { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.states { display: inline-flex; flex-wrap: wrap; gap: 0.35rem; }
+/* A state is always a word; its dot only repeats it. */
+.state {
+  display: inline-flex;
+  gap: 0.35rem;
+  align-items: center;
+  padding: 0.08rem 0.55rem;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.state::before { content: ""; width: 0.45rem; height: 0.45rem; background: var(--faint); border-radius: 50%; }
+.state.ok { color: var(--green); }
+.state.ok::before { background: var(--green); }
+.state.bad { color: var(--red); }
+.state.bad::before { background: var(--red); }
+.state.wait { color: var(--amber); }
+.state.wait::before { background: var(--amber); }
+.state.busy { color: var(--accent); }
+.state.busy::before { background: var(--accent); }
+.machine-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.machine-actions .secondary { padding: 0.3rem 0.7rem; font-size: 13px; }
+.rename { flex: 1 1 22rem; display: grid; gap: 0.35rem; }
+.rename input { padding: 0.4rem 0.65rem; font-size: 14.5px; }
+.rename .primary, .rename .secondary { flex: none; margin: 0; padding: 0.4rem 0.85rem; font-size: 13.5px; }
+.endpoint { margin: 0.3rem 0 0.95rem; }
+.endpoint code { padding: 0; background: none; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: 0.8rem 1.25rem; margin: 0; }
+.facts div { min-width: 0; }
+.facts dt { color: var(--faint); font-size: 12.5px; }
+.facts dd { margin: 0; font-size: 14px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.facts .fact-models { grid-column: 1 / -1; }
+.machine-error { margin: 0.9rem 0 0; color: var(--red); font-size: 13.5px; overflow-wrap: anywhere; }
+.machine-error:empty { display: none; }
+.machine .status { margin: 0.7rem 0 0; color: var(--muted); }
+
+/* The API keys page: the form, the new key, and the list. */
+.card form .pick input { flex: 1; min-width: 0; }
+.card form .pick .primary { margin: 0; }
+.new-key {
+  margin: 1rem 0 0;
+  padding: 0.9rem 1rem;
+  background: color-mix(in srgb, var(--green) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--green) 30%, transparent);
+  border-radius: 10px;
+}
+.new-key p { margin: 0; font-size: 14px; }
+.new-key .secondary { padding: 0.3rem 0.75rem; font-size: 13px; }
+.new-key strong { font-weight: 600; overflow-wrap: anywhere; }
+th .prefix { display: block; width: fit-content; margin: 0.15rem 0 0; color: var(--muted); font-size: 12px; font-weight: 400; white-space: nowrap; }
+thead th, td time, td.never { white-space: nowrap; }
+td.never { color: var(--faint); }
+td.act { text-align: right; }
+td.act .secondary { padding: 0.25rem 0.65rem; font-size: 12.5px; }
+
 @media (max-width: 640px) {
   .tiles { grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
   .tile { display: flex; flex-wrap: wrap; gap: 0 0.75rem; align-items: baseline; padding: 0.75rem 1rem; }
@@ -251,6 +341,12 @@ tfoot th, tfoot td { padding-bottom: 0; font-weight: 600; border-bottom: 0; }
 }
 @media (max-width: 480px) {
   main { padding-top: 3rem; }
+  .top.signed { flex-direction: column; align-items: flex-start; padding-top: 1.25rem; }
+  .signed .nav { justify-content: flex-start; gap: 0.35rem 1rem; }
+  .signed + main, .signed + main.wide { padding-top: 2.25rem; }
+  .machine { padding: 0.95rem 1rem 1rem; }
+  .machine-actions { display: grid; flex: 1 1 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.7rem 1rem; }
   .card { padding: 1rem; }
   .chart { margin-left: 2.9rem; }
   .m3 { display: none; }

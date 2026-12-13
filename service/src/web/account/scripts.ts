@@ -7,6 +7,7 @@
 // forgets it; sessions are signed tokens that expire on their own, and changing
 // the password ends all of them.
 
+import { MACHINE_NAME_MAX_LENGTH } from '../../machines/service.js';
 import { DOWNLOAD_HELPERS } from '../downloads/helpers.js';
 import type { PageName } from './pages.js';
 
@@ -347,7 +348,7 @@ const ACCOUNT = `
         error.textContent = "Verify your email address first.";
         return load();
       }
-      error.textContent = trouble(r, "Could not create a key") + (r.status === 400 ? " You can manage keys from the API reference." : "");
+      error.textContent = trouble(r, "Could not create a key") + (r.status === 400 ? " You can manage keys on the API keys page." : "");
       return;
     }
     $("key-value").textContent = r.body.key;
@@ -784,17 +785,562 @@ const RESET_PASSWORD = `
   }
 `;
 
+/**
+ * Code the machines and API keys pages share: numbers, dates, and a dialog
+ * that asks before something can't be undone.
+ */
+const MANAGE_HELPERS = `
+  const group = (digits) => digits.replace(/\\B(?=(\\d{3})+(?!\\d))/g, ",");
+  const count = (n) => group(String(n));
+  const day = (iso) => new Date(iso).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+  const moment = (iso) => new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
+  const relative = new Intl.RelativeTimeFormat("en-US", { numeric: "auto" });
+  const UNITS = [["year", 31536000], ["month", 2592000], ["week", 604800], ["day", 86400], ["hour", 3600], ["minute", 60]];
+  /** "just now", "5 minutes ago", "yesterday", "3 months ago". */
+  function ago(iso) {
+    const seconds = (Date.parse(iso) - Date.now()) / 1000;
+    if (Math.abs(seconds) < 45) return "just now";
+    const [unit, size] = UNITS.find(([, size]) => Math.abs(seconds) >= size) || UNITS[UNITS.length - 1];
+    return relative.format(Math.round(seconds / size), unit);
+  }
+  /** A <time> showing words, with the exact moment on hover. */
+  function time(iso, words) {
+    const el = document.createElement("time");
+    el.dateTime = iso;
+    el.title = moment(iso);
+    el.textContent = words;
+    return el;
+  }
+  /** An element with a class and, optionally, text. */
+  function make(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+  function link(href, text) {
+    const a = make("a", "", text);
+    a.href = href;
+    return a;
+  }
+
+  /**
+   * A dialog that asks before an action. The returned function opens it with a
+   * message and the action, which resolves to an error message, or "" when
+   * done. The dialog stays open, showing the error, until the action succeeds
+   * or it is cancelled. Focus goes back to the button that opened it, or to
+   * fallback when that button is gone.
+   */
+  function confirmer(dialog, parts, fallback) {
+    let action = null;
+    let opener = null;
+    parts.cancel.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => {
+      action = null;
+      (opener && opener.isConnected ? opener : fallback).focus();
+    });
+    parts.confirm.addEventListener("click", async () => {
+      if (!action || parts.confirm.disabled) return;
+      const run = action;
+      busy(parts.confirm, parts.busyLabel);
+      parts.error.textContent = "";
+      const problem = await run();
+      idle(parts.confirm);
+      if (problem) parts.error.textContent = problem;
+      else if (dialog.open) dialog.close();
+    });
+    return (message, run, from) => {
+      parts.text.textContent = message;
+      parts.error.textContent = "";
+      action = run;
+      opener = from;
+      dialog.showModal();
+      parts.cancel.focus();
+    };
+  }
+`;
+
+const MACHINES = `
+  const token = session.get();
+  if (!token) {
+    location.replace("/login");
+    return;
+  }
+  function signOut() {
+    session.clear();
+    location.replace("/login");
+  }
+  $("logout").addEventListener("click", signOut);
+
+  const MAX_NAME = ${MACHINE_NAME_MAX_LENGTH};
+  const list = $("machines");
+  const listStatus = $("list-status");
+  /** Each machine's card, by machine id, in the order they were shown. */
+  const cards = new Map();
+  let loaded = false;
+  let loadedAt = 0;
+  let loading = null;
+
+  const path = (card, rest) => "/v1/machines/" + encodeURIComponent(card.machine.id) + (rest || "");
+
+  /** Fetches the machines and shows them; one fetch at a time. */
+  function load() {
+    loading ??= (async () => {
+      const r = await api("GET", "/v1/machines", undefined, token);
+      loading = null;
+      if (r.status === 401) return signOut();
+      if (!r.ok || !r.body) {
+        // A failed refresh keeps showing what was loaded before.
+        if (loaded) return;
+        $("loading").hidden = true;
+        $("load-error").textContent = trouble(r, "Could not load your machines");
+        return;
+      }
+      loaded = true;
+      loadedAt = Date.now();
+      show(r.body.data);
+    })();
+    return loading;
+  }
+
+  /**
+   * Updates the cards in place, so a refresh never moves focus or undoes a
+   * rename in progress: new machines are added at the end, and machines that
+   * are gone are taken away.
+   */
+  function show(machines) {
+    $("loading").hidden = true;
+    $("load-error").textContent = "";
+    $("main").hidden = false;
+    const ids = new Set(machines.map((m) => m.id));
+    for (const [id, card] of cards) if (!ids.has(id)) drop(card);
+    for (const m of machines) {
+      let card = cards.get(m.id);
+      if (!card) {
+        card = build(m);
+        cards.set(m.id, card);
+        list.append(card.el);
+      }
+      fill(card, m);
+    }
+    $("no-machines").hidden = cards.size > 0;
+  }
+
+  function drop(card) {
+    card.el.remove();
+    cards.delete(card.machine.id);
+    $("no-machines").hidden = cards.size > 0;
+  }
+
+  function build(m) {
+    const card = { machine: m, el: make("article", "machine") };
+    const nameId = "machine-" + m.id;
+    card.el.setAttribute("aria-labelledby", nameId);
+    card.head = make("div", "machine-head");
+    card.title = make("div", "machine-title");
+    card.name = make("h2");
+    card.name.id = nameId;
+    card.states = make("span", "states");
+    card.title.append(card.name, card.states);
+    card.actions = make("div", "machine-actions");
+    const action = (label, className, run) => {
+      const button = make("button", className, label);
+      button.type = "button";
+      // Each card has the same buttons: the machine's name tells them apart.
+      button.setAttribute("aria-describedby", nameId);
+      button.addEventListener("click", () => run(card, button));
+      card.actions.append(button);
+      return button;
+    };
+    card.check = action("Check now", "secondary", checkNow);
+    card.pause = action("Pause", "secondary", togglePause);
+    card.rename = action("Rename", "secondary", startRename);
+    card.remove = action("Remove", "secondary danger-text", askRemove);
+    card.head.append(card.title, card.actions);
+    card.endpoint = make("code");
+    const endpoint = make("p", "endpoint");
+    endpoint.append(card.endpoint);
+    card.facts = make("dl", "facts");
+    card.problem = make("p", "machine-error");
+    card.status = make("p", "status");
+    card.status.setAttribute("role", "status");
+    card.el.append(card.head, endpoint, card.facts, card.problem, card.status);
+    return card;
+  }
+
+  function state(text, kind) {
+    return make("span", "state " + kind, text);
+  }
+
+  function fact(label, value, className) {
+    const row = make("div", className);
+    const dd = make("dd");
+    dd.append(value);
+    row.append(make("dt", "", label), dd);
+    return row;
+  }
+
+  function fill(card, m) {
+    card.machine = m;
+    card.name.textContent = m.name;
+    card.endpoint.textContent = m.endpoint;
+
+    const states = [];
+    if (m.status === "online") states.push(state("Online", "ok"));
+    else if (m.status === "offline") states.push(state("Offline", "bad"));
+    else states.push(state("Not checked yet", "wait"));
+    if (!m.enabled) states.push(state("Paused", "off"));
+    else if (m.busy) states.push(state("Serving a request", "busy"));
+    card.states.replaceChildren(...states);
+    if (!card.pause.disabled) card.pause.textContent = m.enabled ? "Pause" : "Resume";
+
+    const h = m.health;
+    const waiting = m.published && m.published.models.some((p) => !p.confirmed);
+    const models = m.models.length ? m.models.join(", ") : waiting ? "Waiting for a check to confirm them" : "None yet";
+    let connection = m.auth.type === "mtls" ? "Mutual TLS" : "API key";
+    const cert = m.auth.clientCert;
+    if (cert) connection += ", certificate " + (Date.parse(cert.validTo) < Date.now() ? "expired " : "valid until ") + day(cert.validTo);
+    card.facts.replaceChildren(
+      fact("Models", models, "fact-models"),
+      fact("Last online", h.lastOnlineAt ? time(h.lastOnlineAt, ago(h.lastOnlineAt)) : "Never"),
+      fact("Last checked", h.lastCheckedAt ? time(h.lastCheckedAt, ago(h.lastCheckedAt)) : "Not yet"),
+      fact("Requests served", count(m.usage.requests)),
+      fact("Tokens", count(m.usage.totalTokens)),
+      fact("Connection", connection),
+      fact("Added", time(m.createdAt, day(m.createdAt))),
+    );
+    const failures = h.consecutiveFailures > 1 ? " (" + h.consecutiveFailures + " checks in a row)" : "";
+    card.problem.textContent = m.status !== "online" && h.lastError ? "Last check failed" + failures + ": " + h.lastError : "";
+  }
+
+  /** Says something on the card for a while. */
+  function say(card, text) {
+    card.status.textContent = text;
+    clearTimeout(card.said);
+    card.said = setTimeout(() => {
+      if (card.status.textContent === text) card.status.textContent = "";
+    }, 10000);
+  }
+
+  /** The machine was removed elsewhere, such as from another tab. */
+  function gone(card) {
+    drop(card);
+    listStatus.textContent = card.machine.name + " was already removed.";
+    $("title").focus();
+  }
+
+  async function checkNow(card, button) {
+    if (button.disabled) return;
+    busy(button, "Checking…");
+    card.status.textContent = "";
+    const r = await api("POST", path(card, "/check"), undefined, token);
+    idle(button);
+    if (r.status === 401) return signOut();
+    if (r.status === 404) return gone(card);
+    if (!r.ok || !r.body) return say(card, trouble(r, "Could not check it"));
+    fill(card, r.body);
+    say(card, r.body.status === "online" ? "Checked just now: online." : "Checked just now: it did not answer.");
+  }
+
+  async function togglePause(card, button) {
+    if (button.disabled) return;
+    const enabled = !card.machine.enabled;
+    busy(button, enabled ? "Resuming…" : "Pausing…");
+    card.status.textContent = "";
+    const r = await api("PATCH", path(card), { enabled }, token);
+    button.disabled = false;
+    delete button.dataset.label;
+    button.textContent = card.machine.enabled ? "Pause" : "Resume";
+    if (r.status === 401) return signOut();
+    if (r.status === 404) return gone(card);
+    if (!r.ok || !r.body) return say(card, trouble(r, enabled ? "Could not resume it" : "Could not pause it"));
+    fill(card, r.body.machine);
+    say(card, enabled ? "Resumed: it gets requests whenever it is online." : "Paused: it gets no new requests. Any in progress finish.");
+  }
+
+  function startRename(card) {
+    if (card.form) return;
+    const id = "rename-" + card.machine.id;
+    const form = make("form", "rename");
+    form.method = "post";
+    form.noValidate = true;
+    const label = make("label", "sr", "New name for " + card.machine.name);
+    label.htmlFor = id;
+    const input = make("input");
+    input.id = id;
+    input.type = "text";
+    input.maxLength = MAX_NAME;
+    input.required = true;
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.value = card.machine.name;
+    input.setAttribute("aria-describedby", id + "-error");
+    const save = make("button", "primary", "Save");
+    save.type = "submit";
+    const cancel = make("button", "secondary", "Cancel");
+    cancel.type = "button";
+    const row = make("div", "pick");
+    row.append(input, save, cancel);
+    const error = make("p", "error");
+    error.id = id + "-error";
+    form.append(label, row, error);
+    clearOnInput([input]);
+
+    card.form = form;
+    card.title.hidden = true;
+    card.actions.hidden = true;
+    card.head.prepend(form);
+    input.select();
+    input.focus();
+
+    const close = () => {
+      form.remove();
+      card.form = null;
+      card.title.hidden = false;
+      card.actions.hidden = false;
+      card.rename.focus();
+    };
+    cancel.addEventListener("click", close);
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") close();
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (save.disabled) return;
+      const name = input.value.trim();
+      if (!name) return fail(input, "Enter a name.");
+      if (name === card.machine.name) return close();
+      busy(save, "Saving…");
+      const r = await api("PATCH", path(card), { name }, token);
+      idle(save);
+      if (r.status === 401) return signOut();
+      if (r.status === 404) return gone(card);
+      if (!r.ok || !r.body) return fail(input, trouble(r, "Could not rename it"));
+      fill(card, r.body.machine);
+      close();
+      say(card, "Renamed.");
+    });
+  }
+
+  const askToRemove = confirmer(
+    $("remove-dialog"),
+    { text: $("remove-text"), error: $("remove-error"), cancel: $("remove-cancel"), confirm: $("remove-confirm"), busyLabel: "Removing…" },
+    $("title"),
+  );
+  function askRemove(card, button) {
+    const name = card.machine.name;
+    askToRemove(
+      "“" + name + "” stops getting requests at once, and the credentials used to reach it are deleted. " +
+        "Its usage and earnings stay in your history. To use it again, register it again.",
+      async () => {
+        const r = await api("DELETE", path(card), undefined, token);
+        if (r.status === 401) {
+          signOut();
+          return "";
+        }
+        if (!r.ok && r.status !== 404) return trouble(r, "Could not remove it");
+        drop(card);
+        listStatus.textContent = "Removed " + name + ".";
+        return "";
+      },
+      button,
+    );
+  }
+
+  // Health changes on its own: look again every half minute while the page is
+  // in view, and on coming back to it.
+  setInterval(() => {
+    if (document.visibilityState === "visible") load();
+  }, 30000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && loaded && Date.now() - loadedAt > 15000) load();
+  });
+
+  load();
+`;
+
+const API_KEYS = `
+  const token = session.get();
+  if (!token) {
+    location.replace("/login");
+    return;
+  }
+  function signOut() {
+    session.clear();
+    location.replace("/login");
+  }
+  $("logout").addEventListener("click", signOut);
+
+  const max = Number($("key-count").dataset.max) || Infinity;
+  const form = $("create");
+  const name = $("key-name");
+  const submit = $("create-submit");
+  const createError = $("create-error");
+  const listStatus = $("list-status");
+  let keys = [];
+  let verified = true;
+  let loaded = false;
+  clearOnInput([name]);
+
+  async function load() {
+    const [k, a] = await Promise.all([
+      api("GET", "/v1/account/api-keys", undefined, token),
+      api("GET", "/v1/account", undefined, token),
+    ]);
+    if (k.status === 401 || a.status === 401) return signOut();
+    if (!k.ok || !k.body) {
+      // A failed refresh keeps showing what was loaded before.
+      if (loaded) return;
+      $("loading").hidden = true;
+      $("load-error").textContent = trouble(k, "Could not load your API keys");
+      return;
+    }
+    keys = k.body.data;
+    if (a.ok && a.body) verified = a.body.emailVerified;
+    loaded = true;
+    render();
+  }
+
+  const FULL = "Your account has as many keys as it can have. Revoke one to create another.";
+
+  function render() {
+    $("loading").hidden = true;
+    $("load-error").textContent = "";
+    $("main").hidden = false;
+    $("keys").replaceChildren(...keys.map(row));
+    $("keys-table").hidden = keys.length === 0;
+    $("no-keys").hidden = keys.length > 0;
+    $("key-count").textContent = keys.length + " of " + max + " keys";
+
+    const locked = $("create-locked");
+    const full = keys.length >= max;
+    form.hidden = !verified || full;
+    locked.hidden = verified && !full;
+    if (!verified) locked.replaceChildren("Verify your email address to create keys. ", link("/account", "Go to your account"));
+    else if (full) locked.textContent = FULL;
+  }
+
+  function row(k) {
+    const tr = make("tr");
+    // The name, and below it the start of the key, to match it with the one a program has.
+    const th = make("th", "", k.name);
+    th.scope = "row";
+    th.append(make("code", "prefix", k.prefix + "…"));
+    const created = make("td", "opt");
+    created.append(time(k.createdAt, day(k.createdAt)));
+    const used = make("td", k.lastUsedAt ? "" : "never");
+    used.append(k.lastUsedAt ? time(k.lastUsedAt, ago(k.lastUsedAt)) : "Never");
+    const act = make("td", "act");
+    const revoke = make("button", "secondary danger-text", "Revoke");
+    revoke.type = "button";
+    revoke.setAttribute("aria-label", "Revoke " + k.name);
+    revoke.addEventListener("click", () => askRevoke(k, revoke));
+    act.append(revoke);
+    tr.append(th, created, used, act);
+    return tr;
+  }
+
+  const askToRevoke = confirmer(
+    $("revoke-dialog"),
+    { text: $("revoke-text"), error: $("revoke-error"), cancel: $("revoke-cancel"), confirm: $("revoke-confirm"), busyLabel: "Revoking…" },
+    $("list-title"),
+  );
+  function askRevoke(k, button) {
+    askToRevoke(
+      "“" + k.name + "” (" + k.prefix + "…) stops working at once: programs and machines that use it are refused until they are given another key. This can't be undone.",
+      async () => {
+        const r = await api("DELETE", "/v1/account/api-keys/" + encodeURIComponent(k.id), undefined, token);
+        if (r.status === 401) {
+          signOut();
+          return "";
+        }
+        // Already gone, perhaps from another tab: the same outcome.
+        if (!r.ok && r.status !== 404) return trouble(r, "Could not revoke the key");
+        keys = keys.filter((x) => x.id !== k.id);
+        render();
+        listStatus.textContent = "Revoked " + k.name + ".";
+        return "";
+      },
+      button,
+    );
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    createError.textContent = "";
+    const label = name.value.trim();
+    if (!label) return fail(name, "Give the key a name.");
+    busy(submit, "Creating…");
+    const r = await api("POST", "/v1/account/api-keys", { name: label }, token);
+    idle(submit);
+    if (r.status === 401) return signOut();
+    if (r.ok && r.body && r.body.key) {
+      keys.push(r.body.apiKey);
+      name.value = "";
+      $("new-key-name").textContent = r.body.apiKey.name;
+      $("new-key-value").textContent = r.body.key;
+      $("new-key").hidden = false;
+      render();
+      $("copy-key").focus();
+      return;
+    }
+    if (r.error.code === "email_not_verified") {
+      verified = false;
+      return render();
+    }
+    if (r.error.code === "api_key_limit") {
+      createError.textContent = FULL;
+      return load();
+    }
+    createError.textContent = trouble(r, "Could not create the key");
+  });
+
+  $("copy-key").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    const value = $("new-key-value");
+    try {
+      await navigator.clipboard.writeText(value.textContent);
+      button.textContent = "Copied";
+      $("copy-status").textContent = "API key copied.";
+    } catch {
+      // No clipboard access: select the key so it can be copied by hand.
+      const range = document.createRange();
+      range.selectNodeContents(value);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      button.textContent = "Selected";
+      $("copy-status").textContent = "API key selected. Copy it with your keyboard.";
+    }
+    setTimeout(() => (button.textContent = "Copy"), 2000);
+  });
+
+  // The secret leaves the page once it has been copied.
+  $("new-key-done").addEventListener("click", () => {
+    $("new-key-value").textContent = "";
+    $("new-key").hidden = true;
+    (form.hidden ? $("list-title") : name).focus();
+  });
+
+  load();
+`;
+
 const BODY: Record<PageName, string> = {
   signup: SIGNUP,
   login: LOGIN,
   account: ACCOUNT,
+  machines: MACHINES,
+  'api-keys': API_KEYS,
   earnings: EARNINGS,
   'verify-email': VERIFY_EMAIL,
   'reset-password': RESET_PASSWORD,
 };
 
-/** Code some pages need besides the shared code: the account page offers n-dexed for download. */
-const EXTRA: Partial<Record<PageName, string>> = { account: DOWNLOAD_HELPERS };
+/**
+ * Code some pages need besides the shared code: the account page offers
+ * n-dexed for download, and the machines and API keys pages list things.
+ */
+const EXTRA: Partial<Record<PageName, string>> = { account: DOWNLOAD_HELPERS, machines: MANAGE_HELPERS, 'api-keys': MANAGE_HELPERS };
 
 /** The parts each script is made of, for the tests that check them against the pages. */
 export const SCRIPT_PARTS = { common: COMMON, pages: BODY, extra: EXTRA };

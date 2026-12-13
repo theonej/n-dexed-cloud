@@ -3,6 +3,8 @@
 //   /signup          create an account, then go to /account
 //   /login           log in (with a link to reset the password), then go to /account
 //   /account         verify the address, download n-dexed, create an API key, next steps
+//   /machines        the machines registered to the account: rename, pause, check, remove
+//   /api-keys        the account's API keys: create one, revoke one
 //   /earnings        what each machine earned, month by month
 //   /verify-email    opened from the emailed link: confirms the address
 //   /reset-password  ask for a reset link; opened from that link: choose a new password
@@ -12,11 +14,16 @@
 // in emails carry their token after "#", which the page reads and then removes
 // from the address bar.
 
-import { EMAIL_MAX_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../../routes/account.js';
+import { EMAIL_MAX_LENGTH, NAME_MAX_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../../routes/account.js';
 import { esc } from '../shared.js';
 
-export const PAGES = ['signup', 'login', 'account', 'earnings', 'verify-email', 'reset-password'] as const;
+export const PAGES = ['signup', 'login', 'account', 'machines', 'api-keys', 'earnings', 'verify-email', 'reset-password'] as const;
 export type PageName = (typeof PAGES)[number];
+
+/** The pages for a signed-in account, in the order of the links between them. */
+const SIGNED_IN: Partial<Record<PageName, string>> = { account: 'Account', machines: 'Machines', 'api-keys': 'API keys', earnings: 'Earnings' };
+/** The pages that need more than one narrow column, for their tables and lists. */
+const WIDE: readonly PageName[] = ['machines', 'api-keys', 'earnings'];
 
 export interface PageOptions {
   /** URLs of the stylesheet and of this page's script. */
@@ -26,22 +33,30 @@ export interface PageOptions {
   resetMinutes: number;
   /** What a machine earns per token, in dollars: "0.0001". */
   pricePerToken: string;
+  /** Most API keys an account can have. */
+  maxApiKeys: number;
 }
 
 const TITLES: Record<PageName, string> = {
   signup: 'Create your account',
   login: 'Log in',
   account: 'Your account',
+  machines: 'Machines',
+  'api-keys': 'API keys',
   earnings: 'Earnings',
   'verify-email': 'Verify your email',
   'reset-password': 'Reset your password',
 };
 
 export function renderPage(name: PageName, o: PageOptions): string {
-  const header =
-    name === 'account' || name === 'earnings'
-      ? `<header class="top"><p class="brand">n-dexed cloud</p><nav class="nav" aria-label="Your account">${navLink('/account', 'Account', name === 'account')}${navLink('/earnings', 'Earnings', name === 'earnings')}<button type="button" id="logout" class="link">Log out</button></nav></header>`
-      : '<header class="top"><p class="brand">n-dexed cloud</p></header>';
+  // Signed in, the header is a bar across the top, the same on each page, with
+  // links between them; otherwise it heads the page's column.
+  const links = Object.entries(SIGNED_IN).map(([page, label]) => navLink(`/${page}`, label, page === name));
+  const bar =
+    name in SIGNED_IN
+      ? `<header class="top signed"><p class="brand">n-dexed cloud</p><nav class="nav" aria-label="Your account">${links.join('')}<button type="button" id="logout" class="link">Log out</button></nav></header>\n`
+      : '';
+  const header = bar ? '' : '<header class="top"><p class="brand">n-dexed cloud</p></header>\n';
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -53,9 +68,8 @@ export function renderPage(name: PageName, o: PageOptions): string {
 <script src="${esc(o.js)}" defer></script>
 </head>
 <body>
-<main${name === 'earnings' ? ' class="wide"' : ''}>
-${header}
-${BODIES[name](o)}
+${bar}<main${WIDE.includes(name) ? ' class="wide"' : ''}>
+${header}${BODIES[name](o)}
 <noscript><p class="alert">This page needs JavaScript.</p></noscript>
 </main>
 </body>
@@ -156,7 +170,7 @@ ${formEnd('Log in')}
 <li id="step-key">
 <h2>Create an API key</h2>
 <p>Programs and SDKs use it in place of your password, and the installer asks for it.</p>
-<button type="button" id="create-key" class="secondary">Create API key</button>
+<div class="actions"><button type="button" id="create-key" class="secondary">Create API key</button><a href="/api-keys">Manage API keys</a></div>
 <p class="hint" id="key-locked">Available once your email is verified.</p>
 <div class="key" id="key" hidden>
 <div class="copy"><code id="key-value"></code><button type="button" id="copy-key" class="secondary">Copy</button></div>
@@ -169,6 +183,7 @@ ${formEnd('Log in')}
 <h2>Connect a machine</h2>
 <p>On the machine, run the file you downloaded with <code>install</code>. It sets up the server and registers the machine with your API key. <a href="/downloads#install">Install steps</a></p>
 <p>Or run <code>n-dexed serve</code> on a machine that can be reached over HTTPS, then <a href="/docs#registerMachine">register it</a> yourself.</p>
+<p>Your machines, and whether each is online, are on the <a href="/machines">Machines</a> page.</p>
 </li>
 <li>
 <h2>Send a request</h2>
@@ -177,6 +192,71 @@ ${formEnd('Log in')}
 </ol>
 <p class="foot">The <a href="/docs">API reference</a> is signed in for this tab, so its Try it forms work as you.</p>
 </section>`,
+
+  machines: () => `<p class="lead" id="loading">Loading your machines…</p>
+<p class="alert" id="load-error" role="alert"></p>
+<section id="main" hidden>
+<div class="page-head"><h1 id="title" tabindex="-1">Machines</h1><a class="secondary" href="/downloads#install">Add a machine</a></div>
+<p class="lead">The machines registered to your account. Each one is checked regularly, and gets requests only while it is online and not paused.</p>
+<div class="machines" id="machines"></div>
+<p class="empty" id="no-machines" hidden>No machines yet. Run the n-dexed installer on a machine to register it: <a href="/downloads#install">install steps</a>.</p>
+<span class="sr" id="list-status" role="status"></span>
+<p class="foot">To change a machine's address or credentials, use the API: <a href="/docs#updateMachine">update a machine</a>. Usage and earnings stay in your history after a machine is removed.</p>
+</section>
+
+<dialog id="remove-dialog" aria-labelledby="remove-title" aria-describedby="remove-text">
+<h2 id="remove-title">Remove this machine?</h2>
+<p id="remove-text"></p>
+<p class="alert" id="remove-error" role="alert"></p>
+<div class="actions end"><button type="button" id="remove-cancel" class="secondary">Cancel</button><button type="button" id="remove-confirm" class="danger">Remove machine</button></div>
+</dialog>`,
+
+  'api-keys': (o) => `<p class="lead" id="loading">Loading your API keys…</p>
+<p class="alert" id="load-error" role="alert"></p>
+<section id="main" hidden>
+<h1>API keys</h1>
+<p class="lead">Programs, SDKs and the n-dexed installer use an API key in place of your password. A key works until you revoke it.</p>
+
+<section class="card" aria-labelledby="create-title">
+<div class="card-head"><h2 id="create-title">Create a key</h2><p class="hint" id="key-count" data-max="${o.maxApiKeys}"></p></div>
+<form id="create" method="post" novalidate>
+<div class="field">
+<label for="key-name">Name</label>
+<div class="pick"><input id="key-name" name="name" type="text" maxlength="${NAME_MAX_LENGTH}" autocomplete="off" spellcheck="false" required aria-describedby="key-name-hint key-name-error"><button type="submit" id="create-submit" class="primary">Create key</button></div>
+<p class="hint" id="key-name-hint">To tell your keys apart: the program or machine that uses it, for example.</p>
+<p class="error" id="key-name-error"></p>
+</div>
+<p class="alert" id="create-error" role="alert"></p>
+</form>
+<p class="hint" id="create-locked" hidden></p>
+<div class="key new-key" id="new-key" hidden>
+<p><strong id="new-key-name"></strong> is ready. Copy it now: it is not shown again.</p>
+<div class="copy"><code id="new-key-value"></code><button type="button" id="copy-key" class="secondary">Copy</button></div>
+<p><button type="button" id="new-key-done" class="secondary">I've copied it</button></p>
+</div>
+<span class="sr" id="copy-status" role="status"></span>
+</section>
+
+<section class="card" aria-labelledby="list-title">
+<div class="card-head"><h2 id="list-title" tabindex="-1">Your keys</h2></div>
+<div class="table-wrap" id="keys-table">
+<table>
+<thead><tr><th scope="col">Key</th><th scope="col" class="opt">Created</th><th scope="col">Last used</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+<tbody id="keys"></tbody>
+</table>
+</div>
+<p class="empty" id="no-keys" hidden>No keys yet. Create one above to use the API.</p>
+<span class="sr" id="list-status" role="status"></span>
+</section>
+<p class="foot">An account can have up to ${o.maxApiKeys} keys. They can also be managed through the API: <a href="/docs#createApiKey">API keys</a>.</p>
+</section>
+
+<dialog id="revoke-dialog" aria-labelledby="revoke-title" aria-describedby="revoke-text">
+<h2 id="revoke-title">Revoke this key?</h2>
+<p id="revoke-text"></p>
+<p class="alert" id="revoke-error" role="alert"></p>
+<div class="actions end"><button type="button" id="revoke-cancel" class="secondary">Cancel</button><button type="button" id="revoke-confirm" class="danger">Revoke key</button></div>
+</dialog>`,
 
   earnings: (o) => `<p class="lead" id="loading">Loading your earnings…</p>
 <p class="alert" id="load-error" role="alert"></p>
