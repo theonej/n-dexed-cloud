@@ -6,7 +6,14 @@ import { X509Certificate, createPrivateKey, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { Config } from '../config.js';
 import type { SecretCipher } from '../crypto/cipher.js';
-import { type Machine, type MachineAuth, type MachineRepo, type MachineSecret, isLeased } from '../db/machines.js';
+import {
+  type Machine,
+  type MachineAuth,
+  type MachineRepo,
+  type MachineSecret,
+  type PublishedModel,
+  isLeased,
+} from '../db/machines.js';
 import type { MachineView } from '../docs/schemas.js';
 import { badRequest, conflict, notFound } from '../errors.js';
 import type { HealthChecker } from '../health/checker.js';
@@ -73,6 +80,47 @@ export const UpdateInput = z
     enabled: z.boolean().optional().describe('`false` takes the machine out of rotation; requests in progress finish.'),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), { message: 'nothing to change' });
+
+/** Most models one machine may publish. n-dexed serves one at a time. */
+export const MAX_PUBLISHED_MODELS = 16;
+
+export const PublishedModelInput = z.object({
+  id: z
+    .string()
+    .trim()
+    .min(1)
+    .max(256)
+    .describe("The model's id, as the machine's `GET /v1/models` reports it and as clients send it in `model`."),
+  parameters: z
+    .number()
+    .int()
+    .min(1)
+    .max(1e14)
+    .optional()
+    .describe('Parameter count, from the model file: every element of every tensor.'),
+  contextLength: z.number().int().min(1).max(1e8).optional().describe('Longest context the model was trained for, in tokens.'),
+  quantization: z
+    .string()
+    .trim()
+    .min(1)
+    .max(32)
+    .optional()
+    .describe('The type most weights are stored in, such as `Q4_K_M`, `Q8_0` or `F16`.'),
+});
+
+export const PublishModelsInput = z.object({
+  models: z
+    .array(PublishedModelInput)
+    .max(MAX_PUBLISHED_MODELS)
+    .superRefine((models, ctx) => {
+      const seen = new Set<string>();
+      models.forEach((m, i) => {
+        if (seen.has(m.id)) ctx.addIssue({ code: 'custom', path: [i, 'id'], message: `"${m.id}" is listed twice` });
+        seen.add(m.id);
+      });
+    })
+    .describe('Every model the machine runs now. Replaces the list published before; send `[]` when it runs none.'),
+});
 
 export class MachineService {
   constructor(
@@ -166,6 +214,25 @@ export class MachineService {
     return (await this.health.check(m)) ?? m;
   }
 
+  /**
+   * Stores the models a machine says it runs, then checks the machine at
+   * once. Routing follows the check, never the published list, so a machine
+   * that names a model it does not serve gets no requests for it; the check
+   * also means a machine that switched models gets the new model's requests
+   * now rather than at its next scheduled check.
+   */
+  async publishModels(accountId: string, machineId: string, input: z.infer<typeof PublishModelsInput>) {
+    const publishedModels: PublishedModel[] = input.models.map((m) => ({
+      id: m.id,
+      ...(m.parameters !== undefined ? { parameters: m.parameters } : {}),
+      ...(m.contextLength !== undefined ? { contextLength: m.contextLength } : {}),
+      ...(m.quantization !== undefined ? { quantization: m.quantization } : {}),
+    }));
+    const updated = await this.repo.update(accountId, machineId, { set: { publishedModels, modelsPublishedAt: nowIso() } });
+    if (!updated) throw notFound('machine not found');
+    return (await this.health.check(updated)) ?? updated;
+  }
+
   private endpoint(raw: string) {
     return parseEndpoint(raw, {
       allowPlaintext: this.config.allowPlaintextUpstreams,
@@ -230,6 +297,18 @@ export function machineView(m: Machine): MachineView {
     status: m.status,
     busy: isLeased(m),
     models: m.models,
+    published: m.modelsPublishedAt
+      ? {
+          publishedAt: m.modelsPublishedAt,
+          models: (m.publishedModels ?? []).map((p) => ({
+            id: p.id,
+            parameters: p.parameters ?? null,
+            contextLength: p.contextLength ?? null,
+            quantization: p.quantization ?? null,
+            confirmed: m.models.includes(p.id),
+          })),
+        }
+      : null,
     auth: { type: m.auth.type, caCert: certInfo(m.auth.caCert), clientCert: certInfo(m.auth.clientCert) },
     health: {
       lastCheckedAt: m.lastCheckedAt ?? null,

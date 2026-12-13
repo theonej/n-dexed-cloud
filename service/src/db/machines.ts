@@ -1,6 +1,6 @@
 import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { nowIso } from '../util.js';
-import { type Db, batchDelete, isConditionFailed, queryAll } from './client.js';
+import { type Db, batchDelete, batchGet, isConditionFailed, queryAll } from './client.js';
 import { GSI1, GSI2, HEALTH_PARTITION, key, pk } from './table.js';
 import { buildUpdate, withCondition } from './update.js';
 
@@ -14,6 +14,20 @@ export interface MachineAuth {
   caCert?: string;
   /** PEM client certificate presented to the machine (mtls only). */
   clientCert?: string;
+}
+
+/**
+ * A model as the machine itself describes it (PUT /v1/machines/{id}/models).
+ * Nothing here is verified: requests are routed by Machine.models, what the
+ * control plane finds on the machine.
+ */
+export interface PublishedModel {
+  id: string;
+  /** Parameter count, as the machine counts it from the model file. */
+  parameters?: number;
+  contextLength?: number;
+  /** Main weight type, such as Q4_K_M or F16. */
+  quantization?: string;
 }
 
 /** Decrypted form of Machine.encryptedSecret. */
@@ -39,6 +53,9 @@ export interface Machine {
   enabled: boolean;
   /** Models the machine reported at its last successful health check. */
   models: string[];
+  /** The models the machine last published, replaced as a whole each time. */
+  publishedModels?: PublishedModel[];
+  modelsPublishedAt?: string;
   lastCheckedAt?: string;
   lastOnlineAt?: string;
   lastError?: string;
@@ -62,7 +79,7 @@ export interface Machine {
 
 const MACHINE_ATTRS = [
   'machineId', 'accountId', 'name', 'endpoint', 'auth', 'encryptedSecret', 'credentialVersion', 'status', 'enabled',
-  'models', 'lastCheckedAt', 'lastOnlineAt', 'lastError', 'consecutiveFailures', 'leaseId', 'leaseExpiresAt',
+  'models', 'publishedModels', 'modelsPublishedAt', 'lastCheckedAt', 'lastOnlineAt', 'lastError', 'consecutiveFailures', 'leaseId', 'leaseExpiresAt',
   'lastLeasedAt', 'totalRequests', 'totalPromptTokens', 'totalCompletionTokens', 'totalTokens', 'lastUsedAt',
   'createdAt', 'updatedAt', 'deletedAt',
 ] as const;
@@ -113,6 +130,21 @@ export class MachineRepo {
     });
     const machines = items.map(toMachine);
     return opts.includeDeleted ? machines : machines.filter((m) => m.status !== 'deleted');
+  }
+
+  /**
+   * Every enabled machine of every account: GSI2 (sparse, keys only) has
+   * exactly those, then the items themselves. For network-wide figures; it
+   * reads the whole fleet, so callers cache what they make of it.
+   */
+  async listEnabled(): Promise<Machine[]> {
+    const keys = await queryAll<{ PK: string; SK: string }>(this.db, {
+      IndexName: GSI2,
+      KeyConditionExpression: 'GSI2PK = :pk',
+      ExpressionAttributeValues: { ':pk': HEALTH_PARTITION },
+    });
+    const items = await batchGet<Record<string, unknown>>(this.db, keys.map((k) => ({ PK: k.PK, SK: k.SK })));
+    return items.map(toMachine).filter((m) => m.enabled && m.status !== 'deleted');
   }
 
   /**

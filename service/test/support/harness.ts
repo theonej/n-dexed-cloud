@@ -7,8 +7,10 @@ import { buildApp } from '../../src/app.js';
 import { type Config, loadConfig } from '../../src/config.js';
 import { LocalCipher } from '../../src/crypto/cipher.js';
 import { MemoryMailer } from '../../src/email/mailer.js';
+import { ReleaseStore } from '../../src/releases/store.js';
 import { type LocalDynamo, startLocalDynamo } from './dynamo.js';
 import type { FakeNode } from './fakeNode.js';
+import { MemoryReleaseSource } from './releases.js';
 
 export interface Response<T = any> {
   status: number;
@@ -20,9 +22,15 @@ export type Harness = Awaited<ReturnType<typeof startHarness>>;
 
 /**
  * Starts the app. Pass another harness's dynamo to run a second "task" of the
- * service against the same table, as ECS would with several tasks.
+ * service against the same table, as ECS would with several tasks. Downloads
+ * come from a bucket in memory holding two versions, unless releases is given
+ * (null turns them off).
  */
-export async function startHarness(overrides: Partial<Config> = {}, shared?: { dynamo: LocalDynamo; config: Config }) {
+export async function startHarness(
+  overrides: Partial<Config> = {},
+  shared?: { dynamo: LocalDynamo; config: Config },
+  opts: { releases?: ReleaseStore | null } = {},
+) {
   const dynamo: LocalDynamo = shared?.dynamo ?? (await startLocalDynamo());
   const config: Config = {
     ...loadConfig({
@@ -42,11 +50,13 @@ export async function startHarness(overrides: Partial<Config> = {}, shared?: { d
     ...overrides,
   };
   const mailer = new MemoryMailer();
+  const releases = opts.releases === undefined ? new ReleaseStore(MemoryReleaseSource.sample()) : opts.releases;
   const { app, services, routes } = buildApp({
     config,
     db: dynamo.db,
     cipher: new LocalCipher(config.localSecretsKey!),
     mailer,
+    releases,
     logger: process.env.TEST_LOG ? { level: 'debug' } : false,
   });
   await app.listen({ port: 0, host: '127.0.0.1' });

@@ -1,0 +1,84 @@
+// The website: its home page at /, the download page at /downloads, the
+// pricing page at /pricing and the models page at /models. The root URL
+// answers programs with the service information (JSON), as before:
+// only a request whose Accept header prefers HTML, as a browser's does, gets
+// the page.
+
+import type { FastifyInstance } from 'fastify';
+import type { Config } from '../config.js';
+import type { NetworkModels, NetworkModelsSnapshot } from '../network/models.js';
+import { renderDownloadsPage } from '../web/downloads/page.js';
+import { renderModelsPage } from '../web/models/page.js';
+import { MODELS_CSS } from '../web/models/style.js';
+import { renderPricingPage } from '../web/pricing/page.js';
+import { PRICING_CSS } from '../web/pricing/style.js';
+import { DOWNLOADS_JS } from '../web/downloads/scripts.js';
+import { DOWNLOADS_CSS } from '../web/downloads/style.js';
+import { renderSitePage } from '../web/site/page.js';
+import { SITE_CSS } from '../web/site/style.js';
+import { asset, html, servePages, setPageHeaders } from './pages.js';
+
+export function siteRoutes(app: FastifyInstance, config: Config, info: object, networkModels: NetworkModels) {
+  const year = new Date().getUTCFullYear();
+  const css = asset('/static/site.css', SITE_CSS);
+  const page = html(renderSitePage({ css: css.href, apiBase: `${config.publicUrl ?? 'https://api.example.com'}/v1`, year }));
+  const downloadsCss = asset('/static/downloads.css', DOWNLOADS_CSS);
+  const downloadsJs = asset('/static/downloads.js', DOWNLOADS_JS);
+  const pricingCss = asset('/static/pricing.css', PRICING_CSS);
+  const modelsCss = asset('/static/models.css', MODELS_CSS);
+  servePages(app, {
+    '/static/site.css': css,
+    '/static/downloads.css': downloadsCss,
+    '/static/downloads.js': downloadsJs,
+    '/static/pricing.css': pricingCss,
+    '/static/models.css': modelsCss,
+    '/downloads': html(renderDownloadsPage({ siteCss: css.href, css: downloadsCss.href, js: downloadsJs.href, year })),
+    '/pricing': html(renderPricingPage({ siteCss: css.href, css: pricingCss.href, year })),
+  });
+
+  // Rendered for each request, from figures taken at most a few seconds or
+  // minutes ago (config.networkStatsCacheSeconds).
+  const pageRoute = { logLevel: 'warn' as const, config: { page: true } };
+  app.get('/models', pageRoute, async (req, reply) => {
+    let snapshot: NetworkModelsSnapshot | null = null;
+    try {
+      snapshot = await networkModels.snapshot();
+    } catch (err) {
+      req.log.error({ err }, 'could not take the network figures');
+      reply.code(503);
+    }
+    setPageHeaders(reply);
+    return reply
+      .type('text/html; charset=utf-8')
+      .send(renderModelsPage({ siteCss: css.href, css: modelsCss.href, year, snapshot, refreshSeconds: config.networkStatsCacheSeconds }));
+  });
+  app.get('/models/', pageRoute, async (_req, reply) => reply.redirect('/models', 301));
+
+  app.get('/', async (req, reply) => {
+    // Caches must keep the two answers apart.
+    reply.header('vary', 'accept');
+    if (!prefersHtml(req.headers.accept)) return info;
+    setPageHeaders(reply);
+    return reply.type(page.type).send(page.body);
+  });
+}
+
+/**
+ * Whether an Accept header prefers HTML to JSON. Browsers ask for text/html
+ * first; curl, fetch() and SDKs accept anything or ask for application/json,
+ * and get JSON.
+ */
+export function prefersHtml(accept: string | undefined): boolean {
+  if (!accept) return false;
+  const q = new Map<string, number>();
+  for (const part of accept.toLowerCase().split(',')) {
+    const [type, ...params] = part.split(';').map((s) => s.trim());
+    if (!type) continue;
+    const value = params.find((p) => p.startsWith('q='));
+    const quality = value ? Number(value.slice(2)) : 1;
+    q.set(type, Number.isFinite(quality) ? quality : 0);
+  }
+  const html = q.get('text/html') ?? 0;
+  const json = q.get('application/json') ?? q.get('*/*') ?? 0;
+  return html > 0 && html >= json;
+}

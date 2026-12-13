@@ -1,5 +1,7 @@
 // Runtime configuration, read once from the environment at startup.
 
+import { TokenPrice } from './earnings/earnings.js';
+
 export interface Config {
   port: number;
   host: string;
@@ -79,6 +81,19 @@ export interface Config {
   passwordResetTtlMinutes: number;
   /** Password-reset requests allowed per client IP per hour, per task. */
   passwordResetsPerHourPerIp: number;
+
+  /** S3 bucket the n-dexed release workflow publishes binaries to. Downloads are off without it. */
+  binariesBucket: string | undefined;
+  /** Region of that bucket, when it differs from awsRegion. */
+  binariesRegion: string | undefined;
+  /** How long a download link works. */
+  downloadLinkTtlSeconds: number;
+
+  /** What machines earn per token they serve, prompt and completion alike: US dollars as a decimal string, such as "0.0001". */
+  pricePerTokenUsd: string;
+
+  /** How long each task keeps the network figures of the public /models page before taking them again. */
+  networkStatsCacheSeconds: number;
 }
 
 type Env = Record<string, string | undefined>;
@@ -134,6 +149,11 @@ export function loadConfig(env: Env = process.env): Config {
     emailVerificationTtlHours: int(env, 'EMAIL_VERIFICATION_TTL_HOURS', 48),
     passwordResetTtlMinutes: int(env, 'PASSWORD_RESET_TTL_MINUTES', 60),
     passwordResetsPerHourPerIp: int(env, 'PASSWORD_RESETS_PER_HOUR_PER_IP', 20),
+    binariesBucket: optional(env, 'BINARIES_BUCKET'),
+    binariesRegion: optional(env, 'BINARIES_REGION'),
+    downloadLinkTtlSeconds: int(env, 'DOWNLOAD_LINK_TTL_SECONDS', 300),
+    pricePerTokenUsd: price(env, 'PRICE_PER_TOKEN_USD', '0.0001'),
+    networkStatsCacheSeconds: int(env, 'NETWORK_STATS_CACHE_SECONDS', 60),
   };
 }
 
@@ -170,6 +190,16 @@ function int(env: Env, name: string, fallback: number): number {
   const n = Number(v);
   if (!Number.isInteger(n) || n < 0) throw new Error(`${name} must be a non-negative integer, got ${JSON.stringify(v)}`);
   return n;
+}
+
+/** A price in dollars, as TokenPrice reads it. */
+function price(env: Env, name: string, fallback: string): string {
+  const v = optional(env, name) ?? fallback;
+  try {
+    return TokenPrice.parse(v).text;
+  } catch (err) {
+    throw new Error(`${name}: ${(err as Error).message}`);
+  }
 }
 
 function bool(env: Env, name: string, fallback: boolean): boolean {

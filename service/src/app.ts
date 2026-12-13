@@ -8,8 +8,12 @@ import { ApiError, errorBody } from './errors.js';
 import { accountRoutes } from './routes/account.js';
 import { accountPageRoutes } from './routes/accountPages.js';
 import { docsRoutes } from './routes/docs.js';
+import { downloadRoutes } from './routes/downloads.js';
+import { earningsRoutes } from './routes/earnings.js';
 import { inferenceRoutes } from './routes/inference.js';
 import { machineRoutes } from './routes/machines.js';
+import type { ReleaseStore } from './releases/store.js';
+import { siteRoutes } from './routes/site.js';
 import { type Services, createServices } from './services.js';
 import { newId } from './util.js';
 
@@ -19,6 +23,8 @@ export interface BuildOptions {
   cipher: SecretCipher;
   /** Sends verification and password-reset emails (SES in production). */
   mailer: Mailer;
+  /** The n-dexed binaries for download (S3 in production). Without it, downloads are off. */
+  releases?: ReleaseStore | null;
   logger?: FastifyServerOptions['logger'];
 }
 
@@ -46,7 +52,7 @@ export function buildApp(opts: BuildOptions) {
     for (const method of [r.method].flat()) routes.push({ method, url: r.url, page });
   });
 
-  const services: Services = createServices(config, opts.db, opts.cipher, opts.mailer, app.log);
+  const services: Services = createServices(config, opts.db, opts.cipher, opts.mailer, opts.releases ?? null, app.log);
 
   app.setErrorHandler((err: FastifyError | ApiError, req, reply) => {
     if (err instanceof ApiError) return reply.code(err.status).headers(err.headers).send(err.body());
@@ -69,11 +75,15 @@ export function buildApp(opts: BuildOptions) {
     return { status: 'ok', activeLeases: services.scheduler.activeLeases };
   });
 
-  app.get('/', async () => ({
+  // The website for browsers (/, /downloads, /pricing and /models); for programs, the service information.
+  siteRoutes(app, config, {
     name: 'n-dexed cloud control plane',
     docs: '/docs',
     signup: '/signup',
     login: '/login',
+    downloads: '/downloads',
+    pricing: '/pricing',
+    models: '/models',
     openapi: '/docs/json',
     endpoints: {
       auth: [
@@ -90,25 +100,34 @@ export function buildApp(opts: BuildOptions) {
         'GET|POST /v1/account/api-keys',
         'DELETE /v1/account/api-keys/:id',
       ],
-      machines: ['GET|POST /v1/machines', 'GET|PATCH|DELETE /v1/machines/:id', 'POST /v1/machines/:id/check'],
+      machines: [
+        'GET|POST /v1/machines',
+        'GET|PATCH|DELETE /v1/machines/:id',
+        'POST /v1/machines/:id/check',
+        'PUT /v1/machines/:id/models',
+      ],
       usage: [
         'GET /v1/usage',
         'GET /v1/machines/:id/usage',
         'GET /v1/machines/:id/requests',
         'GET /v1/requests/:requestId',
         'POST /v1/requests/:requestId/usage',
+        'GET /v1/earnings',
       ],
       inference: ['POST /v1/chat/completions', 'POST /v1/completions', 'GET /v1/models'],
+      downloads: ['GET /v1/downloads', 'GET /v1/downloads/link'],
     },
-  }));
+  }, services.networkModels);
 
   accountRoutes(app, services);
   machineRoutes(app, services);
+  earningsRoutes(app, services);
   inferenceRoutes(app, services);
+  downloadRoutes(app, services);
 
   // API documentation: the page at /docs, the OpenAPI document at /docs/json and /docs/yaml.
   docsRoutes(app, buildOpenApiDocument(config));
-  // The account pages, for people: /signup, /login, /account, /verify-email, /reset-password.
+  // The account pages, for people: /signup, /login, /account, /earnings, /verify-email, /reset-password.
   accountPageRoutes(app, config);
 
   app.addHook('onClose', async () => services.close());

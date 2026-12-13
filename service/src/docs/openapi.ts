@@ -8,7 +8,15 @@
 import type { OpenAPIV3 } from 'openapi-types';
 import { z } from 'zod';
 import type { Config } from '../config.js';
-import { BearerAuthInput, MtlsAuthInput, AuthInput, RegisterInput, UpdateInput } from '../machines/service.js';
+import {
+  AuthInput,
+  BearerAuthInput,
+  MAX_PUBLISHED_MODELS,
+  MtlsAuthInput,
+  PublishModelsInput,
+  RegisterInput,
+  UpdateInput,
+} from '../machines/service.js';
 import {
   ChangePasswordInput,
   CreateKeyInput,
@@ -20,7 +28,9 @@ import {
   UpdateAccountInput,
   VerifyEmailInput,
 } from '../routes/account.js';
+import { DownloadLinkQuery } from '../routes/downloads.js';
 import { AccountUsageQuery, ReportUsageInput, RequestsQuery, UsageQuery } from '../routes/machines.js';
+import { EarningsQuery, MAX_EARNINGS_MONTHS } from '../routes/earnings.js';
 import { LOGIN_ATTEMPTS_PER_EMAIL, PASSWORD_RESETS_PER_EMAIL, VERIFICATION_EMAILS_PER_ACCOUNT } from '../services.js';
 import * as S from './schemas.js';
 
@@ -41,6 +51,7 @@ const REQUEST_SCHEMAS = {
   ReportUsageRequest: ReportUsageInput,
   RegisterMachineRequest: RegisterInput,
   UpdateMachineRequest: UpdateInput,
+  PublishModelsRequest: PublishModelsInput,
   MachineAuth: AuthInput,
   MtlsAuth: MtlsAuthInput,
   BearerAuth: BearerAuthInput,
@@ -62,6 +73,7 @@ const RESPONSE_SCHEMAS = {
   CreatedApiKey: S.CreatedApiKey,
   ApiKeyList: S.ApiKeyList,
   Machine: S.Machine,
+  PublishedModel: S.PublishedModel,
   MachineStatus: S.MachineStatus,
   Certificate: S.Certificate,
   MachineList: S.MachineList,
@@ -75,18 +87,25 @@ const RESPONSE_SCHEMAS = {
   RequestList: S.RequestList,
   MachineUsageShare: S.MachineUsageShare,
   AccountUsage: S.AccountUsage,
+  MachineEarnings: S.MachineEarnings,
+  MonthEarnings: S.MonthEarnings,
+  Earnings: S.Earnings,
   Model: S.Model,
   ModelList: S.ModelList,
   ChatCompletion: S.ChatCompletion,
   ChatCompletionChunk: S.ChatCompletionChunk,
   Completion: S.Completion,
+  ReleaseFile: S.ReleaseFile,
+  Release: S.Release,
+  ReleaseCatalog: S.ReleaseCatalog,
+  DownloadLink: S.DownloadLink,
   Health: S.Health,
   ServiceInfo: S.ServiceInfo,
 } satisfies Record<string, z.ZodType>;
 
 // ---- operations ----
 
-type Method = 'get' | 'post' | 'patch' | 'delete';
+type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
 
 const TAGS = [
   {
@@ -101,6 +120,10 @@ const TAGS = [
   { name: 'Machines', description: 'Register the machines that run `n-dexed serve`, and watch their status.' },
   { name: 'Usage', description: 'Token usage per machine and per account. Days and hours are UTC.' },
   { name: 'Inference', description: 'OpenAI-compatible endpoints. Each request runs on one of your machines.' },
+  {
+    name: 'Downloads',
+    description: 'The n-dexed program, for each operating system and CPU. These endpoints need a session token or an API key.',
+  },
   { name: 'Service', description: 'Health and metadata of the control plane itself.' },
 ] as const;
 
@@ -158,6 +181,10 @@ const rateLimited = error('Too many attempts (`rate_limited`). Try again after `
 const PEM_CA = '-----BEGIN CERTIFICATE-----\nMIIB…\n-----END CERTIFICATE-----';
 const machineParam = { id: 'The machine id, such as `mach_3f9c0a1b7d2e4c5f6a7b`.' };
 const requestId = 'The request id, from the `x-request-id` response header, such as `req_8e7d6c5b4a3928170615`.';
+const downloadsUnavailable = error(
+  'Downloads are not set up on this server, or its store of binaries cannot be read right now (`downloads_unavailable`).',
+  { 'Retry-After': retryAfter },
+);
 const requestNotFound = error('No request with this id in your account (`not_found`). Records are kept for a limited time.');
 
 /** 30000 → "30 seconds", 600000 → "10 minutes". */
@@ -586,6 +613,40 @@ export function buildOperations(config: Config): Operation[] {
         '404': machineNotFound,
       },
     },
+    {
+      method: 'put',
+      path: '/v1/machines/{id}/models',
+      operationId: 'publishMachineModels',
+      tag: 'Machines',
+      summary: 'Publish the models a machine runs',
+      description:
+        'For the machine itself to call, with an API key of its account: when n-dexed starts, and whenever the models ' +
+        'it runs change. Send every model it runs now; the list replaces the one published before. It appears as ' +
+        '`published` on the machine, with the details given.\n\n' +
+        'Requests are routed by `models`, what the control plane finds on the machine (`GET /v1/models` there), never ' +
+        'by what is published. So publishing checks the machine at once: a machine that switched models gets requests ' +
+        'for the new one now rather than at its next check, and in the answer each published model is `confirmed` ' +
+        `or not. A machine can publish up to ${MAX_PUBLISHED_MODELS} models.`,
+      auth: 'any',
+      pathParams: machineParam,
+      body: {
+        schema: PublishModelsInput,
+        examples: {
+          serving: {
+            summary: 'The model n-dexed serves',
+            value: { models: [{ id: 'qwen2.5-0.5b', parameters: 494032768, contextLength: 32768, quantization: 'Q8_0' }] },
+          },
+          idOnly: { summary: 'Only its id', value: { models: [{ id: 'llama3.2-1b' }] } },
+          none: { summary: 'No model running', value: { models: [] } },
+        },
+      },
+      responses: {
+        '200': { description: 'The machine after the check, with what it published.', schema: S.Machine },
+        '400': error(`A field is invalid, a model is listed twice, or there are more than ${MAX_PUBLISHED_MODELS} models.`),
+        '401': unauthenticated,
+        '404': machineNotFound,
+      },
+    },
 
     // ---- usage ----
     {
@@ -695,6 +756,26 @@ export function buildOperations(config: Config): Operation[] {
         '401': unauthenticated,
       },
     },
+    {
+      method: 'get',
+      path: '/v1/earnings',
+      operationId: 'getEarnings',
+      tag: 'Usage',
+      summary: 'Earnings by month',
+      description:
+        'What your machines earned in each calendar month (UTC), machine by machine. Every token a machine serves earns ' +
+        `$${config.pricePerTokenUsd}, prompt and completion alike. Deleted machines are listed in the months they served requests.`,
+      auth: 'any',
+      query: queryParams(EarningsQuery, {
+        from: 'First month, inclusive. Default: 11 months before `to`.',
+        to: `Last month, inclusive. Default: this month. The range can span up to ${MAX_EARNINGS_MONTHS} months.`,
+      }),
+      responses: {
+        '200': { description: 'The earnings.', schema: S.Earnings },
+        '400': error('A month is invalid, `from` is after `to`, or the range is too long.'),
+        '401': unauthenticated,
+      },
+    },
 
     // ---- inference ----
     {
@@ -788,6 +869,50 @@ export function buildOperations(config: Config): Operation[] {
       responses: { '200': { description: 'The models.', schema: S.ModelList }, '401': unauthenticated },
     },
 
+    // ---- downloads ----
+    {
+      method: 'get',
+      path: '/v1/downloads',
+      operationId: 'listDownloads',
+      tag: 'Downloads',
+      summary: 'List versions of n-dexed',
+      description:
+        'Every published version, newest first, with a binary for each platform and a checksums file. ' +
+        '[/downloads](/downloads) shows the same list to people.',
+      auth: 'any',
+      responses: {
+        '200': { description: 'The versions.', schema: S.ReleaseCatalog },
+        '401': unauthenticated,
+        '503': downloadsUnavailable,
+      },
+    },
+    {
+      method: 'get',
+      path: '/v1/downloads/link',
+      operationId: 'getDownloadLink',
+      tag: 'Downloads',
+      summary: 'Get a download link',
+      description:
+        `A link that downloads one file, without credentials, for ${duration(config.downloadLinkTtlSeconds * 1000)}. ` +
+        'Name the file by `platform`, for the latest version or the given `version`, or by its `path` from the list.\n\n' +
+        'For example, to download the latest build for Linux on x86-64:\n\n' +
+        '```sh\ncurl -fLo n-dexed "$(curl -fsH "Authorization: Bearer $NDEXED_API_KEY" \\\n' +
+        '  "https://<this host>/v1/downloads/link?platform=linux-amd64" | jq -r .url)"\n```',
+      auth: 'any',
+      query: queryParams(DownloadLinkQuery, {
+        platform: 'The operating system and CPU, as `os-arch`: `darwin-arm64`, `darwin-amd64`, `linux-amd64`, `linux-arm64`, `windows-amd64` or `windows-arm64`.',
+        version: 'With `platform`: the version, such as `0.1.1`. Default: the latest.',
+        path: 'Instead of `platform`: a file by its `path` from the list, such as a version\'s checksums.',
+      }),
+      responses: {
+        '200': { description: 'The link, and the file it downloads.', schema: S.DownloadLink },
+        '400': error('Neither `platform` nor `path` was given, or both were, or a value is malformed.'),
+        '401': unauthenticated,
+        '404': error('No such version (`release_not_found`), or no such file in it (`file_not_found`).'),
+        '503': downloadsUnavailable,
+      },
+    },
+
     // ---- service ----
     {
       method: 'get',
@@ -808,7 +933,8 @@ export function buildOperations(config: Config): Operation[] {
       operationId: 'serviceInfo',
       tag: 'Service',
       summary: 'Service information',
-      description: 'The service name, where the documentation is, and a list of endpoints.',
+      description:
+        'The service name, where the documentation is, and a list of endpoints. A browser, whose `Accept` header prefers `text/html`, gets the website instead.',
       auth: 'none',
       responses: { '200': { description: 'About the service.', schema: S.ServiceInfo } },
     },
@@ -876,6 +1002,8 @@ ${duration(config.queueTimeoutMs)}, then fails with \`503 machines_busy\`.
 counts with \`POST /v1/requests/{requestId}/usage\`.
 - Request records are kept ${config.usageRecordTtlDays} days, hourly totals ${config.usageRecordTtlDays * 4} days and \
 daily totals indefinitely. Times are UTC.
+- Machines earn $${config.pricePerTokenUsd} for every token they serve, prompt and completion alike. \
+\`GET /v1/earnings\` adds it up by month.
 
 ## Errors
 

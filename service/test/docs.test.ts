@@ -224,6 +224,16 @@ describe('responses match the documentation', () => {
     check('PATCH /v1/machines/{id}', await call('PATCH', `/v1/machines/${machineId}`, { token, body: {} }));
     check('POST /v1/machines/{id}/check', await call('POST', `/v1/machines/${machineId}/check`, { token }));
     check('POST /v1/machines/{id}/check', await call('POST', `/v1/machines/${generated.body.machine.id}/check`, { token }));
+    const published = check(
+      'PUT /v1/machines/{id}/models',
+      await call('PUT', `/v1/machines/${machineId}/models`, {
+        token: apiKey,
+        body: { models: [{ id: node.opts.model, parameters: 494032768, contextLength: 32768, quantization: 'Q8_0' }, { id: 'unserved' }] },
+      }),
+    );
+    expect(published.body.published.models.map((p: { confirmed: boolean }) => p.confirmed)).toEqual([true, false]);
+    check('PUT /v1/machines/{id}/models', await call('PUT', `/v1/machines/${machineId}/models`, { token, body: { models: [{ id: 'a' }, { id: 'a' }] } }));
+    check('PUT /v1/machines/{id}/models', await call('PUT', '/v1/machines/mach_missing/models', { token, body: { models: [] } }));
 
     // inference
     check('GET /v1/models', await call('GET', '/v1/models', { token: apiKey }));
@@ -247,6 +257,21 @@ describe('responses match the documentation', () => {
     check('POST /v1/chat/completions', await call('POST', '/v1/chat/completions', { token, body: { model: 'nope', messages } }));
     check('POST /v1/chat/completions', await call('POST', '/v1/chat/completions', { token, body: { model: 'auto' } })); // the machine's 400
     check('POST /v1/chat/completions', await call('POST', '/v1/chat/completions', { token, body: [1] }));
+
+    // downloads
+    check('GET /v1/downloads', await call('GET', '/v1/downloads', { token: apiKey }));
+    check('GET /v1/downloads/link', await call('GET', '/v1/downloads/link?platform=linux-amd64', { token }));
+    check('GET /v1/downloads/link', await call('GET', '/v1/downloads/link?path=0.1.0/SHA256SUMS', { token: apiKey }));
+    check('GET /v1/downloads/link', await call('GET', '/v1/downloads/link', { token }));
+    check('GET /v1/downloads/link', await call('GET', '/v1/downloads/link?platform=plan9-mips', { token }));
+    const off = await startHarness({}, undefined, { releases: null });
+    try {
+      const offToken = (await off.signup()).token;
+      check('GET /v1/downloads', await off.call('GET', '/v1/downloads', { token: offToken }));
+      check('GET /v1/downloads/link', await off.call('GET', '/v1/downloads/link?platform=linux-amd64', { token: offToken }));
+    } finally {
+      await off.close();
+    }
 
     // usage
     await h.services.recorder.drain();
@@ -277,6 +302,10 @@ describe('responses match the documentation', () => {
     // Four reached a machine; model_not_found and the non-object body did not.
     expect(usage.body.totals.requests).toBe(4);
     check('GET /v1/usage', await call('GET', '/v1/usage?from=2026-12-12&to=2026-01-01', { token }));
+    const earnings = check('GET /v1/earnings', await call('GET', '/v1/earnings', { token: apiKey }));
+    expect(earnings.body.months).toHaveLength(12);
+    expect(earnings.body.totals.requests).toBe(4);
+    check('GET /v1/earnings', await call('GET', '/v1/earnings?from=2026-13', { token }));
 
     // password reset, to the password set by the change above
     check('POST /v1/auth/password-reset', await call('POST', '/v1/auth/password-reset', { body: { email } }));
@@ -317,12 +346,19 @@ describe('responses match the documentation', () => {
       'POST /v1/machines 400',
       'GET /v1/machines/{id} 404',
       'PATCH /v1/machines/{id} 400',
+      'PUT /v1/machines/{id}/models 400',
+      'PUT /v1/machines/{id}/models 404',
       'POST /v1/chat/completions 404',
       'POST /v1/chat/completions 400',
       'GET /v1/machines/{id}/requests 400',
       'GET /v1/machines/{id}/usage 400',
       'GET /v1/usage 400',
+      'GET /v1/earnings 400',
       'GET /v1/requests/{requestId} 404',
+      'GET /v1/downloads 503',
+      'GET /v1/downloads/link 400',
+      'GET /v1/downloads/link 404',
+      'GET /v1/downloads/link 503',
       'POST /v1/requests/{requestId}/usage 400',
       'POST /v1/requests/{requestId}/usage 409',
       'DELETE /v1/machines/{id} 404',

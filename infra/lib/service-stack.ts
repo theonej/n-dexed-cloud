@@ -49,6 +49,17 @@ export interface ServiceStackProps extends StackProps {
     readonly region?: string;
     readonly configurationSet?: string;
   };
+  /**
+   * The S3 bucket of n-dexed binaries that signed-in people download, as the
+   * n-dexed repository's release workflow publishes them. The service can list
+   * it and read its objects, and hands out presigned links to them. Without
+   * it, downloads are off.
+   */
+  readonly binaries?: {
+    readonly bucket: string;
+    /** Region of the bucket; default the stack's region. */
+    readonly region?: string;
+  };
   /** NAT gateways, one per AZ used; 2 survives an AZ outage. */
   readonly natGateways: number;
   readonly minTasks: number;
@@ -177,6 +188,8 @@ export class ServiceStack extends Stack {
           EMAIL_FROM: props.email.from,
           ...(props.email.region ? { SES_REGION: props.email.region } : {}),
           ...(props.email.configurationSet ? { SES_CONFIGURATION_SET: props.email.configurationSet } : {}),
+          ...(props.binaries ? { BINARIES_BUCKET: props.binaries.bucket } : {}),
+          ...(props.binaries?.region ? { BINARIES_REGION: props.binaries.region } : {}),
         },
         secrets: { JWT_SECRET: ecs.Secret.fromSecretsManager(props.sessionSecret) },
         logDriver: ecs.LogDrivers.awsLogs({ streamPrefix: 'api', logGroup }),
@@ -231,6 +244,14 @@ export class ServiceStack extends Stack {
         conditions: { StringEquals: { 'ses:FromAddress': sender } },
       }),
     );
+
+    // Downloads: list the bucket of binaries and read its objects, nothing more.
+    // The links the service hands out are signed with this role.
+    if (props.binaries) {
+      const bucketArn = `arn:${this.partition}:s3:::${props.binaries.bucket}`;
+      taskRole.addToPrincipalPolicy(new iam.PolicyStatement({ actions: ['s3:ListBucket'], resources: [bucketArn] }));
+      taskRole.addToPrincipalPolicy(new iam.PolicyStatement({ actions: ['s3:GetObject'], resources: [`${bucketArn}/*`] }));
+    }
 
     new CfnOutput(this, 'ApiUrl', {
       value: publicUrl ?? `${certificate ? 'https' : 'http'}://${service.loadBalancer.loadBalancerDnsName}`,

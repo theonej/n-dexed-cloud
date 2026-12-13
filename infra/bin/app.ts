@@ -14,6 +14,10 @@
 //   sesRegion       region of the SES identity, when it is not the stack's region
 //   sesConfigurationSet  SES configuration set to send with, for bounce and complaint events
 //   certificateArn  an existing ACM certificate for HTTPS, instead of the one domainName creates
+//   binariesBucket  S3 bucket of n-dexed binaries that people download, laid out as
+//                   n-dexed's scripts/publish.sh uploads them (default n-dexed-binaries;
+//                   "none" turns downloads off)
+//   binariesRegion  region of that bucket, when it is not the stack's region
 //   natGateways     NAT gateways / fixed egress IPs, default 1 (2 for AZ redundancy)
 //   minTasks        default 2
 //   maxTasks        default 10
@@ -53,6 +57,8 @@ if (!emailFrom) {
 const natGateways = num('natGateways', 1);
 if (natGateways < 1) throw new Error('natGateways must be at least 1: tasks reach machines through NAT');
 
+const binariesBucket = ctx('binariesBucket') ?? 'n-dexed-binaries';
+
 new ServiceStack(app, `${prefix}Service`, {
   env,
   description: 'n-dexed cloud: control plane API on Fargate behind an ALB',
@@ -64,6 +70,7 @@ new ServiceStack(app, `${prefix}Service`, {
   certificateArn: ctx('certificateArn'),
   publicUrl: ctx('publicUrl'),
   email: { from: emailFrom, region: ctx('sesRegion'), configurationSet: ctx('sesConfigurationSet') },
+  binaries: binariesBucket === 'none' ? undefined : { bucket: binariesBucket, region: ctx('binariesRegion') },
   natGateways,
   minTasks: num('minTasks', 2),
   maxTasks: num('maxTasks', 10),

@@ -3,7 +3,9 @@
 // The workflow gets no stored AWS keys. Its deploy job asks GitHub for an
 // OIDC token, and AWS exchanges the token for this role's credentials. That
 // works only for a job in this repository that runs in the named GitHub
-// environment, and that environment should accept only the main branch.
+// environment, and that environment should accept only the main branch. The
+// token must name the repository the way GitHub does for it: with immutable
+// subjects, by the owner's and repository's IDs as well (subjectPrefix).
 //
 // The role can do one thing: assume the roles `cdk bootstrap` created for
 // this account and region. Those publish the image and run CloudFormation.
@@ -17,6 +19,14 @@ const ISSUER = 'token.actions.githubusercontent.com';
 export interface GitHubDeployStackProps extends StackProps {
   /** owner/name of the repository whose workflow deploys. */
   readonly repository: string;
+  /**
+   * How GitHub's OIDC tokens name the repository, in their `sub` claim: the
+   * part before `:environment:`. Repositories with immutable subjects add the
+   * owner's and the repository's IDs (`repo:owner@123/name@456`); others use
+   * `repo:owner/name`, the default. GitHub's API gives it:
+   * GET /repos/{owner}/{name}/actions/oidc/customization/sub, sub_claim_prefix.
+   */
+  readonly subjectPrefix?: string;
   /** GitHub environment the deploy job runs in. */
   readonly environment: string;
   /** GitHub's OIDC provider, when the account already has one (an account can have only one per issuer). */
@@ -38,7 +48,7 @@ export class GitHubDeployStack extends Stack {
       assumedBy: new iam.WebIdentityPrincipal(providerArn, {
         StringEquals: {
           [`${ISSUER}:aud`]: 'sts.amazonaws.com',
-          [`${ISSUER}:sub`]: `repo:${props.repository}:environment:${props.environment}`,
+          [`${ISSUER}:sub`]: `${props.subjectPrefix ?? `repo:${props.repository}`}:environment:${props.environment}`,
         },
       }),
       // A first deploy, or one that waits on ECS, can outlast an hour.

@@ -6,11 +6,14 @@
 // Machine endpoints on this computer and plain http:// are allowed, so a
 // local "n-dexed serve" can be registered. Emails (verification, password
 // reset) are printed here instead of sent, so their links can be opened.
+// Downloads are off unless BINARIES_BUCKET names the bucket of n-dexed
+// binaries; they then use this computer's AWS credentials to list it.
 
 import { randomBytes } from 'node:crypto';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { LocalCipher } from '../src/crypto/cipher.js';
+import { ReleaseStore, S3ReleaseSource } from '../src/releases/store.js';
 import type { Mailer } from '../src/email/mailer.js';
 import { startLocalDynamo } from '../test/support/dynamo.js';
 
@@ -35,12 +38,23 @@ const { app, services } = buildApp({
   db: dynamo.db,
   cipher: new LocalCipher(config.localSecretsKey!),
   mailer,
+  releases: config.binariesBucket
+    ? new ReleaseStore(new S3ReleaseSource(config.binariesBucket, config.binariesRegion ?? config.awsRegion), {
+        linkTtlSeconds: config.downloadLinkTtlSeconds,
+        onError: (err) => console.error('could not read the binaries bucket:', err),
+      })
+    : null,
   logger: { level: config.logLevel, transport: undefined },
 });
 await app.listen({ port: config.port, host: config.host });
 if (config.healthCheckEnabled) services.health.start();
 console.log(`API documentation: ${config.publicUrl}/docs`);
 console.log(`Sign up: ${config.publicUrl}/signup   Log in: ${config.publicUrl}/login`);
+console.log(
+  config.binariesBucket
+    ? `Downloads: ${config.publicUrl}/downloads, from s3://${config.binariesBucket}`
+    : 'Downloads are off: set BINARIES_BUCKET to the bucket of n-dexed binaries to turn them on.',
+);
 
 const stop = async () => {
   await services.health.stop();

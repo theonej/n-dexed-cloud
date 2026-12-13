@@ -1,5 +1,6 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
+  BatchGetCommand,
   BatchWriteCommand,
   DynamoDBDocumentClient,
   QueryCommand,
@@ -52,6 +53,25 @@ export async function queryAll<T>(db: Db, input: Omit<QueryCommandInput, 'TableN
     items.push(...((out.Items ?? []) as T[]));
     start = out.LastEvaluatedKey;
   } while (start);
+  return items;
+}
+
+/**
+ * Reads items by key in batches of 100, retrying unprocessed keys. Items that
+ * do not exist are left out; the order is not the order of keys.
+ */
+export async function batchGet<T>(db: Db, keys: { PK: string; SK: string }[]): Promise<T[]> {
+  const items: T[] = [];
+  for (let i = 0; i < keys.length; i += 100) {
+    let pending: Record<string, unknown>[] = keys.slice(i, i + 100);
+    for (let attempt = 0; pending.length > 0; attempt++) {
+      if (attempt > 0) await sleep(Math.min(50 * 2 ** attempt, 2_000));
+      if (attempt > 8) throw new Error('batch get: keys still unprocessed after retries');
+      const out = await db.doc.send(new BatchGetCommand({ RequestItems: { [db.table]: { Keys: pending } } }));
+      items.push(...((out.Responses?.[db.table] ?? []) as T[]));
+      pending = (out.UnprocessedKeys?.[db.table]?.Keys ?? []) as Record<string, unknown>[];
+    }
+  }
   return items;
 }
 
