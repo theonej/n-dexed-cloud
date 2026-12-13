@@ -91,9 +91,11 @@ Anthropic's prices were taken from its pricing page on December 12, 2026; `rates
 
 **`/models`** shows what the whole network is running, to anyone, without a sign-in ([service/src/network/models.ts](service/src/network/models.ts), [service/src/web/models/](service/src/web/models/)). For each model that machines published with `PUT /v1/machines/:id/models`, it shows how many servers run it and its token capacity. A server counts for a model only while it is enabled and online and its last health check found that model on it, so a model a server only claims to run is left out. Capacity is generation speed. A server's speed is its completion tokens over the past 7 days divided by the time it spent on requests; a server serves one request at a time, so the speeds of a model's servers add up. The daily figure is that speed kept up for 24 hours. The time includes reading prompts, so the figures run a little under pure generation speed. A server that generated fewer than 1,000 tokens in the week is not measured yet, and the page says how many of a model's servers its figure comes from. The page names no machines or accounts. Each task works the figures out at most once every `NETWORK_STATS_CACHE_SECONDS`: it reads every enabled machine, then the last 7 daily totals of each one running a model. If that fails, the last figures are served, or a `503` page if there are none yet.
 
+**`/terms`** is the terms of service ([service/src/web/terms/page.ts](service/src/web/terms/page.ts)). It covers accounts, prices, acceptable use, the software, suspension, disclaimers and liability, and has a section for machine owners: models they may serve, keeping requests private, and reporting tokens honestly. Its fee section says that n-dexed keeps 5% of every amount paid for a request on the network, and the owner of the machine that served it gets 95%. That percentage is `NETWORK_FEE_PERCENT` in [rates.ts](service/src/pricing/rates.ts), which the page and the home page's FAQ both read. The terms name no company, governing law or contact address yet. The page's date is `TERMS_UPDATED`: change it with the text.
+
 People use the account pages ([service/src/web/account/](service/src/web/account/)), which call the same API:
 
-- **`/signup`**: an email address, a password (at least 10 characters) and its confirmation. Each problem is shown beside its field.
+- **`/signup`**: an email address, a password (at least 10 characters) and its confirmation. Each problem is shown beside its field. A line above the button says that creating an account accepts the terms of service.
 - **`/login`**, with a link to **`/reset-password`**, which emails a link back to the same page to choose a new password.
 - **`/account`**: verify the address (with a button to send the link again), download n-dexed for the platform the browser runs on (or another one picked from a list), create the first API key (shown once), and the next steps. It notices when the link was opened in another tab.
 - **`/earnings`**: what the account's machines earned, month by month: this month so far, last month and the past 12 months, a chart of the 12 months, and each machine's requests, tokens and earnings in the month chosen. The account page links to it.
@@ -145,6 +147,7 @@ Send a session token or an API key as `Authorization: Bearer <token>`. Errors us
 | `GET /downloads` | none | Download page. The downloads themselves need a sign-in. |
 | `GET /pricing` | none | Pricing page. |
 | `GET /models` | none | The models running on the network, with each one's servers and token capacity. |
+| `GET /terms` | none | Terms of service. |
 
 OpenAI SDKs work unchanged:
 
@@ -161,7 +164,7 @@ Requires Node 24 or newer. No AWS account is needed: `npm run dev` runs an in-pr
 ```sh
 cd service
 npm install
-npm test                 # 190 tests: unit, HTTP API, proxying, multi-task leasing, mTLS, docs, account pages, website, downloads, earnings, pricing, published models, models page, email links, usage reports
+npm test                 # 198 tests: unit, HTTP API, proxying, multi-task leasing, mTLS, docs, account pages, website, downloads, earnings, pricing, published models, models page, terms of service, email links, usage reports
 npm run dev              # http://127.0.0.1:8080 (website at /, docs at /docs, sign-up at /signup), accepts local http:// machines
 ```
 
@@ -273,6 +276,8 @@ The service reads its configuration from the environment ([service/src/config.ts
 ## Limits and next steps
 
 - **Machines must be reachable from the internet.** Machines behind NAT without port forwarding cannot be used. The natural next step is an outbound tunnel: an agent beside `n-dexed serve` holds a WebSocket to the control plane, and requests travel over it. That needs routing between tasks, since the tunnel ends on one task.
+- **Earnings don't follow the terms yet.** The terms give a machine's owner 95% of what customers pay for its requests, at the tier prices on `/pricing`. `/earnings` still multiplies tokens by the flat `PRICE_PER_TOKEN_USD`. To match the terms, earnings must be worked out from each request's model tier, and the daily totals don't record that.
+- **Acceptance of the terms is not recorded.** Signing up says it accepts them, but the account doesn't store which version was accepted, or when.
 - **Each account uses only its own machines.** Sharing machines between accounts (a pool) needs trust and accounting work first. Token counts are reported by the machines themselves, and a machine owner sees the prompts.
 - **Rate limits are per task.** For a global limit, add AWS WAF rate-based rules on the ALB.
 - **Bounces and complaints are not handled.** SES reports them to a configuration set's event destination (`sesConfigurationSet`); nothing reads them yet. An address that bounces keeps getting the occasional email it asks for.

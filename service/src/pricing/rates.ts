@@ -10,6 +10,16 @@
 /** How far below Anthropic's price each tier is, in percent. */
 export const DISCOUNT_PERCENT = 10;
 
+/**
+ * n-dexed's service fee, in percent of every amount paid for a request on the
+ * network (the terms of service, /terms). The owner of the machine that
+ * served the request gets the rest.
+ */
+export const NETWORK_FEE_PERCENT = 5;
+
+/** A machine owner's share of an amount paid, in percent. */
+export const OWNER_SHARE_PERCENT = 100 - NETWORK_FEE_PERCENT;
+
 /** Anthropic's published prices, and the day they were checked there. */
 export const ANTHROPIC_PRICING = {
   url: 'https://platform.claude.com/docs/en/about-claude/pricing',

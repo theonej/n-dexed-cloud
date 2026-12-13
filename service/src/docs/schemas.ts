@@ -473,6 +473,7 @@ export const ServiceInfo = z.strictObject({
   downloads: z.string().meta({ description: 'The download page.', examples: ['/downloads'] }),
   pricing: z.string().meta({ description: 'The pricing page.', examples: ['/pricing'] }),
   models: z.string().meta({ description: 'The models running on the network, with their servers and token capacity.', examples: ['/models'] }),
+  terms: z.string().meta({ description: "The terms of service, including n-dexed's fee on every amount paid for requests.", examples: ['/terms'] }),
   openapi: z.string().meta({ examples: ['/docs/json'] }),
   endpoints: z.record(z.string(), z.array(z.string())),
 });

@@ -48,6 +48,8 @@ p { text-wrap: pretty; }
 .skip:focus { top: 12px; }
 /* Read by screen readers, not shown. */
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* The name, kept on one line (shared.ts keepName). */
+.nd { white-space: nowrap; }
 
 /* Logo */
 .logo { display: inline-flex; align-items: center; gap: 9px; color: var(--text); font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }

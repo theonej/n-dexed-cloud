@@ -102,6 +102,7 @@ const BODIES: Record<PageName, (o: PageOptions) => string> = {
 <form id="signup" method="post" novalidate>
 ${emailField('email')}
 ${newPasswordFields('Password')}
+<p class="agree">By creating an account, you agree to the <a href="/terms">Terms of Service</a>.</p>
 ${formEnd('Create account')}
 </form>
 <p class="foot">Already have an account? <a href="/login">Log in</a></p>`,

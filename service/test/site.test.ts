@@ -85,10 +85,12 @@ describe('the website', () => {
     expect(html).toContain('base_url="https://api.example.test/v1"');
   });
 
-  // Payout rates are not published yet, so the page shows token counts only.
-  it('quotes no prices or earnings', () => {
-    const text = html.replace(/<[^>]+>/g, ' ');
+  // Payouts have not begun, so the page shows token counts, never amounts: only
+  // the owner's share of what customers pay, as the terms of service set it.
+  it('quotes no prices or earnings, only the share of each payment', () => {
+    const text = html.replaceAll('<span class="nd">n-dexed</span>', 'n-dexed').replace(/<[^>]+>/g, ' ');
     expect(text).not.toMatch(/[$€£¥]\s?\d|\d\s?(usd|dollars?|cents?)\b/i);
-    expect(text).toContain('payout rates and terms will be published before payouts begin');
+    expect(text).toContain('you get 95% of what customers pay for each request your machines serve, and n-dexed keeps 5% as its fee');
+    expect(text).toContain('when and how payouts are made will be published before they begin');
   });
 });
