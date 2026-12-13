@@ -65,10 +65,16 @@ export interface Config {
   loginsPerMinutePerIp: number;
 
   /**
-   * The address people use to reach the service, such as https://api.example.com.
+   * The address people use to reach the service, such as https://example.com.
    * Links in emails point here; it is never taken from a request's Host header.
    */
   publicUrl: string | undefined;
+  /**
+   * The API's address, when programs use another name than people do, such
+   * as https://api.example.com. The website's code sample shows it. Default:
+   * publicUrl.
+   */
+  apiUrl: string | undefined;
   /** Sender of verification and password-reset emails, such as "n-dexed cloud <no-reply@example.com>". Its domain must be verified in SES. */
   emailFrom: string | undefined;
   /** Region of the SES identity, when it differs from awsRegion. */
@@ -143,6 +149,7 @@ export function loadConfig(env: Env = process.env): Config {
     signupsPerHourPerIp: int(env, 'SIGNUPS_PER_HOUR_PER_IP', 20),
     loginsPerMinutePerIp: int(env, 'LOGINS_PER_MINUTE_PER_IP', 30),
     publicUrl: url(env, 'PUBLIC_URL'),
+    apiUrl: url(env, 'API_URL'),
     emailFrom: optional(env, 'EMAIL_FROM'),
     sesRegion: optional(env, 'SES_REGION'),
     sesConfigurationSet: optional(env, 'SES_CONFIGURATION_SET'),

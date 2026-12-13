@@ -1,8 +1,8 @@
 // The website: its home page at /, the download page at /downloads, the
-// pricing page at /pricing and the models page at /models. The root URL
-// answers programs with the service information (JSON), as before:
-// only a request whose Accept header prefers HTML, as a browser's does, gets
-// the page.
+// pricing page at /pricing, the models page at /models and the terms of
+// service at /terms. The root URL answers programs with the service
+// information (JSON), as before: only a request whose Accept header prefers
+// HTML, as a browser's does, gets the page.
 
 import type { FastifyInstance } from 'fastify';
 import type { Config } from '../config.js';
@@ -16,24 +16,29 @@ import { DOWNLOADS_JS } from '../web/downloads/scripts.js';
 import { DOWNLOADS_CSS } from '../web/downloads/style.js';
 import { renderSitePage } from '../web/site/page.js';
 import { SITE_CSS } from '../web/site/style.js';
+import { renderTermsPage } from '../web/terms/page.js';
+import { TERMS_CSS } from '../web/terms/style.js';
 import { asset, html, servePages, setPageHeaders } from './pages.js';
 
 export function siteRoutes(app: FastifyInstance, config: Config, info: object, networkModels: NetworkModels) {
   const year = new Date().getUTCFullYear();
   const css = asset('/static/site.css', SITE_CSS);
-  const page = html(renderSitePage({ css: css.href, apiBase: `${config.publicUrl ?? 'https://api.example.com'}/v1`, year }));
+  const page = html(renderSitePage({ css: css.href, apiBase: `${config.apiUrl ?? config.publicUrl ?? 'https://api.example.com'}/v1`, year }));
   const downloadsCss = asset('/static/downloads.css', DOWNLOADS_CSS);
   const downloadsJs = asset('/static/downloads.js', DOWNLOADS_JS);
   const pricingCss = asset('/static/pricing.css', PRICING_CSS);
   const modelsCss = asset('/static/models.css', MODELS_CSS);
+  const termsCss = asset('/static/terms.css', TERMS_CSS);
   servePages(app, {
     '/static/site.css': css,
     '/static/downloads.css': downloadsCss,
     '/static/downloads.js': downloadsJs,
     '/static/pricing.css': pricingCss,
     '/static/models.css': modelsCss,
+    '/static/terms.css': termsCss,
     '/downloads': html(renderDownloadsPage({ siteCss: css.href, css: downloadsCss.href, js: downloadsJs.href, year })),
     '/pricing': html(renderPricingPage({ siteCss: css.href, css: pricingCss.href, year })),
+    '/terms': html(renderTermsPage({ siteCss: css.href, css: termsCss.href, year, recordDays: config.usageRecordTtlDays })),
   });
 
   // Rendered for each request, from figures taken at most a few seconds or

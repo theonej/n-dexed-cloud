@@ -52,6 +52,15 @@ export function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 
+/**
+ * Keeps the name "n-dexed" on one line wherever it falls in the text of some
+ * HTML (the website's .nd class): a line may otherwise break at its hyphen,
+ * leaving "n-" behind. Tags and their attributes are left alone.
+ */
+export function keepName(html: string): string {
+  return html.replace(/(^|>)([^<]*)/g, (_, edge: string, text: string) => edge + text.replaceAll('n-dexed', '<span class="nd">n-dexed</span>'));
+}
+
 /** A short content hash, so browsers fetch an asset again when it changes. */
 export function version(content: string): string {
   let h = 0;

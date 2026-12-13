@@ -22,6 +22,7 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import type * as kms from 'aws-cdk-lib/aws-kms';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as route53 from 'aws-cdk-lib/aws-route53';
+import * as route53targets from 'aws-cdk-lib/aws-route53-targets';
 import type * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import type { Construct } from 'constructs';
 
@@ -39,7 +40,17 @@ export interface ServiceStackProps extends StackProps {
   readonly hostedZoneName?: string;
   /** ACM certificate for HTTPS. Without one (or a domainName) the API is served over plain HTTP, for testing only. */
   readonly certificateArn?: string;
-  /** The address people use, such as https://api.example.com; default https://<domainName>. Links in emails point to it. */
+  /**
+   * The website's DNS name, such as example.com, in domainName's hosted zone.
+   * The same service answers it: the stack adds a certificate for it and
+   * www.<it> to the load balancer, points both at it, and redirects www to
+   * the name itself. Links in emails then point to the website.
+   */
+  readonly siteDomainName?: string;
+  /**
+   * The address people use, such as https://example.com; default
+   * https://<siteDomainName>, else https://<domainName>. Links in emails point to it.
+   */
   readonly publicUrl?: string;
   /** Verification and password-reset emails, sent through SES. */
   readonly email: {
@@ -121,6 +132,18 @@ export class ServiceStack extends Stack {
       : domainName && zone
         ? new acm.Certificate(this, 'DomainCertificate', { domainName, validation: acm.CertificateValidation.fromDns(zone) })
         : undefined;
+    const siteDomainName = props.siteDomainName?.replace(/\.$/, '').toLowerCase();
+    if (siteDomainName !== undefined) {
+      if (!/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(siteDomainName)) {
+        throw new Error(`siteDomainName must be a DNS name, such as example.com; got ${JSON.stringify(props.siteDomainName)}`);
+      }
+      if (!zone) throw new Error('siteDomainName needs domainName: the website is served from the API\'s hosted zone');
+      const zoneName = zone.zoneName.replace(/\.$/, '');
+      if (siteDomainName !== zoneName && !siteDomainName.endsWith(`.${zoneName}`)) {
+        throw new Error(`siteDomainName ${siteDomainName} is not in the hosted zone ${zoneName}`);
+      }
+    }
+
     if (!certificate) {
       Annotations.of(this).addWarningV2(
         'ndexed:no-certificate',
@@ -133,7 +156,9 @@ export class ServiceStack extends Stack {
     if (props.publicUrl !== undefined && !/^https?:\/\/[^/?#\s]+$/.test(props.publicUrl.replace(/\/$/, ''))) {
       throw new Error(`publicUrl must be a scheme and host, such as https://api.example.com; got ${JSON.stringify(props.publicUrl)}`);
     }
-    const publicUrl = props.publicUrl?.replace(/\/$/, '') ?? (domainName ? `${certificate ? 'https' : 'http'}://${domainName}` : undefined);
+    const apiUrl = domainName ? `${certificate ? 'https' : 'http'}://${domainName}` : undefined;
+    const siteUrl = siteDomainName ? `https://${siteDomainName}` : undefined;
+    const publicUrl = props.publicUrl?.replace(/\/$/, '') ?? siteUrl ?? apiUrl;
     if (!publicUrl) {
       Annotations.of(this).addWarningV2(
         'ndexed:no-public-url',
@@ -228,6 +253,30 @@ export class ServiceStack extends Stack {
       'PUBLIC_URL',
       publicUrl ?? `${certificate ? 'https' : 'http'}://${service.loadBalancer.loadBalancerDnsName}`,
     );
+    // The API's own name, which the website's code sample shows.
+    if (apiUrl && apiUrl !== publicUrl) service.taskDefinition.defaultContainer!.addEnvironment('API_URL', apiUrl);
+
+    // The website: its own certificate beside the API's (the load balancer
+    // picks one by the name asked for), its names pointed at the load
+    // balancer, and www sent to the name itself, keeping path and query.
+    if (siteDomainName && zone) {
+      const www = `www.${siteDomainName}`;
+      const siteCertificate = new acm.Certificate(this, 'SiteCertificate', {
+        domainName: siteDomainName,
+        subjectAlternativeNames: [www],
+        validation: acm.CertificateValidation.fromDns(zone),
+      });
+      service.listener.addCertificates('SiteCertificates', [elbv2.ListenerCertificate.fromCertificateManager(siteCertificate)]);
+      service.listener.addAction('WwwToSite', {
+        priority: 10,
+        conditions: [elbv2.ListenerCondition.hostHeaders([www])],
+        action: elbv2.ListenerAction.redirect({ host: siteDomainName, permanent: true }),
+      });
+      const target = route53.RecordTarget.fromAlias(new route53targets.LoadBalancerTarget(service.loadBalancer));
+      new route53.ARecord(this, 'SiteRecord', { zone, recordName: siteDomainName, target, comment: 'The website' });
+      new route53.ARecord(this, 'WwwRecord', { zone, recordName: www, target, comment: 'Redirected to the website' });
+      new CfnOutput(this, 'SiteUrl', { value: `https://${siteDomainName}`, description: 'The website' });
+    }
 
     // Sending email, from the one sender address only. While the SES account
     // is in the sandbox, SES also checks the recipient's identity, hence every
@@ -254,7 +303,7 @@ export class ServiceStack extends Stack {
     }
 
     new CfnOutput(this, 'ApiUrl', {
-      value: publicUrl ?? `${certificate ? 'https' : 'http'}://${service.loadBalancer.loadBalancerDnsName}`,
+      value: apiUrl ?? publicUrl ?? `${certificate ? 'https' : 'http'}://${service.loadBalancer.loadBalancerDnsName}`,
       description: domainName ? 'The API' : 'The load balancer; point a DNS name (matching the certificate) at it',
     });
     new CfnOutput(this, 'EgressIps', {

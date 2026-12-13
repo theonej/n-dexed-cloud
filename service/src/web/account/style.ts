@@ -92,6 +92,9 @@ form .primary { margin-top: 0.4rem; }
 .link:hover { color: var(--text); }
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem 0.9rem; align-items: center; }
 .foot { margin: 2rem 0 0; color: var(--faint); font-size: 13.5px; }
+/* Sign-up: the line accepting the terms, above the button. */
+.agree { margin: 0; color: var(--muted); font-size: 13.5px; }
+.agree a { text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
 
 .steps { display: grid; gap: 1.75rem; margin: 2.25rem 0 0; padding: 0; list-style: none; counter-reset: step; }
 .steps > li { position: relative; padding-left: 2.6rem; counter-increment: step; }
