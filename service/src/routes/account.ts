@@ -22,13 +22,14 @@ import type { Services } from '../services.js';
 export const EMAIL_MAX_LENGTH = 254;
 export const PASSWORD_MIN_LENGTH = 10;
 export const PASSWORD_MAX_LENGTH = 256;
+export const NAME_MAX_LENGTH = 100;
 
 const Email = z.email().max(EMAIL_MAX_LENGTH);
 const Password = z
   .string()
   .min(PASSWORD_MIN_LENGTH, `must be at least ${PASSWORD_MIN_LENGTH} characters`)
   .max(PASSWORD_MAX_LENGTH);
-const Name = z.string().trim().min(1).max(100);
+const Name = z.string().trim().min(1).max(NAME_MAX_LENGTH);
 
 // Request bodies. Exported for the API documentation (docs/openapi.ts).
 export const SignupInput = z.object({
