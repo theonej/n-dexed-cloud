@@ -110,6 +110,7 @@ export function accountRoutes(app: FastifyInstance, s: Services) {
     // In the background: a slow or failing SES must not fail the sign-up. The
     // account can ask for the email again.
     s.outbox.later(() => verification(account, account.email));
+    s.traffic.signup();
     const token = await s.sessions.issue(account);
     return reply.code(201).send({ account: accountView(account), session: token });
   });

@@ -28,6 +28,8 @@ function releaseStore(): ReleaseStore | null {
 
 await app.listen({ port: config.port, host: config.host });
 if (config.healthCheckEnabled) services.health.start();
+services.traffic.start();
+services.report.start();
 
 let shuttingDown = false;
 async function shutdown(signal: string) {
@@ -43,7 +45,9 @@ async function shutdown(signal: string) {
   deadline.unref();
   try {
     await services.health.stop();
+    await services.report.stop();
     await app.close(); // waits for requests in flight, streams included
+    await services.traffic.stop(); // the last page views
     await services.scheduler.releaseAll();
     await services.recorder.drain();
     await services.outbox.idle(); // emails still being sent
