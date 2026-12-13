@@ -3,8 +3,11 @@
 //
 // Downloads need an account, because the binaries are in a private bucket:
 // the script (scripts.ts) lists the versions with the tab's session and asks
-// the API for a short-lived link to the chosen file. Signed out, the page says
-// so and offers to sign up or log in; the install steps show either way.
+// the API for a short-lived link to the chosen file. It also shows a terminal
+// command that downloads the file with such a link and starts its installer:
+// that way no browser download warning comes up, nor macOS's hold on
+// downloaded programs. Signed out, the page says so and offers to sign up or
+// log in; the install steps show either way.
 
 import { siteFooter, siteHead, siteHeader } from '../site/page.js';
 
@@ -84,6 +87,15 @@ ${siteHeader(false)}
 </div>
 <p class="dl-meta" id="file-meta"></p>
 <p class="dl-sha" id="file-sha" hidden><span>SHA-256</span><code id="file-sha-value"></code></p>
+<div class="dl-terminal" id="terminal" hidden>
+<p class="dl-label" id="terminal-label">Or download and install it from Terminal</p>
+<div class="dl-command">
+<pre><code id="command"></code></pre>
+<button type="button" class="btn btn-ghost" id="copy-command">Copy</button>
+</div>
+<p class="dl-hint" id="command-note"></p>
+<span class="sr" id="command-status" role="status"></span>
+</div>
 </div>
 
 <p class="dl-error" id="error" role="alert"></p>
@@ -98,6 +110,7 @@ ${siteHeader(false)}
 <p class="kicker">Install</p>
 <h2>Then run its installer</h2>
 <p>The installer copies n-dexed into your programs folder and adds it to your <code>PATH</code>. Then it walks you through the rest: the model, the certificates, the router, and enrolling the machine with an <a href="/account">API key</a> of your account.</p>
+<p>The command beside the download button starts it for you. For a file you downloaded, these are the steps.</p>
 </div>
 <div class="installs">
 ${install(

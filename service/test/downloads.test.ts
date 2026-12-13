@@ -358,6 +358,30 @@ describe('the download page', () => {
     expect(articles.every((a) => !a.hidden)).toBe(true);
   });
 
+  it('offers a terminal command that downloads the chosen file and starts its installer', () => {
+    const code = /function installCommand\(name, url\) \{[\s\S]*?\n  \}\n/.exec(DOWNLOADS_PAGE_SCRIPT)![0];
+    const installCommand = new Function(`${code}; return installCommand;`)() as (name: string, url: string) => string[];
+    const url = 'https://binaries.example.test/0.1.5/f?X-Amz-Signature=ab&X-Amz-Date=1';
+    const quoted = `'${url}'`;
+    expect(installCommand('n-dexed-0.1.5-darwin-arm64.zip', url)).toEqual([
+      'cd "$(mktemp -d)" && curl -fL -o n-dexed-0.1.5-darwin-arm64.zip ',
+      quoted,
+      ' && unzip -q n-dexed-0.1.5-darwin-arm64.zip && ./n-dexed-0.1.5-darwin-arm64/n-dexed install',
+    ]);
+    expect(installCommand('n-dexed-0.1.5-linux-arm64.tar.gz', url).join('')).toBe(
+      `cd "$(mktemp -d)" && curl -fL -o n-dexed-0.1.5-linux-arm64.tar.gz ${quoted} && tar -xzf n-dexed-0.1.5-linux-arm64.tar.gz && ./n-dexed-0.1.5-linux-arm64/n-dexed install`,
+    );
+    expect(installCommand('n-dexed-0.1.5-windows-amd64.exe', url).join('')).toBe(
+      `cd $env:TEMP; curl.exe -fL -o n-dexed-0.1.5-windows-amd64.exe ${quoted}; if ($?) { ./n-dexed-0.1.5-windows-amd64.exe install }`,
+    );
+    // The bare programs of older versions.
+    expect(installCommand('n-dexed-0.1.1-linux-amd64', url).join('')).toBe(
+      `cd "$(mktemp -d)" && curl -fL -o n-dexed ${quoted} && chmod +x n-dexed && ./n-dexed install`,
+    );
+    // A quote cannot end the link early.
+    expect(installCommand('n-dexed-0.1.5-darwin-arm64.zip', "https://x.test/a'b")[1]).toBe("'https://x.test/a%27b'");
+  });
+
   it('links only to places that exist', async () => {
     const paths = new Set([...html.matchAll(/href="(\/[\w-]*)(?:[?#][^"]*)?"/g)].map((m) => m[1]!));
     expect([...paths]).toEqual(expect.arrayContaining(['/', '/signup', '/login', '/account', '/docs', '/downloads']));

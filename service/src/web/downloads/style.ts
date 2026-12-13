@@ -52,6 +52,22 @@ export const DOWNLOADS_CSS = `
 .dl-card .dl-sha { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; margin: 6px 0 0; font-size: 13px; }
 .dl-sha span { color: var(--faint); }
 .dl-sha code { padding: 0; background: none; color: var(--muted); font-size: 12px; word-break: break-all; }
+/* The terminal command: the link in it is long, so it shows shortened but copies whole. */
+.dl-terminal { margin-top: 24px; padding-top: 22px; border-top: 1px solid var(--edge); }
+.dl-command { display: flex; gap: 10px; align-items: stretch; }
+.dl-command pre { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dl-command .btn { flex: 0 0 auto; min-width: 84px; font-family: var(--sans); cursor: pointer; }
+.dl-url {
+  display: inline-block;
+  max-width: 14em;
+  overflow: hidden;
+  color: var(--accent);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+.dl-card .dl-hint { margin: 10px 0 0; color: var(--faint); font-size: 13.5px; }
+.dl-card .dl-hint:empty { display: none; }
 .dl-error { margin: 16px 0 0; padding: 10px 14px; color: var(--red); background: color-mix(in srgb, var(--red) 9%, transparent); border-radius: 10px; font-size: 14.5px; }
 .dl-card .dl-error { margin: 16px 0 0; color: var(--red); }
 .dl-error:empty { display: none; }
@@ -119,6 +135,7 @@ export const DOWNLOADS_CSS = `
   .dl-hero { padding: 48px 0 64px; }
   .dl-card { padding: 22px 18px; }
   .dl-pick .btn { flex: 1 1 100%; }
+  .dl-command { flex-direction: column; }
   .version summary { padding: 16px 18px; }
   .files { padding: 0 18px 18px; grid-template-columns: minmax(0, 1fr); }
   .install { padding: 22px 18px; }
