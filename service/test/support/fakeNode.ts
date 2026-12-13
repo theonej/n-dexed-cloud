@@ -21,6 +21,13 @@ export interface FakeNodeOptions {
   busy: boolean;
   /** Read "file" content parts, as n-dexed does since it learned to; when false, refuse them as older versions do. */
   readsFiles: boolean;
+  /**
+   * How it takes output_file format "auto": as n-dexed does since it learned
+   * to, sending a PDF when the last message asks for one ("auto"); refusing it
+   * as the versions that make files only in the format asked do ("formats");
+   * or ignoring the field, as older versions do ("ignores").
+   */
+  documents: 'auto' | 'formats' | 'ignores';
   /** Serve HTTPS with this certificate; with ca, also require client certificates signed by it. */
   tls?: { key: string; cert: string; ca?: string };
 }
@@ -51,6 +58,7 @@ export class FakeNode {
       promptTokens: 11,
       busy: false,
       readsFiles: true,
+      documents: 'auto',
       ...opts,
     };
   }
@@ -113,12 +121,16 @@ export class FakeNode {
         const i = (body!.messages as { content?: unknown }[]).findIndex((m) => Array.isArray(m.content) && m.content.some((p) => p?.type !== 'text'));
         if (i >= 0) return json(res, 400, err(`messages[${i}]: content of type "file" is not supported; this model reads text only`));
       }
-      return this.generate(path === '/v1/chat/completions', body ?? {}, res);
+      const auto = (body?.output_file as { format?: string } | undefined)?.format === 'auto';
+      if (auto && this.opts.documents === 'formats') {
+        return json(res, 400, err('output_file.format "auto" is not one of docx, pdf, csv, tsv or text'));
+      }
+      return this.generate(path === '/v1/chat/completions', body ?? {}, res, auto && this.opts.documents === 'auto');
     }
     return json(res, 404, err('not found'));
   }
 
-  private async generate(chat: boolean, body: Record<string, unknown>, res: http.ServerResponse) {
+  private async generate(chat: boolean, body: Record<string, unknown>, res: http.ServerResponse, documents = false) {
     this.active++;
     this.maxActive = Math.max(this.maxActive, this.active);
     let gone = false;
@@ -154,6 +166,13 @@ export class FakeNode {
         await delay(this.opts.tokenDelayMs);
       }
       if (gone) return void this.aborted++;
+      // A PDF, when the last message asks for one, in a chunk of its own before the last.
+      const last = (body.messages as { role?: string; content?: unknown }[] | undefined)?.findLast((m) => m.role === 'user');
+      if (documents && typeof last?.content === 'string' && /\bpdf\b/i.test(last.content)) {
+        const pdf = Buffer.from('%PDF-1.4 hello');
+        const file = { filename: 'Hello.pdf', mime_type: 'application/pdf', bytes: pdf.length, file_data: pdf.toString('base64') };
+        send({ ...head, object, choices: [{ index: 0, delta: { file }, finish_reason: null }] });
+      }
       send({ ...head, object, choices: [chat ? { index: 0, delta: {}, finish_reason: 'stop' } : { index: 0, text: '', logprobs: null, finish_reason: 'stop' }] });
       const so = body.stream_options as { include_usage?: boolean } | undefined;
       if (so?.include_usage) send({ ...head, object, choices: [], usage });

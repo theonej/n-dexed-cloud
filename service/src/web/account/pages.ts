@@ -283,7 +283,7 @@ ${formEnd('Log in')}
 <label for="message" class="sr">Message</label>
 <textarea id="message" rows="3" maxlength="${PLAYGROUND_MAX_MESSAGE_LENGTH}" placeholder="Message your machine" aria-describedby="message-hint message-error"></textarea>
 <p class="error" id="message-error"></p>
-<p class="hint" id="message-hint">Enter sends. Shift+Enter starts a new line.</p>
+<p class="hint" id="message-hint">Enter sends. Shift+Enter starts a new line. Ask for a Word document, PDF or spreadsheet, as in “make it a PDF”, and the answer comes with one to download.</p>
 </div>
 <div class="error" id="files-error" role="alert"></div>
 <p class="alert" id="ask-error" role="alert"></p>

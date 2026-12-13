@@ -14,7 +14,10 @@
 // PLAYGROUND_REQUESTS_PER_MINUTE requests a minute, of a fixed shape, each
 // capped at PLAYGROUND_MAX_TOKENS tokens. A message can carry text files as
 // OpenAI-style "file" content parts, which the machine reads into the
-// prompt; their tokens count like any other prompt tokens.
+// prompt; their tokens count like any other prompt tokens. When the last
+// message asks for a document ("make it a Word document"), the answer comes
+// as a file to download too: the request asks the machine for output_file
+// format "auto", unless it says documents: false.
 //
 // The request goes to the machine the person picked, paused or not, once it
 // is free: the lease keeps it from running alongside another request. It is
@@ -133,6 +136,15 @@ export const PlaygroundInput = z.strictObject({
     .optional()
     .describe(`Most tokens in the answer. Defaults to ${PLAYGROUND_DEFAULT_MAX_TOKENS}.`),
   temperature: z.number().min(0).max(2).optional().describe("Sampling temperature. Defaults to the machine's own setting."),
+  documents: z
+    .boolean()
+    .optional()
+    .describe(
+      'Whether the answer may come as a file to download, a Word document, PDF or spreadsheet, when the last message asks for one, ' +
+        'as in "make it a PDF". The file comes in a `delta.file` chunk just before the last, as with `output_file` on `/v1/chat/completions`. ' +
+        'Defaults to true. A machine whose n-dexed makes files but is too old to tell when one is asked for answers 400, naming `output_file`: ' +
+        'send false to it. Older machines ignore it.',
+    ),
 });
 export type PlaygroundInput = z.infer<typeof PlaygroundInput>;
 
@@ -172,6 +184,7 @@ export async function playgroundChat(deps: PlaygroundDeps, req: FastifyRequest, 
     messages: input.messages,
     max_tokens: input.max_tokens ?? PLAYGROUND_DEFAULT_MAX_TOKENS,
     ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
+    ...(input.documents !== false ? { output_file: { format: 'auto' } } : {}),
   };
   try {
     const attempt = await forwardOnce(deps, lease, req, reply, { payload, source: 'playground', clientSignal: client.signal, started });

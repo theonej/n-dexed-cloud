@@ -388,7 +388,7 @@ const OutputFile = z
       .optional()
       .meta({ description: 'Why there is no file, such as an answer with no data for a spreadsheet. Then there is no file_data.' }),
   })
-  .meta({ description: 'The reply as a file, when the request had output_file.' });
+  .meta({ description: 'The reply as a file, when the request had output_file: with format auto, only when the last user message asked for one.' });
 
 export const ChatCompletion = z.looseObject({
   id: z.string().meta({ examples: ['chatcmpl-4f1c…'] }),
@@ -501,12 +501,17 @@ export const ChatMessage = z.object({
 const OutputFileRequest = z
   .object({
     format: z
-      .enum(['docx', 'pdf', 'csv', 'tsv', 'text'])
+      .enum(['docx', 'pdf', 'csv', 'tsv', 'text', 'auto'])
       .optional()
       .meta({
         description:
           'docx, pdf, csv and tsv convert the reply; text keeps it as the model wrote it. Without a format, the filename decides: ' +
-          'a name that does not end in .docx, .pdf, .csv or .tsv gets text. Give a format, a filename or both.',
+          'a name that does not end in .docx, .pdf, .csv or .tsv gets text. Give a format, a filename or both.\n\n' +
+          'auto is for chat apps: the reply comes as a file only when the last user message asks for one, in its own words rather than ' +
+          'any files sent with it, as in "write a cover letter as a Word document", "make it a PDF" or "put this in a spreadsheet". ' +
+          'The file is named after the document\'s title, or as the message says ("save it as plan.docx"). A message that names a format ' +
+          'without asking for a file, as in "can you make Word documents?", gets a note in the prompt saying what the user can ask for. ' +
+          'auto takes no filename. Machines from before auto answer 400.',
       }),
     filename: z
       .string()

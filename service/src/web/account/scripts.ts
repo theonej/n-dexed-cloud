@@ -1342,6 +1342,10 @@ const PLAYGROUND = `
   let attached = [];
   /** Aborts the request in progress, if there is one. */
   let running = null;
+  /** Object URLs of the files the machines made, let go when the conversation is cleared. */
+  let downloads = [];
+  /** Machines whose n-dexed makes files only in the format asked, so cannot be asked for documents: sent without. */
+  const noDocuments = new Set();
 
   /** Fetches the machines for the picker; one fetch at a time. */
   function load() {
@@ -1504,7 +1508,7 @@ const PLAYGROUND = `
 
     const started = performance.now();
     let first = 0;
-    const result = await stream({ machine: m.id, messages, ...options }, controller.signal, (piece) => {
+    const onText = (piece) => {
       const follow = atEnd();
       if (!first) {
         first = performance.now();
@@ -1512,7 +1516,15 @@ const PLAYGROUND = `
       }
       answer.said.textContent += piece;
       if (follow) answer.el.scrollIntoView({ block: "end" });
-    });
+    };
+    const body = { machine: m.id, messages, ...options };
+    if (noDocuments.has(m.id)) body.documents = false;
+    let result = await stream(body, controller.signal, onText);
+    if (result.noDocuments && body.documents !== false) {
+      // Its n-dexed can't tell when a document is asked for: send again without, as to an older one.
+      noDocuments.add(m.id);
+      result = await stream({ ...body, documents: false }, controller.signal, onText);
+    }
     const ended = performance.now();
     running = null;
     answer.el.removeAttribute("aria-busy");
@@ -1538,6 +1550,7 @@ const PLAYGROUND = `
 
     history.push({ role: "user", content }, { role: "assistant", content: result.text });
     historyFileBytes += files.reduce((n, f) => n + f.bytes, 0);
+    if (result.file) answer.meta.before(...made(result.file));
     setRunning(false);
     const facts = [];
     const u = result.usage;
@@ -1552,8 +1565,46 @@ const PLAYGROUND = `
     facts.push("Not billable");
     answer.meta.textContent = facts.join(" · ");
     answer.meta.classList.toggle("bad", Boolean(result.error) && !result.stopped);
-    chatStatus.textContent = result.stopped ? "Stopped." : result.error ? "The answer broke off." : m.name + " answered.";
+    chatStatus.textContent = result.stopped
+      ? "Stopped."
+      : result.error
+        ? "The answer broke off."
+        : m.name + " answered" + (result.file && result.file.file_data ? ", with " + result.file.filename + " to download." : ".");
     message.focus();
+  }
+
+  /**
+   * What to show for a file a machine made from its answer, as a Word
+   * document, PDF or spreadsheet: a link to download it, or why there is
+   * none, and anything it could not keep.
+   */
+  function made(f) {
+    const out = [];
+    let bytes = null;
+    try {
+      const s = atob(f.file_data || "");
+      bytes = new Uint8Array(s.length);
+      for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
+    } catch {
+      bytes = null;
+    }
+    const name = f.filename || "the file";
+    if (bytes && bytes.length) {
+      const url = URL.createObjectURL(new Blob([bytes], { type: f.mime_type || "application/octet-stream" }));
+      downloads.push(url);
+      const a = make("a", "link", "Download");
+      a.href = url;
+      a.download = name;
+      a.setAttribute("aria-label", "Download " + name);
+      const list = make("ul", "files");
+      list.setAttribute("aria-label", "Files in the answer");
+      list.append(chip({ name, bytes: bytes.length }, a));
+      out.push(list);
+    } else {
+      out.push(make("p", "meta bad", "Couldn't make " + name + (f.error ? ": " + f.error : "") + (/[.!?]$/.test(f.error || "") ? "" : ".")));
+    }
+    for (const note of f.notes || []) out.push(make("p", "meta", note));
+    return out;
   }
 
   const seconds = (ms) => (ms < 10000 ? (ms / 1000).toFixed(1) : String(Math.round(ms / 1000))) + " s";
@@ -1564,6 +1615,8 @@ const PLAYGROUND = `
     if (running) return;
     history = [];
     historyFileBytes = 0;
+    for (const url of downloads) URL.revokeObjectURL(url);
+    downloads = [];
     transcript.replaceChildren();
     $("empty-chat").hidden = false;
     askError.textContent = "";
@@ -1756,10 +1809,12 @@ const PLAYGROUND = `
   /**
    * Sends the conversation and reads the answer as it streams, handing each
    * piece of text to onText. Resolves, never rejects, to what came back:
-   * { text, usage, finish, stopped, error, reload }.
+   * { text, usage, finish, stopped, error, reload, file, noDocuments }: file
+   * is a document the machine made from its answer, and noDocuments says the
+   * machine refused to be asked for one.
    */
   async function stream(body, signal, onText) {
-    const out = { text: "", usage: null, finish: "", stopped: false, error: "", reload: false };
+    const out = { text: "", usage: null, finish: "", stopped: false, error: "", reload: false, file: null, noDocuments: false };
     let res;
     try {
       res = await fetch("/v1/playground/chat/completions", {
@@ -1782,6 +1837,7 @@ const PLAYGROUND = `
       const error = (data && data.error) || {};
       out.error = problem(res.status, error, Number(res.headers.get("retry-after")) || 0);
       out.reload = error.code === "machine_offline" || error.code === "not_found";
+      out.noDocuments = res.status === 400 && /output_file/.test(error.message || "");
       return out;
     }
     const reader = res.body.getReader();
@@ -1810,6 +1866,7 @@ const PLAYGROUND = `
         out.text += piece;
         onText(piece);
       }
+      if (choice.delta && choice.delta.file) out.file = choice.delta.file;
       if (choice.finish_reason) out.finish = choice.finish_reason;
     };
     try {
