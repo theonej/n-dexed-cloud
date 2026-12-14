@@ -136,6 +136,9 @@ describe('the website', () => {
     expect(text).toContain('works inside a sandbox that your operating system enforces');
     expect(text).toContain("It can't open, read, list or change any other file");
     expect(text).toContain("If the sandbox isn't in place, it doesn't serve.");
+    // Only where the sandbox exists: Windows has none yet.
+    expect(text).toContain('On macOS and Linux, the n-dexed server');
+    expect(text).toContain('Windows has no sandbox for the server yet');
     expect(text).toContain('Can n-dexed see my files?');
     expect(text).not.toMatch(/virtual machine|\bVM\b|encrypt(ed|s) your/i);
   });
