@@ -12,9 +12,10 @@
 // It takes a session token only, never an API key, so programs cannot send
 // their traffic here to avoid being billed. A person can send
 // PLAYGROUND_REQUESTS_PER_MINUTE requests a minute, of a fixed shape, each
-// capped at PLAYGROUND_MAX_TOKENS tokens. A message can carry text files and
-// PDFs as OpenAI-style "file" content parts, which the machine reads into the
-// prompt; their tokens count like any other prompt tokens. When the last
+// capped at PLAYGROUND_MAX_TOKENS tokens. A message can carry text files,
+// PDFs and spreadsheets as OpenAI-style "file" content parts, which the
+// machine reads into the prompt; their tokens count like any other prompt
+// tokens. When the last
 // message asks for a document ("make it a Word document"), the answer comes
 // as a file to download too: the request asks the machine for output_file
 // format "auto", unless it says documents: false.
@@ -41,16 +42,17 @@ export const PLAYGROUND_DEFAULT_MAX_TOKENS = 1024;
 export const PLAYGROUND_MAX_MESSAGE_LENGTH = 32_000;
 export const PLAYGROUND_MAX_MESSAGES = 64;
 /**
- * Files: the largest text file, the largest PDF, most in one message, and
- * most in all of a request. The page sends a conversation's files again with
- * every message, so the last limit covers the whole conversation. Even the
- * largest text file is far more text than a model's context window holds. A
- * PDF is mostly fonts, pictures and compression, so it may take all a
- * request holds. With the text, a request stays within the 8 MiB that this
- * service and machines before n-dexed's PDF reading accept.
+ * Files: the largest text file, the largest PDF or spreadsheet, most in one
+ * message, and most in all of a request. The page sends a conversation's
+ * files again with every message, so the last limit covers the whole
+ * conversation. Even the largest text file is far more text than a model's
+ * context window holds. A PDF is mostly fonts, pictures and compression, and
+ * an .xls workbook several times the size of its text, so either may take
+ * all a request holds. With the text, a request stays within the 8 MiB that
+ * this service and machines before n-dexed's PDF reading accept.
  */
 export const PLAYGROUND_MAX_FILE_BYTES = 1 << 20;
-export const PLAYGROUND_MAX_PDF_BYTES = 4 << 20;
+export const PLAYGROUND_MAX_DOCUMENT_BYTES = 4 << 20;
 export const PLAYGROUND_MAX_FILES_PER_MESSAGE = 10;
 export const PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST = 4 << 20;
 
@@ -73,17 +75,23 @@ export function fileBytes(data: string): number | undefined {
   return Math.floor((digits * 3) / 4);
 }
 
+const ZIP = Buffer.from('PK\x03\x04', 'latin1'); // .xlsx and .ods
+const COMPOUND = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]); // .xls
+
 /**
- * Whether file_data holds a PDF: its header, "%PDF-", is in its first
- * kilobyte, where machines look for it.
+ * Whether file_data holds a PDF or a spreadsheet, as machines tell them: a
+ * PDF's header, "%PDF-", is in its first kilobyte; a spreadsheet starts as a
+ * zip file (.xlsx, .ods) or a compound file (.xls) does. Machines read the
+ * rest to tell a spreadsheet from a Word document, and refuse the others.
  */
-export function isPdf(data: string): boolean {
+export function isDocument(data: string): boolean {
   const payload = data.startsWith('data:') ? data.slice(data.indexOf(',') + 1) : data;
   // 1368 base64 digits are 1026 bytes; whole groups of 4, so they decode as they are.
-  return Buffer.from(payload.slice(0, 1368), 'base64').subarray(0, 1024).includes('%PDF-');
+  const head = Buffer.from(payload.slice(0, 1368), 'base64');
+  return head.subarray(0, 1024).includes('%PDF-') || head.subarray(0, 4).equals(ZIP) || head.subarray(0, 8).equals(COMPOUND);
 }
 
-const fileLimit = (data: string) => (isPdf(data) ? PLAYGROUND_MAX_PDF_BYTES : PLAYGROUND_MAX_FILE_BYTES);
+const fileLimit = (data: string) => (isDocument(data) ? PLAYGROUND_MAX_DOCUMENT_BYTES : PLAYGROUND_MAX_FILE_BYTES);
 
 const TextPart = z.strictObject({ type: z.literal('text'), text: z.string().max(PLAYGROUND_MAX_MESSAGE_LENGTH) });
 
@@ -97,15 +105,16 @@ const FilePart = z
         .refine((d) => fileBytes(d) !== undefined, 'must be base64: a data URL ending in ;base64, or plain base64')
         .refine(
           (d) => (fileBytes(d) ?? 0) <= fileLimit(d),
-          `is larger than ${MB(PLAYGROUND_MAX_FILE_BYTES)}, or ${MB(PLAYGROUND_MAX_PDF_BYTES)} for a PDF`,
+          `is larger than ${MB(PLAYGROUND_MAX_FILE_BYTES)}, or ${MB(PLAYGROUND_MAX_DOCUMENT_BYTES)} for a PDF or spreadsheet`,
         )
         .describe("The file's contents, base64-encoded: plain, or as a data URL such as `data:text/plain;base64,…` or `data:application/pdf;base64,…`."),
     }),
   })
   .describe(
     `A text file, such as code, Markdown, CSV, JSON or a log, in UTF-8 or UTF-16 with a byte-order mark, up to ${MB(PLAYGROUND_MAX_FILE_BYTES)}; ` +
-      `or a PDF, up to ${MB(PLAYGROUND_MAX_PDF_BYTES)}, which the machine reads for the text on its pages. ` +
-      'The machine refuses other files. A machine whose n-dexed is too old to read files, or PDFs, answers 400.',
+      `or a PDF or spreadsheet, up to ${MB(PLAYGROUND_MAX_DOCUMENT_BYTES)}. The machine reads a PDF for the text on its pages, ` +
+      'and a spreadsheet (Excel .xlsx, .xlsm or .xls, or OpenDocument .ods) for its sheets, as CSV. ' +
+      'The machine refuses other files. A machine whose n-dexed is too old to read files, PDFs or spreadsheets answers 400.',
   );
 
 const Message = z
@@ -146,7 +155,7 @@ export const PlaygroundInput = z.strictObject({
     })
     .describe(
       'The conversation so far, oldest first, ending with the message to answer. Content is text, or an array of parts: ' +
-        `text, and text files and PDFs (up to ${PLAYGROUND_MAX_FILES_PER_MESSAGE} a message and ${MB(PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST)} in all).`,
+        `text, and text files, PDFs and spreadsheets (up to ${PLAYGROUND_MAX_FILES_PER_MESSAGE} a message and ${MB(PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST)} in all).`,
     ),
   max_tokens: z
     .int()

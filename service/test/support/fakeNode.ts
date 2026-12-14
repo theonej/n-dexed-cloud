@@ -23,6 +23,8 @@ export interface FakeNodeOptions {
   readsFiles: boolean;
   /** Read PDFs among them, as n-dexed does since it learned to; when false, refuse them as older versions do. */
   readsPdfs: boolean;
+  /** Read spreadsheets among them, as n-dexed does since it learned to; when false, take them for zip files as older versions do. */
+  readsSpreadsheets: boolean;
   /**
    * How it takes output_file format "auto": as n-dexed does since it learned
    * to, sending a PDF when the last message asks for one ("auto"); refusing it
@@ -61,6 +63,7 @@ export class FakeNode {
       busy: false,
       readsFiles: true,
       readsPdfs: true,
+      readsSpreadsheets: true,
       documents: 'auto',
       ...opts,
     };
@@ -131,6 +134,21 @@ export class FakeNode {
             const data = String(p?.file?.file_data ?? '');
             if (Buffer.from(data.slice(data.indexOf(',') + 1), 'base64').subarray(0, 5).toString() === '%PDF-') {
               return json(res, 400, err(`messages[${i}]: content[${j}]: file "${p.file.filename}" is a PDF; only text files can be read for now`));
+            }
+          }
+        }
+      }
+      if (!this.opts.readsSpreadsheets && path === '/v1/chat/completions') {
+        for (const [i, m] of (body!.messages as { content?: unknown }[]).entries()) {
+          if (!Array.isArray(m.content)) continue;
+          for (const [j, p] of m.content.entries()) {
+            const data = String(p?.file?.file_data ?? '');
+            if (Buffer.from(data.slice(data.indexOf(',') + 1), 'base64').subarray(0, 4).toString('latin1') === 'PK\x03\x04') {
+              return json(
+                res,
+                400,
+                err(`messages[${i}]: content[${j}]: file "${p.file.filename}" is a zip file, as Word, Excel and PowerPoint files are; only text files and PDFs can be read for now`),
+              );
             }
           }
         }

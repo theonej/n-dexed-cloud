@@ -9,10 +9,10 @@ import type { OpenAPIV3 } from 'openapi-types';
 import { z } from 'zod';
 import type { Config } from '../config.js';
 import {
+  PLAYGROUND_MAX_DOCUMENT_BYTES,
   PLAYGROUND_MAX_FILE_BYTES,
   PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST,
   PLAYGROUND_MAX_FILES_PER_MESSAGE,
-  PLAYGROUND_MAX_PDF_BYTES,
   PLAYGROUND_REQUESTS_PER_MINUTE,
   PlaygroundInput,
 } from '../playground/playground.js';
@@ -934,8 +934,8 @@ export function buildOperations(config: Config): Operation[] {
         '`billable: false`, the totals count it in their `nonBillable` figures too, and earnings leave it out. ' +
         'A usage report for it keeps it non-billable. Programs cannot use this endpoint: it takes a session token, ' +
         `not an API key. Up to ${PLAYGROUND_REQUESTS_PER_MINUTE} requests a minute.\n\n` +
-        'A message can carry text files and PDFs as `file` content parts, as on `/v1/chat/completions`: ' +
-        `up to ${PLAYGROUND_MAX_FILES_PER_MESSAGE} a message, ${PLAYGROUND_MAX_FILE_BYTES >> 20} MB each for text files and ${PLAYGROUND_MAX_PDF_BYTES >> 20} MB for a PDF, ` +
+        'A message can carry text files, PDFs and spreadsheets as `file` content parts, as on `/v1/chat/completions`: ' +
+        `up to ${PLAYGROUND_MAX_FILES_PER_MESSAGE} a message, ${PLAYGROUND_MAX_FILE_BYTES >> 20} MB each for text files and ${PLAYGROUND_MAX_DOCUMENT_BYTES >> 20} MB for a PDF or spreadsheet, ` +
         `and ${PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST >> 20} MB in all. ` +
         'The machine reads them into the prompt, so their tokens count toward the context window and the prompt tokens.\n\n' +
         'When the last message asks for a document, as in "make it a Word document", the answer comes as a file to download too: ' +
