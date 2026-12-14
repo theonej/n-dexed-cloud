@@ -52,7 +52,7 @@ describe('the website', () => {
     const mark = html.match(/<svg class="mark"[\s\S]*?<\/svg>/)?.[0];
     expect(mark).toBeTruthy();
     const account = ['/signup', '/login', '/account', '/machines', '/api-keys', '/earnings', '/verify-email', '/reset-password'];
-    for (const path of [...account, '/docs', '/downloads', '/models', '/pricing', '/terms']) {
+    for (const path of [...account, '/docs', '/downloads', '/models', '/pricing', '/private-ai', '/terms']) {
       const page = await (await fetch(h.base + path, { headers: { accept: CHROME } })).text();
       expect(tag(page), path).toBe(icon);
       // The mark and name lead back to the website.

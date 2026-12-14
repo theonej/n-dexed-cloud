@@ -3,6 +3,7 @@
 // set against. The figures come from pricing/rates.ts. It has no script.
 
 import { ANTHROPIC_PRICING, DISCOUNT_PERCENT, TIERS, type Tier, dollars, requestCost } from '../../pricing/rates.js';
+import { PRICE_PER_MACHINE } from '../private-ai/page.js';
 import { esc } from '../shared.js';
 import { siteFooter, siteHead, siteHeader } from '../site/page.js';
 
@@ -57,6 +58,7 @@ ${siteHeader(false)}
 ${TIERS.map(card).join('\n')}
 </div>
 <p class="tiers-note">Prices are in US dollars per million tokens. Input tokens are the prompt; output tokens are what the model writes.</p>
+<p class="tiers-note">Running AI for your company on its own computers? <a href="/private-ai">Private AI</a> starts at $${PRICE_PER_MACHINE} per machine per month.</p>
 </div>
 </section>
 

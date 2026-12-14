@@ -27,6 +27,7 @@ export const PRICING_CSS = `
 .vs { margin: auto 0 0; padding: 16px 0 0; color: var(--muted); border-top: 1px solid var(--line); font-size: 13.5px; line-height: 1.55; }
 .off { display: block; margin-bottom: 3px; color: var(--green); font-weight: 650; }
 .tiers-note { margin: 22px 0 0; color: var(--faint); font-size: 14px; }
+.tiers-note + .tiers-note { margin-top: 6px; }
 
 /* Where it can, each card shares its four rows (name, size, prices, Claude
    price) with the cards beside it, so a size that wraps to two lines does not

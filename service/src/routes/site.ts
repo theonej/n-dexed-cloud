@@ -1,6 +1,7 @@
 // The website: its home page at /, the download page at /downloads (and the
 // install script it offers, /install.sh), the pricing page at /pricing, the
-// models page at /models and the terms of service at /terms. The root URL answers programs with the service
+// models page at /models, the page for companies at /private-ai and the terms
+// of service at /terms. The root URL answers programs with the service
 // information (JSON), as before: only a request whose Accept header prefers
 // HTML, as a browser's does, gets the page.
 
@@ -13,6 +14,8 @@ import { renderModelsPage } from '../web/models/page.js';
 import { MODELS_CSS } from '../web/models/style.js';
 import { renderPricingPage } from '../web/pricing/page.js';
 import { PRICING_CSS } from '../web/pricing/style.js';
+import { renderPrivateAiPage } from '../web/private-ai/page.js';
+import { PRIVATE_AI_CSS } from '../web/private-ai/style.js';
 import { DOWNLOADS_JS } from '../web/downloads/scripts.js';
 import { DOWNLOADS_CSS } from '../web/downloads/style.js';
 import { renderSitePage } from '../web/site/page.js';
@@ -30,6 +33,7 @@ export function siteRoutes(app: FastifyInstance, config: Config, info: object, n
   const pricingCss = asset('/static/pricing.css', PRICING_CSS);
   const modelsCss = asset('/static/models.css', MODELS_CSS);
   const termsCss = asset('/static/terms.css', TERMS_CSS);
+  const privateAiCss = asset('/static/private-ai.css', PRIVATE_AI_CSS);
   servePages(app, {
     '/static/site.css': css,
     '/static/downloads.css': downloadsCss,
@@ -37,6 +41,7 @@ export function siteRoutes(app: FastifyInstance, config: Config, info: object, n
     '/static/pricing.css': pricingCss,
     '/static/models.css': modelsCss,
     '/static/terms.css': termsCss,
+    '/static/private-ai.css': privateAiCss,
     '/downloads': html(renderDownloadsPage({ siteCss: css.href, css: downloadsCss.href, js: downloadsJs.href, year })),
     // Plain text, so that people can read it before they run it.
     '/install.sh': {
@@ -45,6 +50,7 @@ export function siteRoutes(app: FastifyInstance, config: Config, info: object, n
       cache: 'public, max-age=300',
     },
     '/pricing': html(renderPricingPage({ siteCss: css.href, css: pricingCss.href, year })),
+    '/private-ai': html(renderPrivateAiPage({ siteCss: css.href, css: privateAiCss.href, year })),
     '/terms': html(renderTermsPage({ siteCss: css.href, css: termsCss.href, year, recordDays: config.usageRecordTtlDays })),
   });
 

@@ -26,10 +26,10 @@ export interface SiteOptions {
 const DESCRIPTION =
   "Enroll your computer in the n-dexed network. When it's idle, it runs AI requests for other people, and every token it generates is metered and credited to you.";
 
-const icon = (paths: string) =>
+export const icon = (paths: string) =>
   `<svg class="icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 
-const ICONS = {
+export const ICONS = {
   idle: icon('<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>'),
   pause: icon('<rect x="6" y="5" width="4" height="14" rx="1.2"/><rect x="14" y="5" width="4" height="14" rx="1.2"/>'),
   pulse: icon('<path d="M3 12h4l2.5-6 5 12 2.5-6h4"/>'),
@@ -69,7 +69,7 @@ export function siteHeader(onHome: boolean): string {
 <a class="nav-home" href="${home}#privacy">Privacy</a>
 <a class="nav-home" href="${home}#how">How it works</a>
 <a class="nav-home" href="${home}#metering">Paid by the token</a>
-<a class="nav-home" href="${home}#faq">FAQ</a>
+<a href="/private-ai">Private AI</a>
 <a href="/models">Models</a>
 <a href="/pricing">Pricing</a>
 <a href="/downloads">Download</a>
@@ -87,7 +87,7 @@ export function siteFooter(year: number): string {
   return `<footer class="footer">
 <div class="wrap footer-inner">
 <a class="logo" href="/">${MARK}<span>n-dexed</span></a>
-<nav aria-label="Footer"><a href="/models">Models</a><a href="/pricing">Pricing</a><a href="/downloads">Download</a><a href="/docs">API reference</a><a href="/signup">Sign up</a><a href="/login">Log in</a><a href="/terms">Terms</a></nav>
+<nav aria-label="Footer"><a href="/private-ai">Private AI</a><a href="/models">Models</a><a href="/pricing">Pricing</a><a href="/downloads">Download</a><a href="/docs">API reference</a><a href="/signup">Sign up</a><a href="/login">Log in</a><a href="/terms">Terms</a></nav>
 <span class="copyright">© ${year} n-dexed</span>
 </div>
 </footer>`;
