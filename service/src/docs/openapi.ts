@@ -41,14 +41,22 @@ import {
 import { CREDIT_MAX_USD, CREDIT_MIN_USD, CheckoutInput } from '../billing/service.js';
 import { BTCPAY_INVOICE_MINUTES } from '../billing/btcpay.js';
 import { STRIPE_CHECKOUT_MINUTES } from '../billing/stripe.js';
-import { AdminMachinesQuery } from '../routes/admin.js';
+import { MAX_ROUTERS_PER_CUSTOMER } from '../db/customers.js';
+import { AdminMachinesQuery, CUSTOMER_DAYS, CreateCustomerInput, NOTES_MAX_LENGTH, UpdateCustomerInput } from '../routes/admin.js';
 import { PaymentsQuery } from '../routes/billing.js';
 import { CONTACTS_PER_HOUR_PER_IP, ContactInput } from '../routes/contact.js';
 import { DownloadFileQuery, DownloadLinkQuery } from '../routes/downloads.js';
 import { AccountUsageQuery, ReportUsageInput, RequestsQuery, UsageQuery } from '../routes/machines.js';
 import { EarningsQuery, MAX_EARNINGS_MONTHS } from '../routes/earnings.js';
 import { TIERS, dollars as usd } from '../pricing/rates.js';
-import { CHECKOUTS_PER_ACCOUNT, LOGIN_ATTEMPTS_PER_EMAIL, PASSWORD_RESETS_PER_EMAIL, VERIFICATION_EMAILS_PER_ACCOUNT } from '../services.js';
+import { RouterReportInput } from '../routes/routerReports.js';
+import {
+  CHECKOUTS_PER_ACCOUNT,
+  LOGIN_ATTEMPTS_PER_EMAIL,
+  PASSWORD_RESETS_PER_EMAIL,
+  ROUTER_REPORTS_PER_HOUR,
+  VERIFICATION_EMAILS_PER_ACCOUNT,
+} from '../services.js';
 import * as S from './schemas.js';
 
 type Schema = OpenAPIV3.SchemaObject;
@@ -80,6 +88,9 @@ const REQUEST_SCHEMAS = {
   CompletionRequest: S.CompletionRequest,
   ChatMessage: S.ChatMessage,
   PlaygroundRequest: PlaygroundInput,
+  MachineCountReport: RouterReportInput,
+  CreateCustomerRequest: CreateCustomerInput,
+  UpdateCustomerRequest: UpdateCustomerInput,
 } satisfies Record<string, z.ZodType>;
 
 /** Components shown as the API sends them. */
@@ -125,6 +136,14 @@ const RESPONSE_SCHEMAS = {
   ReleaseCatalog: S.ReleaseCatalog,
   DownloadLink: S.DownloadLink,
   DownloadCode: S.DownloadCode,
+  MachineCountReceipt: S.MachineCountReceipt,
+  Customer: S.Customer,
+  CreatedCustomer: S.CreatedCustomer,
+  CustomerResult: S.CustomerResult,
+  CustomerList: S.CustomerList,
+  CustomerRouter: S.CustomerRouter,
+  CustomerDay: S.CustomerDay,
+  CustomerDetail: S.CustomerDetail,
   Health: S.Health,
   ServiceInfo: S.ServiceInfo,
   Billing: S.Billing,
@@ -166,7 +185,13 @@ const TAGS = [
   {
     name: 'Downloads',
     description:
-      'The n-dexed program, for each operating system and CPU. These endpoints need a session token or an API key; the install script downloads with a download code instead.',
+      "The n-dexed program, for each operating system and CPU. These endpoints need a session token, an API key, or a private AI customer's license key; the install script downloads with a download code instead.",
+  },
+  {
+    name: 'Private AI',
+    description:
+      "For the n-dexed router, which runs [private AI](/private-ai) on a company's own network: it reports how many machines are enrolled. " +
+      'It needs the license key n-dexed gave the company.',
   },
   {
     name: 'Billing',
@@ -181,8 +206,9 @@ const TAGS = [
   {
     name: 'Admin',
     description:
-      'For the administrators of this service, whose accounts are named in its settings: the whole network at once. ' +
-      'Needs a session token of such an account; anyone else gets 403.',
+      'For the administrators of this service, whose accounts are named in its settings: the whole network at once, ' +
+      'and the companies that run [private AI](/private-ai) with the n-dexed router, with their license keys and the machines their routers report. ' +
+      'Needs a session token of such an account; anyone else gets 403. [/admin](/admin) and [/customers](/customers) are the pages for people.',
   },
   { name: 'Service', description: 'Health and metadata of the control plane itself.' },
 ] as const;
@@ -206,8 +232,11 @@ export interface Operation {
   tag: Tag;
   summary: string;
   description?: string;
-  /** none, session token only, or session token or API key. */
-  auth: 'none' | 'session' | 'any';
+  /**
+   * none, session token only, session token or API key, either of those or a
+   * license key, or a license key only.
+   */
+  auth: 'none' | 'session' | 'any' | 'download' | 'license';
   pathParams?: Record<string, string>;
   query?: OpenAPIV3.ParameterObject[];
   body?: {
@@ -246,6 +275,9 @@ const downloadsUnavailable = error(
   { 'Retry-After': retryAfter },
 );
 const requestNotFound = error('No request with this id in your account (`not_found`). Records are kept for a limited time.');
+const notAdmin = error('An API key was sent, or the account is not an administrator of this service (`admin_only`).');
+const customerNotFound = error('No customer with this id (`not_found`).');
+const customerParam = { id: 'The customer id, such as `cust_7a1b2c3d4e5f60718293`.' };
 
 /** 30000 → "30 seconds", 600000 → "10 minutes". */
 function duration(ms: number): string {
@@ -1074,7 +1106,7 @@ export function buildOperations(config: Config): Operation[] {
       description:
         'Every published version, newest first, with a binary for each platform and a checksums file. ' +
         '[/downloads](/downloads) shows the same list to people.',
-      auth: 'any',
+      auth: 'download',
       responses: {
         '200': { description: 'The versions.', schema: S.ReleaseCatalog },
         '401': unauthenticated,
@@ -1093,7 +1125,7 @@ export function buildOperations(config: Config): Operation[] {
         'For example, to download the latest build for Linux on x86-64:\n\n' +
         '```sh\ncurl -fLo n-dexed "$(curl -fsH "Authorization: Bearer $NDEXED_API_KEY" \\\n' +
         '  "https://<this host>/v1/downloads/link?platform=linux-amd64" | jq -r .url)"\n```',
-      auth: 'any',
+      auth: 'download',
       query: queryParams(DownloadLinkQuery, {
         platform: 'The operating system and CPU, as `os-arch`: `darwin-arm64`, `darwin-amd64`, `linux-amd64`, `linux-arm64`, `windows-amd64` or `windows-arm64`.',
         version: 'With `platform`: the version, such as `0.1.1`. Default: the latest.',
@@ -1119,7 +1151,7 @@ export function buildOperations(config: Config): Operation[] {
         'For example, to download the latest build for Linux on x86-64:\n\n' +
         '```sh\ncurl -fLo n-dexed.tar.gz -H "Authorization: Bearer $NDEXED_API_KEY" \\\n' +
         '  "https://<this host>/v1/downloads/file?platform=linux-amd64"\n```',
-      auth: 'any',
+      auth: 'download',
       query: queryParams(DownloadFileQuery, {
         platform: 'The operating system and CPU, as `os-arch`, such as `linux-amd64`.',
         version: 'With `platform`: the version, such as `0.1.1`. Default: the latest.',
@@ -1155,11 +1187,140 @@ export function buildOperations(config: Config): Operation[] {
         'and the command that installs n-dexed on macOS or Linux with it. ' +
         '[/downloads](/downloads) and [/account](/account) show the command. It runs the install script, [/install.sh](/install.sh), which downloads ' +
         "the latest version for the computer it runs on, unpacks it, puts the program in `~/.local/bin` and adds that folder to the shell's `PATH`.",
-      auth: 'any',
+      auth: 'download',
       responses: {
         '200': { description: 'The code, and the command.', schema: S.DownloadCode },
         '401': unauthenticated,
         '503': downloadsUnavailable,
+      },
+    },
+
+    // ---- private AI ----
+    {
+      method: 'post',
+      path: '/v1/router/report',
+      operationId: 'reportRouterMachines',
+      tag: 'Private AI',
+      summary: 'Report the machines of a router',
+      description:
+        'How many machines are enrolled in the router. The router sends this hourly, and a few seconds after machines join or leave, with nothing else ' +
+        "about the network or its machines. The customer's machine count is the sum of the latest reports of its routers that reported in the " +
+        `last 24 hours. One license key can report from up to ${MAX_ROUTERS_PER_CUSTOMER} routers, ${ROUTER_REPORTS_PER_HOUR} times an hour in all.`,
+      auth: 'license',
+      body: { schema: RouterReportInput, examples: { report: { value: { router_id: 'k3h8q2m4zt', machines: 5 } } } },
+      responses: {
+        '200': { description: 'Recorded.', schema: S.MachineCountReceipt },
+        '400': invalid,
+        '401': unauthenticated,
+        '403': error('The license key is suspended (`license_suspended`).'),
+        '409': error(`The key has reported from ${MAX_ROUTERS_PER_CUSTOMER} other routers already (\`router_limit\`).`),
+        '429': rateLimited,
+      },
+    },
+
+    // ---- admin ----
+    {
+      method: 'get',
+      path: '/v1/admin/customers',
+      operationId: 'listCustomers',
+      tag: 'Admin',
+      summary: 'List private AI customers',
+      description: 'Every customer, oldest first, with the machines its routers report, and the totals.',
+      auth: 'session',
+      responses: {
+        '200': { description: 'The customers.', schema: S.CustomerList },
+        '401': unauthenticated,
+        '403': notAdmin,
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/admin/customers',
+      operationId: 'createCustomer',
+      tag: 'Admin',
+      summary: 'Add a customer',
+      description:
+        "Adds a company that runs private AI, and makes its license key. The key is shown only in this response: give it to the company, whose admins enter it in their router's settings.",
+      auth: 'session',
+      body: {
+        schema: CreateCustomerInput,
+        examples: { customer: { value: { name: 'Analytical Engines Ltd', contactEmail: 'it@example.com', notes: 'Pilot: 40 machines.' } } },
+      },
+      responses: {
+        '201': { description: 'Added.', schema: S.CreatedCustomer },
+        '400': invalid,
+        '401': unauthenticated,
+        '403': notAdmin,
+      },
+    },
+    {
+      method: 'get',
+      path: '/v1/admin/customers/{id}',
+      operationId: 'getCustomer',
+      tag: 'Admin',
+      summary: 'Get a customer',
+      description: `The customer, each router that has reported with its key, and the most machines it had on each of the last ${CUSTOMER_DAYS} days.`,
+      auth: 'session',
+      pathParams: customerParam,
+      responses: {
+        '200': { description: 'The customer.', schema: S.CustomerDetail },
+        '401': unauthenticated,
+        '403': notAdmin,
+        '404': customerNotFound,
+      },
+    },
+    {
+      method: 'patch',
+      path: '/v1/admin/customers/{id}',
+      operationId: 'updateCustomer',
+      tag: 'Admin',
+      summary: 'Change a customer',
+      description: `Its name, contact, notes (up to ${NOTES_MAX_LENGTH} characters) or status. A suspended customer's license key is refused until it is active again.`,
+      auth: 'session',
+      pathParams: customerParam,
+      body: {
+        schema: UpdateCustomerInput,
+        examples: { suspend: { summary: 'Suspend', value: { status: 'suspended' } }, rename: { summary: 'Rename', value: { name: 'Analytical Engines plc' } } },
+      },
+      responses: {
+        '200': { description: 'Changed.', schema: S.CustomerResult },
+        '400': invalid,
+        '401': unauthenticated,
+        '403': notAdmin,
+        '404': customerNotFound,
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/admin/customers/{id}/license',
+      operationId: 'replaceCustomerLicense',
+      tag: 'Admin',
+      summary: 'Replace the license key',
+      description:
+        "Makes a new license key for the customer. The old one stops working at once, so its routers stop reporting until they are given the new one. The key is shown only in this response.",
+      auth: 'session',
+      pathParams: customerParam,
+      responses: {
+        '200': { description: 'The new key.', schema: S.CreatedCustomer },
+        '401': unauthenticated,
+        '403': notAdmin,
+        '404': customerNotFound,
+      },
+    },
+    {
+      method: 'delete',
+      path: '/v1/admin/customers/{id}',
+      operationId: 'deleteCustomer',
+      tag: 'Admin',
+      summary: 'Delete a customer',
+      description: 'Deletes the customer, its license key, and the reports of its routers. This cannot be undone: to stop a customer for now, suspend it.',
+      auth: 'session',
+      pathParams: customerParam,
+      responses: {
+        '204': { description: 'Deleted.' },
+        '401': unauthenticated,
+        '403': notAdmin,
+        '404': customerNotFound,
       },
     },
 
@@ -1376,6 +1537,7 @@ Send \`Authorization: Bearer <credential>\`.
 | --- | --- | --- |
 | Session token, from sign-up or login | ${config.sessionTtlSeconds / 3600} hours, or until the password changes | Everything |
 | API key (\`ndx_…\`) | Until deleted | Machines, usage and inference |
+| License key (\`ndr_…\`), for the n-dexed router of a private AI customer | Until replaced | Router reports and downloads |
 
 ## Accounts
 
@@ -1449,9 +1611,9 @@ Errors have OpenAI's shape, so OpenAI SDKs raise them as usual:
 | 400 | Invalid input. The message names the field. | \`invalid_endpoint\`, \`api_key_limit\`, \`invalid_token\` |
 | 401 | Missing, invalid or expired credentials, or a wrong password | \`invalid_credentials\` |
 | 402 | No credit for a request only the network can answer | \`insufficient_credit\` |
-| 403 | An API key where a session token is needed, or an email address not verified yet | \`email_not_verified\` |
+| 403 | An API key where a session token is needed, an email address not verified yet, a suspended license key, or an administrator's endpoint | \`email_not_verified\`, \`license_suspended\`, \`admin_only\` |
 | 404 | Not found | \`not_found\`, \`model_not_found\`, \`route_not_found\` |
-| 409 | Conflict | \`email_taken\`, \`already_verified\`, \`machine_limit\`, \`usage_already_reported\`, \`concurrent_update\`, \`network_request\` |
+| 409 | Conflict | \`email_taken\`, \`already_verified\`, \`machine_limit\`, \`usage_already_reported\`, \`concurrent_update\`, \`network_request\`, \`router_limit\` |
 | 413, 415 | The body is over ${mib} MiB, or is not JSON | |
 | 429 | Too many attempts or emails. Wait \`Retry-After\` seconds. | \`rate_limited\` |
 | 502 | No machine could complete the request | \`machine_failed\`, \`upstream_error\` |
@@ -1476,6 +1638,8 @@ const SECURITY: Record<Operation['auth'], OpenAPIV3.SecurityRequirementObject[]>
   none: [],
   session: [{ session: [] }],
   any: [{ session: [] }, { apiKey: [] }],
+  download: [{ session: [] }, { apiKey: [] }, { license: [] }],
+  license: [{ license: [] }],
 };
 
 export function buildOpenApiDocument(config: Config): OpenAPIV3.Document {
@@ -1562,6 +1726,14 @@ export function buildOpenApiDocument(config: Config): OpenAPIV3.Document {
           description:
             'An API key from POST /v1/account/api-keys. It can call the machine, usage and inference endpoints, ' +
             'but not account settings or API keys.',
+        },
+        license: {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'ndr_…',
+          description:
+            "A private AI customer's license key, which the administrators of this service make. The customer's n-dexed routers use it to report " +
+            'their machines and to download n-dexed.',
         },
       },
     },

@@ -9,6 +9,7 @@
 //   /earnings        what each machine earned, month by month
 //   /billing         prepaid credit for requests to the network: add some, see payments and spending
 //   /admin           for the administrators: every machine enrolled in the network, whoever owns it
+//   /customers       for the administrators: private AI customers, their license keys and machines
 //   /verify-email    opened from the emailed link: confirms the address
 //   /reset-password  ask for a reset link; opened from that link: choose a new password
 //
@@ -28,10 +29,11 @@ import {
 } from '../../playground/playground.js';
 import { CREDIT_MAX_USD, CREDIT_MIN_USD, CREDIT_SUGGESTED_USD } from '../../billing/service.js';
 import { TIERS, dollars } from '../../pricing/rates.js';
+import { CONTACT_EMAIL_MAX_LENGTH, CUSTOMER_DAYS, CUSTOMER_NAME_MAX_LENGTH, NOTES_MAX_LENGTH } from '../../routes/admin.js';
 import { FAVICON, MARK, esc } from '../shared.js';
 
 export const PAGES = [
-  'signup', 'login', 'account', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'verify-email', 'reset-password',
+  'signup', 'login', 'account', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'customers', 'verify-email', 'reset-password',
 ] as const;
 export type PageName = (typeof PAGES)[number];
 
@@ -45,13 +47,15 @@ const SIGNED_IN: Partial<Record<PageName, string>> = {
   billing: 'Billing',
   admin: 'Admin',
 };
+/** Pages with no tab of their own: their bar marks the tab they belong under. */
+const TAB_OF: Partial<Record<PageName, PageName>> = { customers: 'admin' };
 /**
  * Tabs shown only to the administrators, whom the scripts recognize; the
  * server refuses everyone else whatever the page shows.
  */
 const ADMIN_ONLY: readonly PageName[] = ['admin'];
 /** The pages that need more than one narrow column, for their tables and lists. */
-const WIDE: readonly PageName[] = ['machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin'];
+const WIDE: readonly PageName[] = ['machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'customers'];
 
 export interface PageOptions {
   /** URLs of the stylesheet and of this page's script. */
@@ -75,6 +79,7 @@ const TITLES: Record<PageName, string> = {
   earnings: 'Earnings',
   billing: 'Billing',
   admin: 'Admin',
+  customers: 'Private AI customers',
   'verify-email': 'Verify your email',
   'reset-password': 'Reset your password',
 };
@@ -83,11 +88,12 @@ export function renderPage(name: PageName, o: PageOptions): string {
   // Signed in, the header is a bar across the top, the same on each page: the
   // mark leads back to the website, tabs lead between the pages, and Log out
   // sits at the end. Otherwise the header heads the page's column.
+  const tab = TAB_OF[name] ?? name;
   const links = Object.entries(SIGNED_IN).map(([page, label]) =>
-    navLink(`/${page}`, label, page === name, ADMIN_ONLY.includes(page as PageName) && page !== name),
+    navLink(`/${page}`, label, page === tab, ADMIN_ONLY.includes(page as PageName) && page !== tab),
   );
   const bar =
-    name in SIGNED_IN
+    tab in SIGNED_IN
       ? `<header class="top signed"><div class="masthead">${BRAND}<nav class="nav" aria-label="Your account">${links.join('')}</nav><button type="button" id="logout" class="logout">Log out</button></div></header>\n`
       : '';
   const header = bar ? '' : `<header class="top">${BRAND}</header>\n`;
@@ -483,7 +489,7 @@ ${TIERS.map((t) => `<tr><th scope="row"><code>${t.id}</code></th><td class="opt"
 </section>
 <section id="main" hidden>
 <div class="page-head"><h1 id="title" tabindex="-1">Every machine</h1><div class="refresh"><span class="hint" id="updated"></span><button type="button" id="refresh" class="secondary">Refresh</button></div></div>
-<p class="lead">The machines enrolled in the network, from every account. Only their owners can change them, on their own Machines page.</p>
+<p class="lead">The machines enrolled in the network, from every account. Only their owners can change them, on their own Machines page. The companies that run private AI on their own networks are on the <a href="/customers">Customers</a> page.</p>
 <div class="tiles four">
 <div class="tile"><p class="tile-label">Machines</p><p class="tile-value" id="t-machines"></p><p class="tile-sub" id="t-accounts"></p></div>
 <div class="tile"><p class="tile-label">Online</p><p class="tile-value" id="t-online"></p><p class="tile-sub" id="t-busy"></p></div>
@@ -531,6 +537,96 @@ ${TIERS.map((t) => `<tr><th scope="row"><code>${t.id}</code></th><td class="opt"
 <a class="primary" id="continue" href="/account">Continue to your account</a>
 <button type="button" id="retry" class="secondary" hidden>Try again</button>
 </div>`,
+
+  customers: () => `<p class="lead" id="loading">Loading customers…</p>
+<p class="alert" id="load-error" role="alert"></p>
+<section id="denied" hidden>
+<h1>Private AI customers</h1>
+<p class="lead">This page is for the administrators of n-dexed cloud. Your own machines are on the <a href="/machines">Machines</a> page.</p>
+</section>
+<section id="main" hidden>
+<h1 id="title" tabindex="-1">Private AI customers</h1>
+<p class="lead">Companies that run the n-dexed router on their own network. Each has a license key, made here, that its routers use to report how many machines are enrolled and to download n-dexed. The machines on the n-dexed network are on the <a href="/admin">Admin</a> page.</p>
+<div class="tiles">
+<div class="tile"><p class="tile-label">Machines in use</p><p class="tile-value" id="total-machines"></p><p class="tile-sub">Enrolled in the routers below</p></div>
+<div class="tile"><p class="tile-label">Routers</p><p class="tile-value" id="total-routers"></p><p class="tile-sub">That reported in the last 24 hours</p></div>
+<div class="tile"><p class="tile-label">Customers</p><p class="tile-value" id="total-customers"></p><p class="tile-sub" id="total-active"></p></div>
+</div>
+
+<section class="card" aria-labelledby="add-title">
+<div class="card-head"><h2 id="add-title">Add a customer</h2></div>
+<form id="add" method="post" novalidate>
+<div class="field">
+<label for="customer-name">Company</label>
+<input id="customer-name" name="name" type="text" maxlength="${CUSTOMER_NAME_MAX_LENGTH}" autocomplete="off" required aria-describedby="customer-name-error">
+<p class="error" id="customer-name-error"></p>
+</div>
+<div class="field">
+<label for="contact">Contact email</label>
+<input id="contact" name="contact" type="email" maxlength="${CONTACT_EMAIL_MAX_LENGTH}" autocomplete="off" spellcheck="false" aria-describedby="contact-hint contact-error">
+<p class="hint" id="contact-hint">Optional: who to write to about the license.</p>
+<p class="error" id="contact-error"></p>
+</div>
+<div class="field">
+<label for="notes">Notes</label>
+<textarea id="notes" name="notes" rows="2" maxlength="${NOTES_MAX_LENGTH}" aria-describedby="notes-hint"></textarea>
+<p class="hint" id="notes-hint">Optional: anything other admins should know, such as the terms or who asked.</p>
+</div>
+<p class="alert" id="add-error" role="alert"></p>
+<div class="actions"><button type="submit" id="add-submit" class="primary">Add customer</button></div>
+</form>
+<div class="key new-key" id="new-key" hidden>
+<p>The license key for <strong id="new-key-name"></strong>. Copy it now: it is not shown again. Their admins enter it in the router's settings.</p>
+<div class="copy"><code id="new-key-value"></code><button type="button" id="copy-key" class="secondary">Copy</button></div>
+<p><button type="button" id="new-key-done" class="secondary">I've copied it</button></p>
+</div>
+<span class="sr" id="copy-status" role="status"></span>
+</section>
+
+<section class="card" aria-labelledby="list-title">
+<div class="card-head"><h2 id="list-title" tabindex="-1">Customers</h2></div>
+<div class="table-wrap" id="customers-table">
+<table>
+<thead><tr><th scope="col">Customer</th><th scope="col">Status</th><th scope="col" class="num">Machines</th><th scope="col" class="num opt">Routers</th><th scope="col" class="opt">Last report</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+<tbody id="customers"></tbody>
+</table>
+</div>
+<p class="empty" id="no-customers" hidden>No customers yet. Add one above to make its license key.</p>
+<span class="sr" id="list-status" role="status"></span>
+</section>
+
+<section class="card" id="detail" aria-labelledby="detail-title" hidden>
+<div class="card-head"><h2 id="detail-title" tabindex="-1"></h2><button type="button" id="detail-close" class="link">Close</button></div>
+<p class="hint" id="detail-meta"></p>
+<p id="detail-notes"></p>
+<div class="actions" id="detail-actions"><button type="button" id="detail-status" class="secondary"></button><button type="button" id="detail-key" class="secondary">New license key</button><button type="button" id="detail-delete" class="secondary danger-text">Delete</button></div>
+<h3>Routers</h3>
+<div class="table-wrap" id="routers-table">
+<table>
+<thead><tr><th scope="col">Router</th><th scope="col" class="num">Machines</th><th scope="col" class="opt">Version</th><th scope="col">Last report</th></tr></thead>
+<tbody id="routers"></tbody>
+</table>
+</div>
+<p class="empty" id="no-routers" hidden>No router has reported with this key yet.</p>
+<h3>Most machines each day</h3>
+<div class="table-wrap" id="days-table">
+<table>
+<thead><tr><th scope="col">Day (UTC)</th><th scope="col" class="num">Machines</th></tr></thead>
+<tbody id="days"></tbody>
+</table>
+</div>
+<p class="empty" id="no-days" hidden>No reports in the last ${CUSTOMER_DAYS} days.</p>
+<p class="alert" id="detail-error" role="alert"></p>
+</section>
+<p class="foot">A customer's machines are the latest reports of its routers that reported in the last 24 hours. The API has the same: <a href="/docs#listCustomers">customers</a>.</p>
+</section>
+
+<dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+<h2 id="confirm-title"></h2>
+<p id="confirm-text"></p>
+<p class="alert" id="confirm-error" role="alert"></p>
+<div class="actions end"><button type="button" id="confirm-cancel" class="secondary">Cancel</button><button type="button" id="confirm-ok" class="danger"></button></div>
+</dialog>`,
 
   'reset-password': (o) => `<section id="request">
 <h1>Reset your password</h1>

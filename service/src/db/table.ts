@@ -14,9 +14,17 @@
 //   Email link token     TOKEN#<sha256>        TOKEN                      (verify an email, reset a password)
 //   Site stats/day       STATS                 DAY#<yyyy-mm-dd>           (page views, sign-ups: db/stats.ts)
 //   Stats start, report  STATS                 SINCE, REPORT#<yyyy-mm-dd>
+//   Customer             CUSTOMER#<id>         CUSTOMER                   CUSTOMERS / CUSTOMER#<created>#<id>
+//   Customer's router    CUSTOMER#<id>         ROUTER#<routerId>
+//   Customer peak/day    CUSTOMER#<id>         REPORT#D#<yyyy-mm-dd>      (most machines reported that day)
+//   License key          LICENSE#<sha256>      LICENSE                    (points to the customer)
 //
-// GSI1 lists an account's machines and API keys. GSI2 is sparse (only enabled
-// machines carry it) and keys-only: it finds machines whose health check is due.
+// Customers are companies that run the n-dexed router (private AI): see
+// db/customers.ts.
+//
+// GSI1 lists an account's machines and API keys, and all customers. GSI2 is
+// sparse (only enabled machines carry it) and keys-only: it finds machines
+// whose health check is due.
 // "expiresAt" is the TTL attribute (epoch seconds).
 //
 // infra/lib/data-stack.ts defines the same table for AWS; keep the two in step.
@@ -36,12 +44,20 @@ export const key = {
   machine: (machineId: string) => ({ PK: `MACHINE#${machineId}`, SK: 'MACHINE' }),
   request: (requestId: string) => ({ PK: `REQUEST#${requestId}`, SK: 'REQUEST' }),
   token: (hash: string) => ({ PK: `TOKEN#${hash}`, SK: 'TOKEN' }),
+  customer: (customerId: string) => ({ PK: `CUSTOMER#${customerId}`, SK: 'CUSTOMER' }),
+  customerRouter: (customerId: string, routerId: string) => ({ PK: `CUSTOMER#${customerId}`, SK: `ROUTER#${routerId}` }),
+  customerDay: (customerId: string, day: string) => ({ PK: `CUSTOMER#${customerId}`, SK: `REPORT#D#${day}` }),
+  license: (hash: string) => ({ PK: `LICENSE#${hash}`, SK: 'LICENSE' }),
 };
 
 export const pk = {
   account: (accountId: string) => `ACCOUNT#${accountId}`,
   machine: (machineId: string) => `MACHINE#${machineId}`,
+  customer: (customerId: string) => `CUSTOMER#${customerId}`,
 };
+
+/** The GSI1 partition that lists every customer. */
+export const CUSTOMERS_PARTITION = 'CUSTOMERS';
 
 /** CreateTable input matching the production table, for local development and tests. */
 export function createTableInput(tableName: string): CreateTableCommandInput {

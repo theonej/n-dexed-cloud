@@ -387,6 +387,32 @@ describe('responses match the documentation', () => {
     check('GET /v1/admin/machines', await call('GET', '/v1/admin/machines', { token })); // not an administrator
     check('GET /v1/admin/machines', await call('GET', '/v1/admin/machines'));
 
+    // private AI: an admin adds a customer, whose router reports its machines and downloads with the license key
+    check('GET /v1/admin/customers', await call('GET', '/v1/admin/customers', { token })); // 403: not an admin
+    const added = check(
+      'POST /v1/admin/customers',
+      await call('POST', '/v1/admin/customers', { token: admin.token, body: { name: 'Analytical Engines', contactEmail: 'it@example.com' } }),
+    );
+    expect(added.status).toBe(201);
+    check('POST /v1/admin/customers', await call('POST', '/v1/admin/customers', { token: admin.token, body: { name: ' ' } }));
+    const customer = `/v1/admin/customers/${added.body.customer.id}`;
+    const license: string = added.body.licenseKey;
+    const routerReport = (body: unknown, token = license) => call('POST', '/v1/router/report', { token, body });
+    check('POST /v1/router/report', await routerReport({ router_id: 'k3h8q2m4zt', machines: 5 }));
+    check('POST /v1/router/report', await routerReport({ router_id: 'not an id', machines: 5 }));
+    check('POST /v1/router/report', await routerReport({ router_id: 'k3h8q2m4zt', machines: 5 }, apiKey));
+    check('GET /v1/downloads/link', await call('GET', '/v1/downloads/link?platform=linux-amd64', { token: license }));
+    check('GET /v1/downloads/file', await file('platform=linux-amd64', license));
+    check('GET /v1/admin/customers', await call('GET', '/v1/admin/customers', { token: admin.token }));
+    check('GET /v1/admin/customers/{id}', await call('GET', customer, { token: admin.token }));
+    check('GET /v1/admin/customers/{id}', await call('GET', '/v1/admin/customers/cust_00000000000000000000', { token: admin.token }));
+    check('PATCH /v1/admin/customers/{id}', await call('PATCH', customer, { token: admin.token, body: { status: 'suspended' } }));
+    check('PATCH /v1/admin/customers/{id}', await call('PATCH', customer, { token: admin.token, body: {} }));
+    check('POST /v1/router/report', await routerReport({ router_id: 'k3h8q2m4zt', machines: 5 })); // 403: suspended
+    check('POST /v1/admin/customers/{id}/license', await call('POST', `${customer}/license`, { token: admin.token }));
+    check('DELETE /v1/admin/customers/{id}', await call('DELETE', customer, { token: admin.token }));
+    check('DELETE /v1/admin/customers/{id}', await call('DELETE', customer, { token: admin.token }));
+
     // password reset, to the password set by the change above
     check('POST /v1/auth/password-reset', await call('POST', '/v1/auth/password-reset', { body: { email } }));
     check('POST /v1/auth/password-reset', await call('POST', '/v1/auth/password-reset', { body: { email: 'not an address' } }));
@@ -466,6 +492,14 @@ describe('responses match the documentation', () => {
       'GET /v1/admin/machines 400',
       'GET /v1/admin/machines 401',
       'GET /v1/admin/machines 403',
+      'GET /v1/admin/customers 403',
+      'POST /v1/admin/customers 400',
+      'GET /v1/admin/customers/{id} 404',
+      'PATCH /v1/admin/customers/{id} 400',
+      'DELETE /v1/admin/customers/{id} 404',
+      'POST /v1/router/report 400',
+      'POST /v1/router/report 401',
+      'POST /v1/router/report 403',
     ]) {
       expect(seen, expected).toContain(expected);
     }

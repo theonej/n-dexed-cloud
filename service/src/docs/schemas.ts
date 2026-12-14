@@ -46,7 +46,8 @@ export const Account = z.strictObject({
   }),
   name: z.string().meta({ examples: ['Ada'] }),
   admin: z.boolean().meta({
-    description: 'Whether the account administers this service, and can see every machine on the network. False for nearly everyone.',
+    description:
+      "Whether the account administers this service: it can see every machine on the network, and manage private AI customers. False for nearly everyone.",
     examples: [false],
   }),
   createdAt: timestamp,
@@ -677,6 +678,76 @@ export const DownloadCode = z.strictObject({
   }),
 });
 
+// ---- private AI: routers and their customers ----
+
+const machineCount = count.meta({ description: 'Machines enrolled in the routers that count: those that reported in the last 24 hours.', examples: [12] });
+
+export const MachineCountReceipt = z.strictObject({
+  object: z.literal('router_report'),
+  routerId: z.string().meta({ examples: ['k3h8q2m4zt'] }),
+  machines: count.meta({ description: 'What this router reported.', examples: [5] }),
+  customerMachines: machineCount,
+});
+
+export const Customer = z.strictObject({
+  id: z.string().meta({ examples: ['cust_7a1b2c3d4e5f60718293'] }),
+  object: z.literal('customer'),
+  name: z.string().meta({ examples: ['Analytical Engines Ltd'] }),
+  contactEmail: z.string().nullable().meta({ examples: ['it@example.com'] }),
+  notes: z.string().nullable().meta({ examples: ['Pilot: 40 machines in the London office.'] }),
+  status: z.enum(['active', 'suspended']).meta({
+    description: "suspended: the license key is refused, so the customer's routers can neither report nor download n-dexed.",
+    examples: ['active'],
+  }),
+  licensePrefix: z.string().meta({ description: 'The first 12 characters of the license key, to recognise it.', examples: ['ndr_Qm9vX2Jh'] }),
+  machines: machineCount,
+  routers: count.meta({ description: 'Routers that reported in the last 24 hours.', examples: [1] }),
+  lastReportAt: timestamp.nullable().meta({ description: 'The last report from any of its routers.' }),
+  createdAt: timestamp,
+  updatedAt: timestamp,
+});
+
+export const CreatedCustomer = z.strictObject({
+  customer: Customer,
+  licenseKey: z.string().meta({
+    description: "The license key, for the customer's routers. It is shown only in this response: store it or pass it on now.",
+    examples: ['ndr_Qm9vX2JhcmJhel9xdXV4X2NvcmdlX2dyYXVsdF9nYXJwbHk'],
+  }),
+});
+
+export const CustomerResult = z.strictObject({ customer: Customer });
+
+export const CustomerList = z.strictObject({
+  object: z.literal('list'),
+  data: z.array(Customer),
+  totals: z.strictObject({
+    customers: count,
+    active: count.meta({ description: 'Customers that are not suspended.' }),
+    routers: count.meta({ description: 'Routers that reported in the last 24 hours.' }),
+    machines: machineCount,
+  }),
+});
+
+export const CustomerRouter = z.strictObject({
+  id: z.string().meta({ examples: ['k3h8q2m4zt'] }),
+  machines: count.meta({ description: 'What it reported last.', examples: [5] }),
+  version: z.string().nullable().meta({ description: "The router's n-dexed version.", examples: ['0.9.2'] }),
+  counted: z.boolean().meta({ description: 'Whether it reported in the last 24 hours, and so counts toward the customer\'s machines.' }),
+  firstReportAt: timestamp,
+  lastReportAt: timestamp,
+});
+
+export const CustomerDay = z.strictObject({
+  date: z.string().meta({ examples: ['2026-12-14'] }),
+  machines: count.meta({ description: 'The most machines the customer had that day (UTC).', examples: [12] }),
+});
+
+export const CustomerDetail = z.strictObject({
+  customer: Customer,
+  routers: z.array(CustomerRouter).meta({ description: 'Every router that has reported with the key, most recent first.' }),
+  days: z.array(CustomerDay).meta({ description: 'The last 30 days that had reports, oldest first.' }),
+});
+
 // ---- service ----
 
 export const Health = z.strictObject({
@@ -758,6 +829,8 @@ export const WebhookReceived = z.strictObject({ received: z.literal(true) });
 
 export type AccountView = z.infer<typeof Account>;
 export type ApiKeyView = z.infer<typeof ApiKey>;
+export type CustomerView = z.infer<typeof Customer>;
+export type CustomerRouterView = z.infer<typeof CustomerRouter>;
 export type MachineView = z.infer<typeof Machine>;
 export type ModelListView = z.infer<typeof ModelList>;
 export type PaymentView = z.infer<typeof Payment>;

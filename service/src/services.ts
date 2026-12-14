@@ -8,6 +8,7 @@ import { BillingService } from './billing/service.js';
 import { AccountRepo } from './db/accounts.js';
 import { ApiKeyRepo } from './db/apiKeys.js';
 import type { Db } from './db/client.js';
+import { type Customer, CustomerRepo } from './db/customers.js';
 import { MachineRepo } from './db/machines.js';
 import { PaymentRepo } from './db/payments.js';
 import { StatsRepo } from './db/stats.js';
@@ -32,6 +33,11 @@ import { UpstreamClient } from './upstream/client.js';
 export const LOGIN_ATTEMPTS_PER_EMAIL = { limit: 10, windowMs: 15 * 60_000 };
 /** Password-reset emails one address can be sent, so nobody can flood an inbox. */
 export const PASSWORD_RESETS_PER_EMAIL = { limit: 3, windowMs: 60 * 60_000 };
+/**
+ * Reports one customer's routers can send in an hour: each sends one an hour,
+ * and one a few seconds after machines join or leave.
+ */
+export const ROUTER_REPORTS_PER_HOUR = 600;
 /** Verification emails one account can ask for again. */
 export const VERIFICATION_EMAILS_PER_ACCOUNT = { limit: 5, windowMs: 60 * 60_000 };
 /** Checkouts one account can start, so nobody fills a provider with abandoned ones. */
@@ -44,6 +50,8 @@ export interface Services {
   accounts: AccountRepo;
   apiKeys: ApiKeyRepo;
   machines: MachineRepo;
+  /** Private AI customers and their routers' reports. */
+  customers: CustomerRepo;
   usage: UsageRepo;
   tokens: TokenRepo;
   payments: PaymentRepo;
@@ -86,11 +94,15 @@ export interface Services {
     contact: RateLimiter;
     /** Checkouts for credit, per account. */
     checkout: RateLimiter;
+    /** Reports from routers, per customer. */
+    routerReports: RateLimiter;
   };
   state: { draining: boolean };
   log: FastifyBaseLogger;
   /** Authenticates a request; API keys are refused unless allowApiKey. */
   authenticate(req: FastifyRequest, allowApiKey: boolean): Promise<Principal>;
+  /** Authenticates a router by its customer's license key. */
+  authenticateLicense(req: FastifyRequest): Promise<Customer>;
   close(): void;
 }
 
@@ -105,6 +117,7 @@ export function createServices(
   const accounts = new AccountRepo(db);
   const apiKeys = new ApiKeyRepo(db);
   const machines = new MachineRepo(db);
+  const customers = new CustomerRepo(db);
   const usage = new UsageRepo(db, machines, config.usageRecordTtlDays);
   const tokens = new TokenRepo(db);
   const payments = new PaymentRepo(db);
@@ -121,7 +134,7 @@ export function createServices(
     log,
   );
   const sessions = new SessionSigner(config.jwtSecret, config.sessionTtlSeconds);
-  const authn = new Authenticator(accounts, apiKeys, sessions, (err) => log.warn({ err }, 'api key touch failed'));
+  const authn = new Authenticator(accounts, apiKeys, customers, sessions, (err) => log.warn({ err }, 'api key touch failed'));
   const upstream = new UpstreamClient(cipher, {
     allowPrivate: config.allowPrivateUpstreams,
     connectTimeoutMs: config.upstreamConnectTimeoutMs,
@@ -150,6 +163,7 @@ export function createServices(
     playground: new RateLimiter(PLAYGROUND_REQUESTS_PER_MINUTE, 60_000),
     contact: new RateLimiter(CONTACTS_PER_HOUR_PER_IP, 60 * 60_000),
     checkout: new RateLimiter(CHECKOUTS_PER_ACCOUNT.limit, CHECKOUTS_PER_ACCOUNT.windowMs),
+    routerReports: new RateLimiter(ROUTER_REPORTS_PER_HOUR, 60 * 60_000),
   };
   return {
     config,
@@ -157,6 +171,7 @@ export function createServices(
     accounts,
     apiKeys,
     machines,
+    customers,
     usage,
     tokens,
     payments,
@@ -185,6 +200,7 @@ export function createServices(
       req.principal = p;
       return p;
     },
+    authenticateLicense: (req) => authn.license(req),
     close() {
       for (const l of Object.values(limits)) l.close();
       upstream.close();
