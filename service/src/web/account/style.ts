@@ -187,7 +187,7 @@ select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas: "brand nav out";
-  gap: 0.5rem 1.75rem;
+  gap: 0.5rem 1.25rem;
   align-items: center;
   max-width: 54rem;
   min-height: 3.9rem;
@@ -195,9 +195,9 @@ select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px
   padding: 0.65rem 1.5rem;
 }
 .masthead .brand { grid-area: brand; font-size: 15px; }
-.nav { grid-area: nav; display: flex; gap: 0.25rem; align-items: center; min-width: 0; }
+.nav { grid-area: nav; display: flex; gap: 0.1rem; align-items: center; min-width: 0; }
 .nav a {
-  padding: 0.5rem 0.85rem;
+  padding: 0.5rem 0.6rem;
   color: var(--muted);
   border-radius: 8px;
   font-size: 14px;
@@ -453,6 +453,23 @@ textarea[aria-invalid="true"] { border-color: var(--red); }
 #files-error p { margin: 0; }
 .turn .files { justify-self: start; max-width: 100%; }
 .chat.dropping { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
+/* The chat page: one column of reading; the model over the conversation, and a box to write in with its button beside it. */
+main.medium { max-width: 44rem; padding-top: 8vh; }
+.signed + main.medium { padding-top: 2.75rem; }
+.credit { flex: none; padding: 0.3rem 0.75rem; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; font-size: 13.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.credit:hover { color: var(--text); border-color: var(--faint); text-decoration: none; }
+.credit.out { color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, transparent); }
+.chat-bar { display: flex; gap: 0.75rem; align-items: center; justify-content: space-between; min-width: 0; }
+.chat-bar select { flex: 0 1 auto; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+.chat-bar .link { display: inline-flex; flex: none; gap: 0.3rem; align-items: center; }
+.chat-bar .icon { width: 15px; height: 15px; }
+.model-hint { display: flex; gap: 0.45rem; align-items: flex-start; margin-top: -0.5rem; }
+.model-hint .icon { flex: none; width: 15px; height: 15px; margin-top: 2px; color: var(--accent); }
+.compose { display: flex; gap: 0.5rem; align-items: flex-end; }
+.compose textarea { flex: 1; min-width: 0; resize: none; }
+.chat form .send { display: inline-grid; flex: none; width: 2.75rem; height: 2.75rem; margin: 0; padding: 0; place-items: center; border-radius: 10px; }
+.send .icon { width: 18px; height: 18px; }
+.notice .primary { padding: 0.5rem 1rem; font-size: 14px; }
 /* A machine's network switch: a track whose knob slides over when it is on, then what that means. */
 .serve { display: flex; flex-wrap: wrap; gap: 0.35rem 0.85rem; align-items: center; margin: 0.95rem 0 0; padding: 0.85rem 0 0; border-top: 1px solid var(--line); }
 .switch { display: inline-flex; flex: none; gap: 0.6rem; align-items: center; padding: 0; color: var(--text); background: none; border: 0; font-size: 14px; font-weight: 500; }
@@ -534,10 +551,9 @@ code.cell-sub { padding: 0; background: none; font-size: 11.5px; word-break: bre
 .state.net::before { background: var(--accent); border-radius: 2px; }
 .fleet + .empty, .table-wrap + .empty { margin: 0.75rem 0 0; }
 
-/* With the Admin tab there are seven tabs: a little tighter, so they fit beside Log out. Narrower, they get a row of their own. */
+/* With the Admin tab there are eight tabs: a little tighter, so they fit beside Log out. Narrower, they get a row of their own. */
 @media (min-width: 921px) {
-  .nav:has(a[href="/admin"]:not([hidden])) { gap: 0.1rem; }
-  .nav:has(a[href="/admin"]:not([hidden])) a { padding-left: 0.6rem; padding-right: 0.6rem; }
+  .nav:has(a[href="/admin"]:not([hidden])) a { padding-left: 0.45rem; padding-right: 0.45rem; }
 }
 @media (max-width: 760px) {
   .playground { grid-template-columns: minmax(0, 1fr); }
@@ -559,7 +575,7 @@ code.cell-sub { padding: 0; background: none; font-size: 11.5px; word-break: bre
   .tile .tile-value { font-size: 1.35rem; }
   .col[aria-pressed="true"] .cap { display: none; }
 }
-/* Phones: tighter tabs, so more of the six fit on one row; the rest scroll. */
+/* Phones: tighter tabs, so more of the seven fit on one row; the rest scroll. */
 @media (max-width: 420px) {
   .nav a { padding: 0.4rem 0.3rem; font-size: 13px; }
 }

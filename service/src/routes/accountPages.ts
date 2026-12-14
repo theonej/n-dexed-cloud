@@ -1,5 +1,5 @@
 // The account pages, for people (web/account/pages.ts): /signup, /login,
-// /account, /machines, /playground, /api-keys, /earnings, /billing, /admin,
+// /account, /chat, /machines, /playground, /api-keys, /earnings, /billing, /admin,
 // /verify-email and /reset-password, with their stylesheet and scripts, built
 // once at startup.
 

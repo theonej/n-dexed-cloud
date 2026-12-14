@@ -3,6 +3,7 @@
 //   /signup          create an account, then go to /account
 //   /login           log in (with a link to reset the password), then go to /account
 //   /account         verify the address, download n-dexed, create an API key, next steps
+//   /chat            ask the models on the network, paid from credit
 //   /machines        the machines registered to the account: rename, pause, check, remove
 //   /playground      send a machine messages and watch it answer; none of it counts as usage
 //   /api-keys        the account's API keys: create one, revoke one
@@ -31,15 +32,17 @@ import { CREDIT_MAX_USD, CREDIT_MIN_USD, CREDIT_SUGGESTED_USD } from '../../bill
 import { TIERS, dollars } from '../../pricing/rates.js';
 import { CONTACT_EMAIL_MAX_LENGTH, CUSTOMER_DAYS, CUSTOMER_NAME_MAX_LENGTH, NOTES_MAX_LENGTH } from '../../routes/admin.js';
 import { FAVICON, MARK, esc } from '../shared.js';
+import { ICONS, icon } from '../site/page.js';
 
 export const PAGES = [
-  'signup', 'login', 'account', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'customers', 'verify-email', 'reset-password',
+  'signup', 'login', 'account', 'chat', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'customers', 'verify-email', 'reset-password',
 ] as const;
 export type PageName = (typeof PAGES)[number];
 
 /** The pages for a signed-in account, in the order of the links between them. */
 const SIGNED_IN: Partial<Record<PageName, string>> = {
   account: 'Account',
+  chat: 'Chat',
   machines: 'Machines',
   playground: 'Playground',
   'api-keys': 'API keys',
@@ -56,6 +59,8 @@ const TAB_OF: Partial<Record<PageName, PageName>> = { customers: 'admin' };
 const ADMIN_ONLY: readonly PageName[] = ['admin'];
 /** The pages that need more than one narrow column, for their tables and lists. */
 const WIDE: readonly PageName[] = ['machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'customers'];
+/** Pages of one column of reading, wider than a form and narrower than a table. */
+const MEDIUM: readonly PageName[] = ['chat'];
 
 export interface PageOptions {
   /** URLs of the stylesheet and of this page's script. */
@@ -73,6 +78,7 @@ const TITLES: Record<PageName, string> = {
   signup: 'Create your account',
   login: 'Log in',
   account: 'Your account',
+  chat: 'Chat',
   machines: 'Machines',
   playground: 'Playground',
   'api-keys': 'API keys',
@@ -108,7 +114,7 @@ export function renderPage(name: PageName, o: PageOptions): string {
 <script src="${esc(o.js)}" defer></script>
 </head>
 <body>
-${bar}<main${WIDE.includes(name) ? ' class="wide"' : ''}>
+${bar}<main${WIDE.includes(name) ? ' class="wide"' : MEDIUM.includes(name) ? ' class="medium"' : ''}>
 ${header}${BODIES[name](o)}
 <noscript><p class="alert">This page needs JavaScript.</p></noscript>
 </main>
@@ -122,6 +128,13 @@ const BRAND = `<a class="brand" href="/">${MARK}<span>n-dexed cloud</span></a>`;
 
 const navLink = (href: string, label: string, current: boolean, hidden = false) =>
   `<a href="${href}"${current ? ' aria-current="page"' : ''}${hidden ? ' hidden' : ''}>${label}</a>`;
+
+/** The chat page's icons, drawn like the website's. */
+const CHAT_ICONS = {
+  send: icon('<path d="M12 19V5M6 11l6-6 6 6"/>'),
+  stop: icon('<rect x="7" y="7" width="10" height="10" rx="1.6"/>'),
+  add: icon('<path d="M12 5v14M5 12h14"/>'),
+};
 
 function duration(minutes: number): string {
   if (minutes % 60) return `${minutes} minutes`;
@@ -241,6 +254,44 @@ ${formEnd('Log in')}
 </li>
 </ol>
 <p class="foot">The <a href="/docs">API reference</a> is signed in for this tab, so its Try it forms work as you.</p>
+</section>`,
+
+  chat: () => `<p class="lead" id="loading">Loading the network…</p>
+<p class="alert" id="load-error" role="alert"></p>
+<section id="main" hidden>
+<div class="page-head"><h1 id="title" tabindex="-1">Chat</h1><a class="credit" id="credit" href="/billing" title="Your credit: add more on the Billing page"></a></div>
+<p class="lead">Ask the models that members' machines run on the n-dexed network. Each answer is paid from your credit, at the <a href="/pricing">price for its model's size</a>.</p>
+<div class="notice" id="no-credit" hidden>
+<p><strong>Add credit to ask the network.</strong> Answers are paid from it, so you need some before you send a message.</p>
+<p><a class="primary" href="/billing">Add credit</a></p>
+</div>
+<p class="empty" id="no-models" hidden>No machine on the network is taking requests right now. This page looks again every half minute.</p>
+<section class="card chat" id="chat" aria-labelledby="chat-title">
+<h2 class="sr" id="chat-title">Conversation</h2>
+<div class="chat-bar">
+<label class="sr" for="model">Model</label>
+<select id="model" aria-describedby="model-hint"></select>
+<button type="button" id="clear" class="link" disabled>${CHAT_ICONS.add}New chat</button>
+</div>
+<p class="hint model-hint">${ICONS.globe}<span id="model-hint"></span></p>
+<p class="empty" id="empty-chat">Answers appear here, each with what it cost.</p>
+<div class="transcript" id="transcript"></div>
+<form id="ask" method="post" novalidate>
+<div class="field">
+<label for="message" class="sr">Message</label>
+<div class="compose">
+<textarea id="message" rows="2" maxlength="${PLAYGROUND_MAX_MESSAGE_LENGTH}" placeholder="Ask the network" aria-describedby="message-hint message-error"></textarea>
+<button type="submit" id="send" class="primary send" aria-label="Send" title="Send">${CHAT_ICONS.send}</button>
+<button type="button" id="stop" class="secondary send" aria-label="Stop" title="Stop" hidden>${CHAT_ICONS.stop}</button>
+</div>
+<p class="error" id="message-error"></p>
+<p class="hint" id="message-hint">Enter sends. Shift+Enter starts a new line.</p>
+</div>
+<p class="alert" id="ask-error" role="alert"></p>
+</form>
+</section>
+<span class="sr" id="chat-status" role="status"></span>
+<p class="foot">Programs ask the network the same way, with an API key and the <a href="/docs#createChatCompletion">chat completions endpoint</a>.</p>
 </section>`,
 
   machines: () => `<p class="lead" id="loading">Loading your machines…</p>
