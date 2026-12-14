@@ -21,6 +21,8 @@ export interface FakeNodeOptions {
   busy: boolean;
   /** Read "file" content parts, as n-dexed does since it learned to; when false, refuse them as older versions do. */
   readsFiles: boolean;
+  /** Read PDFs among them, as n-dexed does since it learned to; when false, refuse them as older versions do. */
+  readsPdfs: boolean;
   /**
    * How it takes output_file format "auto": as n-dexed does since it learned
    * to, sending a PDF when the last message asks for one ("auto"); refusing it
@@ -58,6 +60,7 @@ export class FakeNode {
       promptTokens: 11,
       busy: false,
       readsFiles: true,
+      readsPdfs: true,
       documents: 'auto',
       ...opts,
     };
@@ -120,6 +123,17 @@ export class FakeNode {
       if (!this.opts.readsFiles && path === '/v1/chat/completions') {
         const i = (body!.messages as { content?: unknown }[]).findIndex((m) => Array.isArray(m.content) && m.content.some((p) => p?.type !== 'text'));
         if (i >= 0) return json(res, 400, err(`messages[${i}]: content of type "file" is not supported; this model reads text only`));
+      }
+      if (!this.opts.readsPdfs && path === '/v1/chat/completions') {
+        for (const [i, m] of (body!.messages as { content?: unknown }[]).entries()) {
+          if (!Array.isArray(m.content)) continue;
+          for (const [j, p] of m.content.entries()) {
+            const data = String(p?.file?.file_data ?? '');
+            if (Buffer.from(data.slice(data.indexOf(',') + 1), 'base64').subarray(0, 5).toString() === '%PDF-') {
+              return json(res, 400, err(`messages[${i}]: content[${j}]: file "${p.file.filename}" is a PDF; only text files can be read for now`));
+            }
+          }
+        }
       }
       const auto = (body?.output_file as { format?: string } | undefined)?.format === 'auto';
       if (auto && this.opts.documents === 'formats') {

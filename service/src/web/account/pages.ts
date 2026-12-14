@@ -20,6 +20,7 @@ import {
   PLAYGROUND_DEFAULT_MAX_TOKENS,
   PLAYGROUND_MAX_FILE_BYTES,
   PLAYGROUND_MAX_MESSAGE_LENGTH,
+  PLAYGROUND_MAX_PDF_BYTES,
   PLAYGROUND_MAX_TOKENS,
   PLAYGROUND_REQUESTS_PER_MINUTE,
 } from '../../playground/playground.js';
@@ -289,7 +290,7 @@ ${formEnd('Log in')}
 <p class="alert" id="ask-error" role="alert"></p>
 <div class="actions"><button type="submit" id="send" class="primary">Send</button><button type="button" id="attach" class="secondary" aria-describedby="files-hint">Attach files</button><button type="button" id="stop" class="secondary" hidden>Stop</button></div>
 <input type="file" id="files" multiple hidden>
-<p class="hint" id="files-hint">Text files, such as code, notes, CSV or JSON, up to ${PLAYGROUND_MAX_FILE_BYTES >> 20} MB each. You can drop or paste them here too. They stay in the conversation and are sent again with each message.</p>
+<p class="hint" id="files-hint">Text files, such as code, notes, CSV or JSON, up to ${PLAYGROUND_MAX_FILE_BYTES >> 20} MB each, and PDFs up to ${PLAYGROUND_MAX_PDF_BYTES >> 20} MB. You can drop or paste them here too. They stay in the conversation and are sent again with each message.</p>
 </form>
 </section>
 </div>

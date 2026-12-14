@@ -233,7 +233,7 @@ describe('the playground', () => {
     const requests = n.requests.length;
 
     for (const [body, why] of [
-      [ask(file(MiB + 1)), 'messages.0.content.0.file.file_data: is larger than 1 MB'],
+      [ask(file(MiB + 1)), 'messages.0.content.0.file.file_data: is larger than 1 MB, or 4 MB for a PDF'],
       [{ ...fourMiB, messages: [...fourMiB.messages, { role: 'assistant', content: 'Yes.' }, { role: 'user', content: [file(1)] }] }, 'messages: hold more than 4 MB of files'],
       [ask(...Array.from({ length: 11 }, (_, i) => file(1, `f${i}.txt`))), 'messages.0.content: has more than 10 files'],
       [ask({ type: 'text', text: 'x'.repeat(32_000) }, { type: 'text', text: 'y' }), 'messages.0.content: has more than 32000 characters of text'],
@@ -248,6 +248,38 @@ describe('the playground', () => {
     ] as const) {
       const res = await playground(u.token, body);
       expect(res.status, why || JSON.stringify(body).slice(0, 200)).toBe(400);
+      expect(res.body.error.message).toContain(why);
+    }
+    expect(n.requests.length).toBe(requests);
+  });
+
+  it('passes PDFs on too, which may be larger than text files', async () => {
+    const u = await h.signup();
+    const n = await node();
+    const m = await h.registerMachine(u.token, n);
+    const MiB = 1 << 20;
+    const ask = (...content: unknown[]) => ({ machine: m.id, messages: [{ role: 'user', content }] });
+    const file = (bytes: number) => ({ type: 'file', file: { filename: 'notes.txt', file_data: Buffer.alloc(bytes, 'a').toString('base64') } });
+    const pdf = (bytes: number, before = '') => {
+      const data = Buffer.alloc(bytes, 'a');
+      data.write(before + '%PDF-1.7\n');
+      return { type: 'file', file: { filename: 'paper.pdf', file_data: `data:application/pdf;base64,${data.toString('base64')}` } };
+    };
+    // Up to all a request holds, as it came.
+    const paper = ask(pdf(4 * MiB), { type: 'text', text: 'Summarise.' });
+    expect((await playground(u.token, paper)).status).toBe(200);
+    expect(n.requests.at(-1)!.body?.messages).toEqual(paper.messages);
+    // With bytes before its header, which machines allow in the first kilobyte.
+    expect((await playground(u.token, ask(pdf(2 * MiB, 'x'.repeat(1000))))).status).toBe(200);
+    const requests = n.requests.length;
+
+    for (const [body, why] of [
+      [ask(pdf(4 * MiB + 1)), 'messages.0.content.0.file.file_data: is larger than 1 MB, or 4 MB for a PDF'],
+      [ask(pdf(2 * MiB, 'x'.repeat(1020))), 'is larger than 1 MB'], // a header past the first kilobyte is not one
+      [ask(pdf(3 * MiB), file(MiB), file(1)), 'messages: hold more than 4 MB of files'],
+    ] as const) {
+      const res = await playground(u.token, body);
+      expect(res.status, why).toBe(400);
       expect(res.body.error.message).toContain(why);
     }
     expect(n.requests.length).toBe(requests);
@@ -321,6 +353,15 @@ describe('the playground', () => {
       [200, 'playground', false],
       [400, 'playground', false],
     ]);
+
+    // One that reads text files but not PDFs says so, in words the page knows.
+    const o = await h.registerMachine(u.token, await node({ readsPdfs: false }));
+    const paper = Buffer.from('%PDF-1.7\n%\xe2\xe3\n1 0 obj', 'latin1').toString('base64');
+    const withPdf = [{ role: 'user', content: [{ type: 'text', text: 'Read this.' }, { type: 'file', file: { filename: 'paper.pdf', file_data: `data:application/pdf;base64,${paper}` } }] }];
+    const refused = await playground(u.token, { machine: o.id, messages: withPdf });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error.message).toBe('messages[0]: content[1]: file "paper.pdf" is a PDF; only text files can be read for now');
+    expect((await playground(u.token, { machine: o.id, messages: withFile })).status).toBe(200);
   });
 
   it('tries a paused machine, which programs still cannot reach', async () => {
