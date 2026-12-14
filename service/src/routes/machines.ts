@@ -178,6 +178,11 @@ export function machineRoutes(app: FastifyInstance, s: Services) {
         );
       case 'contended':
         throw conflict('other reports kept changing this request\'s usage; try again', 'concurrent_update');
+      case 'network':
+        throw conflict(
+          'another account\'s machine served this request over the network: its token counts are the machine\'s, and set what it cost',
+          'network_request',
+        );
       default:
         return requestView(result.record);
     }

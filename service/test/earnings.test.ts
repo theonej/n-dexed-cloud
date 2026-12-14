@@ -67,6 +67,9 @@ describe('earnings by month', () => {
     nonBillablePromptTokens: 0,
     nonBillableCompletionTokens: 0,
     nonBillableTokens: 0,
+    networkRequests: 0,
+    networkTokens: 0,
+    costMicros: 0,
   });
   const machine = (machineId: string, status: 'online' | 'offline' | 'deleted', createdAt: string) => ({
     machineId,

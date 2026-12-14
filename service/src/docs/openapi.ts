@@ -38,11 +38,16 @@ import {
   UpdateAccountInput,
   VerifyEmailInput,
 } from '../routes/account.js';
+import { CREDIT_MAX_USD, CREDIT_MIN_USD, CheckoutInput } from '../billing/service.js';
+import { BTCPAY_INVOICE_MINUTES } from '../billing/btcpay.js';
+import { STRIPE_CHECKOUT_MINUTES } from '../billing/stripe.js';
+import { PaymentsQuery } from '../routes/billing.js';
 import { CONTACTS_PER_HOUR_PER_IP, ContactInput } from '../routes/contact.js';
 import { DownloadFileQuery, DownloadLinkQuery } from '../routes/downloads.js';
 import { AccountUsageQuery, ReportUsageInput, RequestsQuery, UsageQuery } from '../routes/machines.js';
 import { EarningsQuery, MAX_EARNINGS_MONTHS } from '../routes/earnings.js';
-import { LOGIN_ATTEMPTS_PER_EMAIL, PASSWORD_RESETS_PER_EMAIL, VERIFICATION_EMAILS_PER_ACCOUNT } from '../services.js';
+import { TIERS, dollars as usd } from '../pricing/rates.js';
+import { CHECKOUTS_PER_ACCOUNT, LOGIN_ATTEMPTS_PER_EMAIL, PASSWORD_RESETS_PER_EMAIL, VERIFICATION_EMAILS_PER_ACCOUNT } from '../services.js';
 import * as S from './schemas.js';
 
 type Schema = OpenAPIV3.SchemaObject;
@@ -60,6 +65,7 @@ const REQUEST_SCHEMAS = {
   DeleteAccountRequest: DeleteAccountInput,
   CreateApiKeyRequest: CreateKeyInput,
   ContactRequest: ContactInput,
+  CheckoutRequest: CheckoutInput,
   ReportUsageRequest: ReportUsageInput,
   RegisterMachineRequest: RegisterInput,
   UpdateMachineRequest: UpdateInput,
@@ -120,6 +126,12 @@ const RESPONSE_SCHEMAS = {
   DownloadCode: S.DownloadCode,
   Health: S.Health,
   ServiceInfo: S.ServiceInfo,
+  Billing: S.Billing,
+  PaymentStatus: S.PaymentStatus,
+  Payment: S.Payment,
+  PaymentList: S.PaymentList,
+  Checkout: S.Checkout,
+  WebhookReceived: S.WebhookReceived,
 } satisfies Record<string, z.ZodType>;
 
 // ---- operations ----
@@ -138,7 +150,11 @@ const TAGS = [
   },
   { name: 'Machines', description: 'Register the machines that run `n-dexed serve`, and watch their status.' },
   { name: 'Usage', description: 'Token usage per machine and per account. Days and hours are UTC.' },
-  { name: 'Inference', description: 'OpenAI-compatible endpoints. Each request runs on one of your machines.' },
+  {
+    name: 'Inference',
+    description:
+      "OpenAI-compatible endpoints. Each request runs on one of your machines, or, when none of them can answer it, on another account's machine on the network, paid from your credit.",
+  },
   {
     name: 'Playground',
     description:
@@ -148,6 +164,12 @@ const TAGS = [
     name: 'Downloads',
     description:
       'The n-dexed program, for each operating system and CPU. These endpoints need a session token or an API key; the install script downloads with a download code instead.',
+  },
+  {
+    name: 'Billing',
+    description:
+      "Prepaid credit, which pays for requests other accounts' machines serve over the network. Add to it by card (Stripe) or with Bitcoin (BTCPay Server). " +
+      'Checkouts need a session token; the balance and payments can also be read with an API key. The webhooks are called by the payment providers.',
   },
   {
     name: 'Contact',
@@ -239,13 +261,27 @@ function queryParams<T extends z.ZodObject>(
 
 export function buildOperations(config: Config): Operation[] {
   const proxied: Record<string, Header> = {
-    'x-ndexed-machine-id': { description: 'The machine that answered.', schema: { type: 'string' } },
+    'x-ndexed-machine-id': {
+      description: "The machine that answered: one of yours. Left out when another account's machine answered over the network.",
+      required: false,
+      schema: { type: 'string' },
+    },
+    'x-ndexed-network': {
+      description: "`true` when another account's machine answered, over the network; otherwise left out.",
+      required: false,
+      schema: { type: 'string' },
+    },
+    'x-ndexed-model': { description: 'Over the network: the model that answered.', required: false, schema: { type: 'string' } },
+    'x-ndexed-tier': { description: "Over the network: the model's size, which sets the price.", required: false, schema: { type: 'string' } },
     'x-request-id': { description: 'The request id, as in its usage record.', schema: { type: 'string' } },
   };
   const inferenceErrors: Record<string, DocumentedResponse> = {
     '401': unauthenticated,
+    '402': error(
+      "None of your machines can answer, machines on the network can, but you have no credit (`insufficient_credit`). Add credit on the [billing page](/billing).",
+    ),
     '404': error(
-      'No machine of yours serves the requested model (`model_not_found`). The message lists the models that are available.',
+      'No machine serves the requested model or size, of yours or on the network (`model_not_found`). The message lists what is available.',
     ),
     '502': error(
       `No machine could complete the request after ${config.maxUpstreamAttempts} tries (\`machine_failed\`), ` +
@@ -601,6 +637,7 @@ export function buildOperations(config: Config): Operation[] {
         schema: UpdateInput,
         examples: {
           disable: { summary: 'Take out of rotation', value: { enabled: false } },
+          network: { summary: 'Serve the network', value: { serveNetwork: true } },
           move: { summary: 'New address', value: { endpoint: 'https://gpu2.example.com:9001' } },
         },
       },
@@ -727,7 +764,7 @@ export function buildOperations(config: Config): Operation[] {
       summary: 'Get a request',
       description:
         'The usage record of one proxied request. Its id is in the `x-request-id` header of the response. The record is ' +
-        'written as the request ends; a lookup made at once waits briefly for it.',
+        'written as the request ends; a lookup made at once waits briefly for it. A network request\'s record has what it cost.',
       auth: 'any',
       pathParams: { requestId },
       responses: {
@@ -762,8 +799,9 @@ export function buildOperations(config: Config): Operation[] {
         '401': unauthenticated,
         '404': requestNotFound,
         '409': error(
-          'The machine reported different counts for this request itself (`usage_already_reported`), or other ' +
-            'reports for it kept changing it (`concurrent_update`).',
+          'The machine reported different counts for this request itself (`usage_already_reported`), other ' +
+            'reports for it kept changing it (`concurrent_update`), or another account\'s machine served it over the ' +
+            'network, whose counts stand (`network_request`).',
         ),
       },
     },
@@ -920,7 +958,9 @@ export function buildOperations(config: Config): Operation[] {
       operationId: 'listModels',
       tag: 'Inference',
       summary: 'List models',
-      description: 'The models your enabled, online machines serve, with how many machines serve each.',
+      description:
+        "The models your enabled, online machines serve, and those other accounts' machines serve on the network, with how " +
+        'many machines serve each and its size. Send a model id, or a size (`small`, `medium`, `large`, `frontier`), in `model`.',
       auth: 'any',
       responses: { '200': { description: 'The models.', schema: S.ModelList }, '401': unauthenticated },
     },
@@ -1147,6 +1187,101 @@ export function buildOperations(config: Config): Operation[] {
       },
     },
 
+    // ---- billing ----
+    {
+      method: 'get',
+      path: '/v1/billing',
+      operationId: 'getBilling',
+      tag: 'Billing',
+      summary: 'Your credit',
+      description: 'The balance of your prepaid credit, and the ways to add to it that are set up on this server.',
+      auth: 'any',
+      responses: { '200': { description: 'Your credit.', schema: S.Billing }, '401': unauthenticated },
+    },
+    {
+      method: 'post',
+      path: '/v1/billing/checkout',
+      operationId: 'createCheckout',
+      tag: 'Billing',
+      summary: 'Add credit',
+      description:
+        'Starts a payment and returns the page to pay on: Stripe Checkout for `card`, open for ' +
+        `${STRIPE_CHECKOUT_MINUTES} minutes, or a BTCPay Server invoice for \`bitcoin\`, open for ${BTCPAY_INVOICE_MINUTES} minutes. ` +
+        'After paying, the payer comes back to the billing page. The credit is added once the provider confirms the ' +
+        'payment: at once for most cards, after confirmations for Bitcoin. ' +
+        `From $${CREDIT_MIN_USD} to $${CREDIT_MAX_USD.toLocaleString('en-US')}; ${CHECKOUTS_PER_ACCOUNT.limit} checkouts per hour per account. Needs a verified email address.`,
+      auth: 'session',
+      body: { schema: CheckoutInput, examples: { card: { value: { method: 'card', amount: 25 } }, bitcoin: { value: { method: 'bitcoin', amount: 50 } } } },
+      responses: {
+        '201': { description: 'The pending payment, and where to pay.', schema: S.Checkout },
+        '400': invalid,
+        '401': unauthenticated,
+        '403': error('An API key was sent, or the email address is not verified yet (`email_not_verified`).'),
+        '429': rateLimited,
+        '503': error(
+          'That way to pay is not set up on this server, or its provider could not be reached (`payments_unavailable`).',
+          { 'Retry-After': retryAfter },
+        ),
+      },
+    },
+    {
+      method: 'get',
+      path: '/v1/billing/payments',
+      operationId: 'listPayments',
+      tag: 'Billing',
+      summary: 'Your payments',
+      description: 'Payments to add credit, newest first: those waiting, paid, and those that expired or failed.',
+      auth: 'any',
+      query: queryParams(PaymentsQuery, { limit: 'How many to return, up to 100.', cursor: 'nextCursor from the previous page.' }),
+      responses: { '200': { description: 'A page of payments.', schema: S.PaymentList }, '400': invalid, '401': unauthenticated },
+    },
+    {
+      method: 'get',
+      path: '/v1/billing/payments/{id}',
+      operationId: 'getPayment',
+      tag: 'Billing',
+      summary: 'Get a payment',
+      description: 'One payment. One still waiting is first checked with its provider, so it shows as paid as soon as it is.',
+      auth: 'any',
+      pathParams: { id: 'The payment id, such as `pay_0193f2a4b5c61a2b3c4d`.' },
+      responses: {
+        '200': { description: 'The payment.', schema: S.Payment },
+        '401': unauthenticated,
+        '404': error('No payment with this id in your account (`not_found`).'),
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/billing/webhooks/stripe',
+      operationId: 'stripeWebhook',
+      tag: 'Billing',
+      summary: 'Stripe webhook',
+      description:
+        'For Stripe, not for you: Checkout Session events (`checkout.session.completed`, `.async_payment_succeeded`, ' +
+        '`.async_payment_failed`, `.expired`), checked by their `Stripe-Signature` header.',
+      auth: 'none',
+      responses: {
+        '200': { description: 'Received.', schema: S.WebhookReceived },
+        '400': error('The signature is missing, wrong or too old (`invalid_signature`).'),
+        '503': error('Card payments are not set up on this server (`payments_unavailable`).'),
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/billing/webhooks/btcpay',
+      operationId: 'btcpayWebhook',
+      tag: 'Billing',
+      summary: 'BTCPay Server webhook',
+      description:
+        "For BTCPay Server, not for you: invoice events, checked by their `BTCPay-Sig` header. The invoice is then read from the store, whose word stands.",
+      auth: 'none',
+      responses: {
+        '200': { description: 'Received.', schema: S.WebhookReceived },
+        '400': error('The signature is missing or wrong (`invalid_signature`).'),
+        '503': error('Bitcoin payments are not set up on this server, or the store could not be reached (`payments_unavailable`).'),
+      },
+    },
+
     // ---- service ----
     {
       method: 'get',
@@ -1224,10 +1359,35 @@ ${duration(config.passwordResetTtlMinutes * 60_000)}, and ends every session.
 
 - A machine runs one request at a time. When every suitable machine is busy, a request waits up to \
 ${duration(config.queueTimeoutMs)}, then fails with \`503 machines_busy\`.
-- \`model\` picks machines that serve it. \`"auto"\`, or no \`model\`, means any machine.
+- \`model\` picks machines that serve it: a model id, or a size, \`small\`, \`medium\`, \`large\` or \`frontier\`, \
+which any model of that size answers. \`"auto"\`, or no \`model\`, means any of your machines.
 - If a machine fails before answering, the request moves to another, up to ${config.maxUpstreamAttempts} in all.
 - A request can run for up to ${duration(config.upstreamTimeoutMs)}.
 - Responses name the machine and the request: \`x-ndexed-machine-id\` and \`x-request-id\`.
+
+## The network
+
+When none of your machines can answer a request (you have none, none serves the model or size, or they are \
+offline), it goes to a machine another account runs and has opened to the network, if one serves it. You pay for \
+those requests from prepaid credit, which you add on the [billing page](/billing) by card or with Bitcoin.
+
+- A request costs its prompt and completion tokens at the price of the answering model's size, per million tokens:
+
+| Size | Parameters | Prompt | Completion |
+| --- | --- | --- | --- |
+${TIERS.map((t) => `| \`${t.id}\` | ${t.size} | ${usd(t.input)} | ${usd(t.output)} |`).join('\n')}
+
+- The size comes from the parameter count the machine published for the model. Only models with one are offered.
+- A machine's error or failure costs nothing. If you leave a stream early, you pay for what was generated, with the \
+prompt estimated at a token for every 4 bytes of the request when the machine sent no counts.
+- With no credit left, such requests fail with \`402 insufficient_credit\`. The last request before the credit runs \
+out can take it a little below zero.
+- Responses say \`x-ndexed-network: true\` and name the model and its size in \`x-ndexed-model\` and \
+\`x-ndexed-tier\`, not the machine. The machine's owner is not told who sent the request.
+- **Machines on the network belong to other people, and they process your prompts and answers.** Don't send what \
+you would not share with them.
+- To serve the network with a machine of yours, turn on its switch on the [Machines](/machines) page, or send \
+\`{"serveNetwork": true}\` to \`PATCH /v1/machines/{id}\`.
 
 ## Usage
 
@@ -1257,13 +1417,14 @@ Errors have OpenAI's shape, so OpenAI SDKs raise them as usual:
 | --- | --- | --- |
 | 400 | Invalid input. The message names the field. | \`invalid_endpoint\`, \`api_key_limit\`, \`invalid_token\` |
 | 401 | Missing, invalid or expired credentials, or a wrong password | \`invalid_credentials\` |
+| 402 | No credit for a request only the network can answer | \`insufficient_credit\` |
 | 403 | An API key where a session token is needed, or an email address not verified yet | \`email_not_verified\` |
 | 404 | Not found | \`not_found\`, \`model_not_found\`, \`route_not_found\` |
-| 409 | Conflict | \`email_taken\`, \`already_verified\`, \`machine_limit\`, \`usage_already_reported\`, \`concurrent_update\` |
+| 409 | Conflict | \`email_taken\`, \`already_verified\`, \`machine_limit\`, \`usage_already_reported\`, \`concurrent_update\`, \`network_request\` |
 | 413, 415 | The body is over ${mib} MiB, or is not JSON | |
 | 429 | Too many attempts or emails. Wait \`Retry-After\` seconds. | \`rate_limited\` |
 | 502 | No machine could complete the request | \`machine_failed\`, \`upstream_error\` |
-| 503 | No machine can take the request now, or an email could not be sent. Wait \`Retry-After\` seconds. | \`no_machines\`, \`no_machine_online\`, \`machines_busy\`, \`credentials_unavailable\`, \`email_unavailable\` |
+| 503 | No machine can take the request now, an email could not be sent, or a payment provider could not be reached. Wait \`Retry-After\` seconds. | \`no_machines\`, \`no_machine_online\`, \`machines_busy\`, \`credentials_unavailable\`, \`email_unavailable\`, \`payments_unavailable\` |
 | 504 | The machine took too long | \`machine_timeout\` |
 
 Errors from the machine itself, such as \`400\` for an empty \`messages\`, are passed on unchanged.

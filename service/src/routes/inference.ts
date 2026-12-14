@@ -13,6 +13,8 @@ export function inferenceRoutes(app: FastifyInstance, s: Services) {
     upstream: s.upstream,
     health: s.health,
     recorder: s.recorder,
+    accounts: s.accounts,
+    network: s.networkPool,
     log: s.log,
   };
 

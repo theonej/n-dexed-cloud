@@ -14,6 +14,8 @@ export function playgroundRoutes(app: FastifyInstance, s: Services) {
     upstream: s.upstream,
     health: s.health,
     recorder: s.recorder,
+    accounts: s.accounts,
+    network: s.networkPool,
     log: s.log,
     machines: s.machines,
     limit: s.limits.playground,

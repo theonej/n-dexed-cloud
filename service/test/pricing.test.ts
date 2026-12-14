@@ -4,7 +4,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ANTHROPIC_PRICING, DISCOUNT_PERCENT, TIERS, discounted, dollars, requestCost, tierFor } from '../src/pricing/rates.js';
-import { EXAMPLE } from '../src/web/pricing/page.js';
+import { EXAMPLE, renderPricingPage } from '../src/web/pricing/page.js';
 import { type Harness, startHarness } from './support/harness.js';
 
 describe('pricing tiers', () => {
@@ -81,6 +81,17 @@ describe('the /pricing page', () => {
     }
     expect(page).toContain('for prompts up to 100,000 tokens');
     expect(page).toContain('costs <strong>$0.000405</strong>: $0.00018 for the prompt and $0.000225 for the answer');
+  });
+
+  it('says requests to the network are paid from credit, naming only the ways to pay that are set up', () => {
+    // The test server has no payments set up, so the page names no way to pay.
+    expect(page).toContain('<h3>Paid from prepaid credit</h3>');
+    expect(page).toContain('Add credit on your <a href="/billing">Billing</a> page, from $5.');
+    expect(page).toContain('Requests your own machines serve cost nothing.');
+    const render = (card: boolean, bitcoin: boolean) => renderPricingPage({ siteCss: '/a.css', css: '/b.css', year: 2026, payments: { card, bitcoin } });
+    expect(render(true, true)).toContain('Add credit by card or with Bitcoin on your');
+    expect(render(true, false)).toContain('Add credit by card on your');
+    expect(render(false, true)).toContain('Add credit with Bitcoin on your');
   });
 
   it('says where the Claude prices come from, and that n-dexed does not serve Claude', () => {

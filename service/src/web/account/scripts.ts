@@ -230,7 +230,9 @@ const LOGIN = `
   showToggle($("show"), [password]);
   // A page of this site that sent the visitor here to log in, such as the download page.
   const next = new URLSearchParams(location.search).get("next");
-  const destination = next === "/downloads" || next === "/earnings" ? next : "/account";
+  // The billing page, back from a checkout, keeps the payment it is waiting for.
+  const back = /^\\/billing(\\?payment=pay_[0-9a-f]{20}(&cancelled=1)?)?$/;
+  const destination = next === "/downloads" || next === "/earnings" || back.test(next || "") ? next : "/account";
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -682,6 +684,322 @@ const EARNINGS = `
   load();
 `;
 
+const BILLING = `
+  const token = session.get();
+  if (!token) {
+    location.replace("/login?next=" + encodeURIComponent(location.pathname + location.search));
+    return;
+  }
+  function signOut() {
+    session.clear();
+    location.replace("/login");
+  }
+  $("logout").addEventListener("click", signOut);
+
+  const PAYMENT_ID = /^pay_[0-9a-f]{20}$/;
+  /** After a checkout, how often and for how long to ask whether the payment came through. */
+  const POLL_MS = 3000;
+  const POLL_FOR_MS = 120000;
+  const METHODS = { card: "Card", bitcoin: "Bitcoin" };
+  const STATUSES = {
+    pending: ["Awaiting payment", "wait"],
+    processing: ["Confirming", "busy"],
+    paid: ["Paid", "ok"],
+    expired: ["Expired", "off"],
+    failed: ["Failed", "bad"],
+  };
+
+  const form = $("add");
+  const other = $("other");
+  const buttons = [$("pay-card"), $("pay-bitcoin")];
+  const payments = $("payments");
+  let billing = null;
+  let verified = true;
+  let loadedAt = 0;
+  let cursor = null;
+
+  // Amounts arrive in micros (millionths of a dollar), and are shown exactly.
+  const places = (micros) => Math.max(2, String(Math.abs(micros) % 1000000).padStart(6, "0").replace(/0+$/, "").length);
+  /** "$25.00", "$0.000112", "−$0.50"; with decimals given, exactly that many (amounts have at most as many). */
+  function money(micros, decimals) {
+    const abs = Math.abs(micros);
+    const n = decimals ?? places(micros);
+    const fraction = String(abs % 1000000).padStart(6, "0").slice(0, n);
+    return (micros < 0 ? "\\u2212" : "") + "$" + group(String(Math.floor(abs / 1000000))) + "." + fraction;
+  }
+  const tokens = (n) => count(n) + (n === 1 ? " token" : " tokens");
+  /** "Sat, Dec 12" for a UTC day, "2026-12-12". */
+  const utcDay = (period) =>
+    new Date(period + "T00:00:00Z").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+  const safeUrl = (url) => typeof url === "string" && /^https?:\\/\\//.test(url);
+  const cell = (text, className) => make("td", className, text);
+
+  /** The balance, the payment methods, and the past 30 days of network requests. */
+  async function load() {
+    const [b, a, u] = await Promise.all([
+      api("GET", "/v1/billing", undefined, token),
+      api("GET", "/v1/account", undefined, token),
+      api("GET", "/v1/usage", undefined, token),
+    ]);
+    if (b.status === 401 || a.status === 401) return signOut();
+    if (!b.ok || !b.body) {
+      // A failed refresh keeps showing what was loaded before.
+      if (billing) return;
+      $("loading").hidden = true;
+      $("load-error").textContent = trouble(b, "Could not load your balance");
+      return;
+    }
+    billing = b.body;
+    if (a.ok && a.body) verified = a.body.emailVerified;
+    loadedAt = Date.now();
+    $("loading").hidden = true;
+    $("load-error").textContent = "";
+    $("main").hidden = false;
+    renderBalance();
+    renderAdd();
+    if (u.ok && u.body) renderSpending(u.body);
+  }
+
+  function renderBalance() {
+    const micros = billing.balanceMicros;
+    $("balance").textContent = money(micros);
+    $("balance-sub").textContent =
+      micros > 0 ? "For requests to the network" : micros < 0 ? "Below zero: add credit to use the network" : "Add credit to use the network";
+  }
+
+  function renderAdd() {
+    const m = billing.methods;
+    const any = m.card || m.bitcoin;
+    form.hidden = !any || !verified;
+    $("add-locked").hidden = !any || verified;
+    $("add-unavailable").hidden = any;
+    $("pay-card").hidden = !m.card;
+    $("pay-bitcoin").hidden = !m.bitcoin;
+    $("pay-bitcoin").className = m.card ? "secondary" : "primary";
+    $("pay-hint").textContent =
+      m.card && m.bitcoin
+        ? "You finish paying on Stripe's page for a card, or BTCPay Server's for Bitcoin, then come back here."
+        : m.card
+          ? "You finish paying on Stripe's page, then come back here."
+          : "You finish paying on BTCPay Server's page, then come back here.";
+  }
+
+  function renderSpending(usage) {
+    const t = usage.totals;
+    $("spent").textContent = money(t.costMicros);
+    $("spent-sub").textContent = tokens(t.networkTokens);
+    $("requests").textContent = count(t.networkRequests);
+    $("requests-sub").textContent = t.networkRequests ? "Served by other members' machines" : "None yet";
+    const days = usage.daily.filter((d) => d.networkRequests > 0).sort((x, y) => (x.period < y.period ? 1 : -1));
+    // One number of decimals for the whole column, so the amounts line up.
+    const decimals = Math.max(2, ...days.map((d) => places(d.costMicros)));
+    const rows = days.map((d) => {
+      const row = make("tr");
+      const when = make("th", "", utcDay(d.period));
+      when.scope = "row";
+      row.append(when, cell(count(d.networkRequests), "num"), cell(count(d.networkTokens), "num opt"), cell(money(d.costMicros, decimals), "num"));
+      return row;
+    });
+    $("spending").replaceChildren(...rows);
+    $("spending-table").hidden = days.length === 0;
+    $("no-spending").hidden = days.length > 0;
+  }
+
+  function paymentRow(p) {
+    const row = make("tr");
+    row.dataset.id = p.id;
+    const when = make("th");
+    when.scope = "row";
+    when.append(time(p.createdAt, day(p.createdAt)));
+    const [label, kind] = STATUSES[p.status] || [p.status, "off"];
+    const status = make("td");
+    status.append(make("span", "state " + kind, label));
+    if (p.status === "pending" && safeUrl(p.checkoutUrl)) {
+      const a = link(p.checkoutUrl, "Finish paying");
+      a.className = "finish";
+      status.append(" ", a);
+    }
+    row.append(when, cell(METHODS[p.method] || p.method), status, cell(money(p.amountMicros), "num"));
+    return row;
+  }
+
+  function showPaymentsState() {
+    const none = payments.children.length === 0;
+    $("payments-table").hidden = none;
+    $("no-payments").hidden = !none;
+    $("more-payments").hidden = !cursor;
+  }
+
+  /** The newest payments, or with more, the next page of older ones. */
+  async function loadPayments(more) {
+    const query = more && cursor ? "&cursor=" + encodeURIComponent(cursor) : "";
+    const r = await api("GET", "/v1/billing/payments?limit=20" + query, undefined, token);
+    if (r.status === 401) return signOut();
+    if (!r.ok || !r.body) {
+      $("payments-error").textContent = trouble(r, "Could not load your payments");
+      return;
+    }
+    $("payments-error").textContent = "";
+    const rows = r.body.data.map(paymentRow);
+    if (more) payments.append(...rows);
+    else payments.replaceChildren(...rows);
+    cursor = r.body.nextCursor;
+    showPaymentsState();
+    return rows.length;
+  }
+
+  /** Shows a payment's latest state in the list. */
+  function showPayment(p) {
+    const row = paymentRow(p);
+    const old = [...payments.children].find((r) => r.dataset.id === p.id);
+    if (old) old.replaceWith(row);
+    else payments.prepend(row);
+    showPaymentsState();
+  }
+
+  $("more-payments").addEventListener("click", async () => {
+    const button = $("more-payments");
+    if (button.disabled) return;
+    busy(button, "Loading…");
+    const added = await loadPayments(true);
+    idle(button);
+    if (added !== undefined) $("payments-status").textContent = added + (added === 1 ? " older payment shown." : " older payments shown.");
+  });
+
+  // Choosing Other asks for an amount.
+  form.addEventListener("change", (event) => {
+    if (event.target.name !== "amount") return;
+    const isOther = event.target.value === "other";
+    $("other-field").hidden = !isOther;
+    setError(other, "");
+    if (isOther) other.focus();
+  });
+  clearOnInput([other]);
+
+  /** The chosen amount in whole dollars, or null after showing what is wrong with it. */
+  function chosenAmount() {
+    const picked = form.querySelector('input[name="amount"]:checked');
+    if (!picked) return null;
+    if (picked.value !== "other") return Number(picked.value);
+    const min = Number(other.min);
+    const max = Number(other.max);
+    const value = other.value.trim();
+    const n = Number(value);
+    let problem = "";
+    if (!value) problem = "Enter an amount.";
+    else if (!Number.isInteger(n)) problem = "Use whole dollars, like 20.";
+    else if (n < min) problem = "The smallest payment is $" + min + ".";
+    else if (n > max) problem = "The largest payment is $" + count(max) + ".";
+    if (!problem) return n;
+    fail(other, problem);
+    return null;
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (buttons.some((b) => b.disabled)) return;
+    // Enter in the amount field submits with the first button, which may be hidden.
+    let button = event.submitter;
+    if (!button || button.hidden || !buttons.includes(button)) button = buttons.find((b) => !b.hidden);
+    if (!button) return;
+    $("add-error").textContent = "";
+    const amount = chosenAmount();
+    if (amount === null) return;
+    const method = button.value;
+    for (const b of buttons) b.disabled = true;
+    busy(button, "Opening checkout…");
+    const r = await api("POST", "/v1/billing/checkout", { method, amount }, token);
+    if (r.ok && r.body && safeUrl(r.body.url)) {
+      // The checkout is the provider's page; it sends the payer back here.
+      location.assign(r.body.url);
+      return;
+    }
+    for (const b of buttons) idle(b);
+    if (r.status === 401) return signOut();
+    if (r.error.code === "email_not_verified") {
+      verified = false;
+      return renderAdd();
+    }
+    if (r.error.code === "payments_unavailable") {
+      $("add-error").textContent = (method === "card" ? "Card" : "Bitcoin") + " payments aren't available right now. Try again in a few minutes.";
+      return;
+    }
+    if (r.status === 400 && !$("other-field").hidden) return fail(other, (r.error.message || "Check the amount") + ".");
+    $("add-error").textContent = trouble(r, "Could not start the payment");
+  });
+
+  /** Says how a checkout went, above the balance; done is for good news. */
+  function notice(text, done) {
+    $("return-text").textContent = text;
+    $("return").className = done ? "notice ok" : "notice";
+    $("return").hidden = !text;
+  }
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  /** Back from a checkout: asks after the payment until it settles, for a while. */
+  async function follow(id) {
+    notice("Checking your payment…");
+    const until = Date.now() + POLL_FOR_MS;
+    for (;;) {
+      const r = await api("GET", "/v1/billing/payments/" + encodeURIComponent(id), undefined, token);
+      if (r.status === 401) return signOut();
+      if (r.status === 404) return notice("That payment isn't in your account.");
+      const late = Date.now() >= until;
+      if (r.ok && r.body) {
+        const p = r.body;
+        showPayment(p);
+        if (p.status === "paid") {
+          notice("Thank you: " + money(p.amountMicros) + " was added to your credit.", true);
+          return load();
+        }
+        if (p.status === "expired" || p.status === "failed") return notice("The payment didn't go through, so no credit was added.");
+        if (p.status === "processing") {
+          if (late) return notice("Your payment is still being confirmed. Your credit goes up as soon as it is: look again later.");
+          notice(
+            p.method === "bitcoin"
+              ? "Your payment arrived and is waiting for confirmation on the Bitcoin network, which can take a while. Your credit goes up once it's confirmed."
+              : "Your payment is being confirmed. Your credit goes up once it is.",
+          );
+        } else {
+          if (late) return notice("The payment hasn't come through yet. If you finished paying, it shows here as soon as it does.");
+          notice("Waiting for your payment to come through…");
+        }
+      } else if (late) {
+        return notice(trouble(r, "Could not check your payment"));
+      }
+      await pause(POLL_MS);
+    }
+  }
+
+  // The checkout sends the payer back with the payment's id, and says when they left it.
+  const params = new URLSearchParams(location.search);
+  const returned = params.get("payment") || "";
+  const cancelled = params.get("cancelled") === "1";
+  if (params.has("payment") || params.has("cancelled")) history.replaceState(null, "", location.pathname);
+
+  // Coming back to the tab after a while, or with the Back button from a checkout: look again.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && billing && Date.now() - loadedAt > 60000) {
+      load();
+      loadPayments(false);
+    }
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (!event.persisted) return;
+    for (const b of buttons) idle(b);
+    load();
+    loadPayments(false);
+  });
+
+  (async () => {
+    await load();
+    if (!billing) return;
+    await loadPayments(false);
+    if (cancelled) notice("You left the checkout without paying, so nothing was charged.");
+    else if (PAYMENT_ID.test(returned)) follow(returned);
+  })();
+`;
+
 const VERIFY_EMAIL = `
   const token = linkToken();
   restartOnNewLink();
@@ -999,9 +1317,20 @@ const MACHINES = `
     card.help = make("section", "forwarding");
     card.help.hidden = true;
     card.help.setAttribute("aria-labelledby", "help-" + m.id);
+    // Whether other members' requests can use it too: a switch, with what it means now.
+    card.serve = make("button", "switch");
+    card.serve.type = "button";
+    card.serve.setAttribute("role", "switch");
+    card.serve.setAttribute("aria-describedby", nameId + " serve-hint-" + m.id);
+    card.serve.append(make("span", "track"), make("span", "", "Serve the network"));
+    card.serve.addEventListener("click", () => toggleServe(card, card.serve));
+    card.serveHint = make("p", "serve-hint");
+    card.serveHint.id = "serve-hint-" + m.id;
+    const serve = make("div", "serve");
+    serve.append(card.serve, card.serveHint);
     card.status = make("p", "status");
     card.status.setAttribute("role", "status");
-    card.el.append(card.head, endpoint, card.facts, card.problem, card.help, card.status);
+    card.el.append(card.head, endpoint, card.facts, serve, card.problem, card.help, card.status);
     return card;
   }
 
@@ -1047,6 +1376,9 @@ const MACHINES = `
       fact("Connection", connection),
       fact("Added", time(m.createdAt, day(m.createdAt))),
     );
+    if (!card.serve.disabled) card.serve.setAttribute("aria-checked", String(m.serveNetwork));
+    card.serveHint.textContent = serveHint(m);
+
     const failures = h.consecutiveFailures > 1 ? " (" + h.consecutiveFailures + " checks in a row)" : "";
     card.problem.textContent = m.status !== "online" && h.lastError ? "Last check failed" + failures + ": " + h.lastError : "";
     help(card, m);
@@ -1193,6 +1525,33 @@ const MACHINES = `
     if (!r.ok || !r.body) return say(card, trouble(r, enabled ? "Could not resume it" : "Could not pause it"));
     fill(card, r.body.machine);
     say(card, enabled ? "Resumed: it gets requests whenever it is online." : "Paused: it gets no new requests. Any in progress finish.");
+  }
+
+  /** What the network switch means for this machine as it is now. */
+  function serveHint(m) {
+    if (!m.serveNetwork) return "Off: only your own requests reach it. Turn it on to let other members' requests use it too.";
+    if (!m.enabled) return "On, but the machine is paused: it gets no requests until you resume it.";
+    // The network prices a request by the size of the model that answers it.
+    const priced = m.published && m.published.models.some((p) => p.confirmed && p.parameters);
+    if (!priced) return "On, but it gets no network requests yet: they are priced by model size, and none of its models has a published size.";
+    return "On: other members' requests can use it while it is online. They count toward its earnings.";
+  }
+
+  async function toggleServe(card, button) {
+    if (button.disabled) return;
+    const serveNetwork = !card.machine.serveNetwork;
+    button.disabled = true;
+    card.status.textContent = "";
+    const r = await api("PATCH", path(card), { serveNetwork }, token);
+    button.disabled = false;
+    if (r.status === 401) return signOut();
+    if (r.status === 404) return gone(card);
+    if (!r.ok || !r.body) {
+      button.setAttribute("aria-checked", String(card.machine.serveNetwork));
+      return say(card, trouble(r, serveNetwork ? "Could not open it to the network" : "Could not take it off the network"));
+    }
+    fill(card, r.body.machine);
+    say(card, serveNetwork ? "It now serves the network too." : "It now serves only your requests. Any network request in progress finishes.");
   }
 
   function startRename(card) {
@@ -2173,20 +2532,22 @@ const BODY: Record<PageName, string> = {
   playground: PLAYGROUND,
   'api-keys': API_KEYS,
   earnings: EARNINGS,
+  billing: BILLING,
   'verify-email': VERIFY_EMAIL,
   'reset-password': RESET_PASSWORD,
 };
 
 /**
  * Code some pages need besides the shared code: the account page offers
- * n-dexed for download, and the machines, playground and API keys pages
- * build lists.
+ * n-dexed for download, and the machines, playground, API keys and billing
+ * pages build lists.
  */
 const EXTRA: Partial<Record<PageName, string>> = {
   account: DOWNLOAD_HELPERS,
   machines: MANAGE_HELPERS,
   playground: MANAGE_HELPERS,
   'api-keys': MANAGE_HELPERS,
+  billing: MANAGE_HELPERS,
 };
 
 /** The parts each script is made of, for the tests that check them against the pages. */

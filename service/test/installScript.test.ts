@@ -117,6 +117,13 @@ describe('the install script', () => {
   });
 
   const newCode = async () => (await h.call('POST', '/v1/downloads/code', { token })).body.code as string;
+  /**
+   * The code with the end of its signature changed, so it is no longer valid.
+   * Not always to "AA": one code in 256 already ends that way, and codes made
+   * in the same second are the same, so a test would sometimes get the valid
+   * code back.
+   */
+  const tamper = (code: string) => code.slice(0, -2) + (code.endsWith('AA') ? 'BA' : 'AA');
 
   interface Run {
     status: number;
@@ -195,7 +202,7 @@ describe('the install script', () => {
     // A session or an API key works too; nothing, or a code that is not right, does not.
     expect((await file('platform=linux-amd64', token)).status).toBe(302);
     expect((await file('platform=linux-amd64')).status).toBe(401);
-    const tampered = await file(`platform=linux-amd64&code=${issued.body.code.slice(0, -2)}AA`);
+    const tampered = await file(`platform=linux-amd64&code=${tamper(issued.body.code)}`);
     expect(tampered.status).toBe(401);
     expect(tampered.body.error.code).toBe('invalid_credentials');
     expect((await file(`platform=linux-arm64&code=${issued.body.code}`)).status).toBe(404);
@@ -276,7 +283,7 @@ describe('the install script', () => {
     };
     await failed(await run(undefined), `n-dexed: this needs the download code that comes with the command. Copy the command from ${h.base}/downloads.`);
     await failed(await run('$(id)'), 'is not a download code');
-    await failed(await run(`${code.slice(0, -2)}AA`), 'the download code has run out, or was not copied whole');
+    await failed(await run(tamper(code)), 'the download code has run out, or was not copied whole');
     await failed(await run(code, { os: 'MINGW64_NT-10.0-26100' }), 'On Windows, download the installer');
     await failed(await run(code, { arch: 'riscv64' }), 'there is no n-dexed for riscv64 processors');
     await failed(await run(code, { arch: 'aarch64' }), 'no n-dexed for Linux (ARM64) has been published yet');

@@ -7,6 +7,7 @@
 //   /playground      send a machine messages and watch it answer; none of it counts as usage
 //   /api-keys        the account's API keys: create one, revoke one
 //   /earnings        what each machine earned, month by month
+//   /billing         prepaid credit for requests to the network: add some, see payments and spending
 //   /verify-email    opened from the emailed link: confirms the address
 //   /reset-password  ask for a reset link; opened from that link: choose a new password
 //
@@ -24,9 +25,11 @@ import {
   PLAYGROUND_MAX_TOKENS,
   PLAYGROUND_REQUESTS_PER_MINUTE,
 } from '../../playground/playground.js';
+import { CREDIT_MAX_USD, CREDIT_MIN_USD, CREDIT_SUGGESTED_USD } from '../../billing/service.js';
+import { TIERS, dollars } from '../../pricing/rates.js';
 import { FAVICON, MARK, esc } from '../shared.js';
 
-export const PAGES = ['signup', 'login', 'account', 'machines', 'playground', 'api-keys', 'earnings', 'verify-email', 'reset-password'] as const;
+export const PAGES = ['signup', 'login', 'account', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'verify-email', 'reset-password'] as const;
 export type PageName = (typeof PAGES)[number];
 
 /** The pages for a signed-in account, in the order of the links between them. */
@@ -36,9 +39,10 @@ const SIGNED_IN: Partial<Record<PageName, string>> = {
   playground: 'Playground',
   'api-keys': 'API keys',
   earnings: 'Earnings',
+  billing: 'Billing',
 };
 /** The pages that need more than one narrow column, for their tables and lists. */
-const WIDE: readonly PageName[] = ['machines', 'playground', 'api-keys', 'earnings'];
+const WIDE: readonly PageName[] = ['machines', 'playground', 'api-keys', 'earnings', 'billing'];
 
 export interface PageOptions {
   /** URLs of the stylesheet and of this page's script. */
@@ -60,6 +64,7 @@ const TITLES: Record<PageName, string> = {
   playground: 'Playground',
   'api-keys': 'API keys',
   earnings: 'Earnings',
+  billing: 'Billing',
   'verify-email': 'Verify your email',
   'reset-password': 'Reset your password',
 };
@@ -210,6 +215,7 @@ ${formEnd('Log in')}
 <p>On the machine, run <code>n-dexed install</code> in a new terminal, or on Windows the file you downloaded, with <code>install</code>. It sets up the server and registers the machine with your API key. <a href="/downloads#install">Install steps</a></p>
 <p>Or run <code>n-dexed serve</code> on a machine that can be reached over HTTPS, then <a href="/docs#registerMachine">register it</a> yourself.</p>
 <p>Your machines, and whether each is online, are on the <a href="/machines">Machines</a> page.</p>
+<p>No machine of your own? Your requests can go to machines other members open to the network, paid from credit you add on the <a href="/billing">Billing</a> page.</p>
 </li>
 <li>
 <h2>Send a request</h2>
@@ -223,7 +229,7 @@ ${formEnd('Log in')}
 <p class="alert" id="load-error" role="alert"></p>
 <section id="main" hidden>
 <div class="page-head"><h1 id="title" tabindex="-1">Machines</h1><a class="secondary" href="/downloads#install">Add a machine</a></div>
-<p class="lead">The machines registered to your account. Each one is checked regularly, and gets requests only while it is online and not paused.</p>
+<p class="lead">The machines registered to your account. Each one is checked regularly, and gets requests only while it is online and not paused. With Serve the network on, other members' requests can use it too.</p>
 <div class="machines" id="machines"></div>
 <p class="empty" id="no-machines" hidden>No machines yet. Run the n-dexed installer on a machine to register it: <a href="/downloads#install">install steps</a>.</p>
 <span class="sr" id="list-status" role="status"></span>
@@ -375,6 +381,86 @@ ${formEnd('Log in')}
 <p class="empty" id="no-machines" hidden></p>
 </section>
 <p class="foot">Months are calendar months in UTC. Requests from the <a href="/playground">playground</a> are not billable and earn nothing, so they are left out. The figures come from the API's <a href="/docs#getEarnings">earnings endpoint</a>.</p>
+</section>`,
+
+  billing: () => `<p class="lead" id="loading">Loading your balance…</p>
+<p class="alert" id="load-error" role="alert"></p>
+<section id="main" hidden>
+<h1 id="title" tabindex="-1">Billing</h1>
+<p class="lead">Requests your own machines serve cost nothing. When none of them can take a request, it goes to another member's machine on the network, and is paid from your credit.</p>
+<div class="notice" id="return" role="status" hidden><p id="return-text"></p></div>
+<div class="tiles">
+<div class="tile"><p class="tile-label">Credit</p><p class="tile-value" id="balance"></p><p class="tile-sub" id="balance-sub"></p></div>
+<div class="tile"><p class="tile-label">Spent, past 30 days</p><p class="tile-value" id="spent"></p><p class="tile-sub" id="spent-sub"></p></div>
+<div class="tile"><p class="tile-label">Network requests, past 30 days</p><p class="tile-value" id="requests"></p><p class="tile-sub" id="requests-sub"></p></div>
+</div>
+
+<section class="card" aria-labelledby="add-title">
+<div class="card-head"><h2 id="add-title">Add credit</h2><p class="hint">From $${CREDIT_MIN_USD} to $${CREDIT_MAX_USD.toLocaleString('en-US')}, in whole dollars</p></div>
+<form id="add" method="post" novalidate>
+<fieldset class="amounts">
+<legend class="sr">Amount</legend>
+${CREDIT_SUGGESTED_USD.map((a, i) => `<label class="amount"><input type="radio" name="amount" value="${a}"${i === 1 ? ' checked' : ''}><span>$${a}</span></label>`).join('\n')}
+<label class="amount"><input type="radio" name="amount" value="other" id="amount-other"><span>Other</span></label>
+</fieldset>
+<div class="field" id="other-field" hidden>
+<label for="other">Amount in dollars</label>
+<input id="other" type="number" inputmode="numeric" min="${CREDIT_MIN_USD}" max="${CREDIT_MAX_USD}" step="1" aria-describedby="other-error">
+<p class="error" id="other-error"></p>
+</div>
+<p class="alert" id="add-error" role="alert"></p>
+<div class="actions pay"><button type="submit" id="pay-card" class="primary" value="card">Pay by card</button><button type="submit" id="pay-bitcoin" class="secondary" value="bitcoin">Pay with Bitcoin</button></div>
+<p class="hint" id="pay-hint">You finish paying on Stripe's page for a card, or BTCPay Server's for Bitcoin, then come back here.</p>
+</form>
+<p class="hint" id="add-locked" hidden>To add credit, first verify your email address on your <a href="/account">account page</a>.</p>
+<p class="hint" id="add-unavailable" hidden>Payments are not set up on this server yet.</p>
+</section>
+
+<section class="card" aria-labelledby="payments-title">
+<div class="card-head"><h2 id="payments-title">Payments</h2></div>
+<div class="table-wrap" id="payments-table">
+<table>
+<thead><tr><th scope="col">Date</th><th scope="col">Method</th><th scope="col">Status</th><th scope="col" class="num">Amount</th></tr></thead>
+<tbody id="payments"></tbody>
+</table>
+</div>
+<p class="empty" id="no-payments" hidden>No payments yet.</p>
+<p class="alert" id="payments-error" role="alert"></p>
+<p class="more"><button type="button" id="more-payments" class="link" hidden>Show older payments</button></p>
+<span class="sr" id="payments-status" role="status"></span>
+</section>
+
+<section class="card" aria-labelledby="spending-title">
+<div class="card-head"><h2 id="spending-title">Spending by day</h2><p class="hint">Past 30 days, in UTC</p></div>
+<div class="table-wrap" id="spending-table">
+<table>
+<thead><tr><th scope="col">Day</th><th scope="col" class="num">Requests</th><th scope="col" class="num opt">Tokens</th><th scope="col" class="num">Cost</th></tr></thead>
+<tbody id="spending"></tbody>
+</table>
+</div>
+<p class="empty" id="no-spending" hidden>No requests went to the network in the past 30 days.</p>
+</section>
+
+<section class="card" aria-labelledby="charges-title">
+<div class="card-head"><h2 id="charges-title">How requests are charged</h2></div>
+<ul class="rules">
+<li>Requests go to your own machines first. When none of them serves the model you named, or none is online, the request goes to a machine another member opened to the network.</li>
+<li>Name a model by its id, as <a href="/docs#listModels">the models list</a> gives it, or by size: <code>small</code>, <code>medium</code>, <code>large</code> or <code>frontier</code>.</li>
+<li>A request costs its prompt and answer tokens at the price of the answering model's size. A machine's error costs nothing.</li>
+<li>With no credit left, requests to the network are refused. The last one before it runs out can take your credit a little below zero.</li>
+<li><strong>Machines on the network belong to other people, and they process your prompts and answers.</strong> Don't send what you would not share with them.</li>
+</ul>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Size</th><th scope="col" class="opt">Parameters</th><th scope="col" class="num">Prompt</th><th scope="col" class="num">Answer</th></tr></thead>
+<tbody>
+${TIERS.map((t) => `<tr><th scope="row"><code>${t.id}</code></th><td class="opt">${esc(t.size)}</td><td class="num">${dollars(t.input)}</td><td class="num">${dollars(t.output)}</td></tr>`).join('\n')}
+</tbody>
+</table>
+</div>
+<p class="hint">Per million tokens. More on the <a href="/pricing">pricing page</a>.</p>
+</section>
+<p class="foot">Your balance and payments are also in the API: <a href="/docs#getBilling">billing</a>. If you delete your account, any credit left on it is lost.</p>
 </section>`,
 
   'verify-email': () => `<h1 id="title" tabindex="-1">Verifying your email…</h1>

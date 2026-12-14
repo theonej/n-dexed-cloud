@@ -57,6 +57,9 @@ jobs:
       REPORT_HOUR_UTC: ${{ vars.REPORT_HOUR_UTC }}
       BINARIES_BUCKET: ${{ vars.BINARIES_BUCKET }}
       BINARIES_REGION: ${{ vars.BINARIES_REGION }}
+      PAYMENTS_SECRET_NAME: ${{ vars.PAYMENTS_SECRET_NAME }}
+      BTCPAY_URL: ${{ vars.BTCPAY_URL }}
+      BTCPAY_STORE_ID: ${{ vars.BTCPAY_STORE_ID }}
       NAT_GATEWAYS: ${{ vars.NAT_GATEWAYS }}
       MIN_TASKS: ${{ vars.MIN_TASKS }}
       MAX_TASKS: ${{ vars.MAX_TASKS }}
@@ -123,6 +126,9 @@ jobs:
           context reportHourUtc "$REPORT_HOUR_UTC"
           context binariesBucket "$BINARIES_BUCKET"
           context binariesRegion "$BINARIES_REGION"
+          context paymentsSecretName "$PAYMENTS_SECRET_NAME"
+          context btcpayUrl "$BTCPAY_URL"
+          context btcpayStoreId "$BTCPAY_STORE_ID"
           context natGateways "$NAT_GATEWAYS"
           context minTasks "$MIN_TASKS"
           context maxTasks "$MAX_TASKS"

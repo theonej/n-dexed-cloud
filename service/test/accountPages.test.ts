@@ -1,18 +1,21 @@
 // The account pages (/signup, /login, /account, /machines, /api-keys,
-// /verify-email, /reset-password): they are served under a strict policy,
+// /billing, /verify-email, /reset-password): they are served under a strict policy,
 // their forms follow the API's rules, their scripts find the elements they
 // look up, and the API answers the way those scripts expect.
 
 import vm from 'node:vm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { CREDIT_MAX_USD, CREDIT_MIN_USD, CREDIT_SUGGESTED_USD } from '../src/billing/service.js';
 import { DOCS_JS } from '../src/docs/assets.js';
 import { MACHINE_NAME_MAX_LENGTH } from '../src/machines/service.js';
 import { EMAIL_MAX_LENGTH, NAME_MAX_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../src/routes/account.js';
+import { TIERS, dollars } from '../src/pricing/rates.js';
 import { PAGES, type PageName } from '../src/web/account/pages.js';
 import { PAGE_SCRIPTS, SCRIPT_PARTS, SESSION_KEY } from '../src/web/account/scripts.js';
 import { FakeNode } from './support/fakeNode.js';
 import { type Harness, eventually, startHarness } from './support/harness.js';
 import { sampleNetwork } from './support/network.js';
+import { FakePayments } from './support/payments.js';
 
 let h: Harness;
 const html = {} as Record<PageName, string>;
@@ -274,7 +277,7 @@ describe('what the pages rely on from the API', () => {
 });
 
 describe('the machines and API keys pages', () => {
-  const SIGNED_IN = ['account', 'machines', 'playground', 'api-keys', 'earnings'] as const;
+  const SIGNED_IN = ['account', 'machines', 'playground', 'api-keys', 'earnings', 'billing'] as const;
 
   it('link the signed-in pages to one another, each marking itself, in a bar with the mark and Log out', () => {
     for (const page of SIGNED_IN) {
@@ -433,5 +436,126 @@ describe('the machines and API keys pages', () => {
     for (const forwarding of ['unsupported', 'automatic']) expect(script).toContain(`"${forwarding}"`);
     // Text from the machine is only ever set as text, never parsed as HTML.
     expect(script).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
+  });
+});
+
+describe('the billing page', () => {
+  it('offers amounts within what a checkout takes, and states the prices and who sees prompts', () => {
+    for (const amount of CREDIT_SUGGESTED_USD) expect(html.billing).toContain(`<input type="radio" name="amount" value="${amount}"`);
+    expect(html.billing.match(/name="amount"[^>]* checked/g)).toHaveLength(1);
+    expect(tag('billing', 'other')).toContain(`min="${CREDIT_MIN_USD}"`);
+    expect(tag('billing', 'other')).toContain(`max="${CREDIT_MAX_USD}"`);
+    expect(tag('billing', 'other')).toContain('step="1"');
+    expect(tag('billing', 'add')).not.toContain('action=');
+    expect(tag('billing', 'pay-card')).toContain('value="card"');
+    expect(tag('billing', 'pay-bitcoin')).toContain('value="bitcoin"');
+    for (const t of TIERS) {
+      expect(html.billing).toContain(`<code>${t.id}</code></th><td class="opt">${t.size}</td><td class="num">${dollars(t.input)}</td><td class="num">${dollars(t.output)}</td>`);
+    }
+    expect(html.billing).toContain('Machines on the network belong to other people');
+    expect(html.billing).toContain('href="/pricing"');
+    // The account page points those without a machine here.
+    expect(html.account).toContain('href="/billing"');
+    // Money is shown exactly, from micros; a checkout opens with a navigation, which the policy allows.
+    expect(PAGE_SCRIPTS.billing).toContain('location.assign(r.body.url)');
+    expect(PAGE_SCRIPTS.billing).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
+  });
+
+  it('sends a signed-out visitor to log in and back, with the payment it was waiting for', () => {
+    expect(PAGE_SCRIPTS.billing).toContain('location.replace("/login?next=" + encodeURIComponent(location.pathname + location.search))');
+    const login = PAGE_SCRIPTS.login.match(/const back = (\/.+\/);/)?.[1];
+    expect(login).toBeDefined();
+    const back = vm.runInNewContext(login!) as RegExp;
+    for (const ok of ['/billing', '/billing?payment=pay_0123456789abcdef0123', '/billing?payment=pay_0123456789abcdef0123&cancelled=1']) expect(back.test(ok), ok).toBe(true);
+    for (const bad of ['/billing?payment=x', '//evil.example/billing', '/billing?payment=pay_0123456789abcdef0123&next=//x', 'https://evil.example/billing']) {
+      expect(back.test(bad), bad).toBe(false);
+    }
+  });
+
+  it('gets the balance, the methods, the spending and the payments the way the page expects', async () => {
+    const script = PAGE_SCRIPTS.billing;
+    const pay = await FakePayments.start();
+    const paid = await startHarness({ ...pay.config, publicUrl: 'https://n-dexed.test' }, { dynamo: h.dynamo, config: h.config });
+    try {
+      const { token } = await paid.signup();
+      expect(script).toContain('api("GET", "/v1/billing", undefined, token)');
+      const billing = (await paid.call('GET', '/v1/billing', { token })).body;
+      expect(billing).toMatchObject({ balanceMicros: 0, methods: { card: true, bitcoin: true } });
+
+      expect(script).toContain('api("GET", "/v1/account", undefined, token)');
+      expect((await paid.call('GET', '/v1/account', { token })).body.emailVerified).toBe(true);
+
+      expect(script).toContain('api("GET", "/v1/usage", undefined, token)');
+      const usage = (await paid.call('GET', '/v1/usage', { token })).body;
+      expect(usage.totals).toMatchObject({ networkRequests: 0, networkTokens: 0, costMicros: 0 });
+      expect(usage.daily).toEqual(expect.any(Array));
+
+      expect(script).toContain('api("POST", "/v1/billing/checkout", { method, amount }, token)');
+      const started = await paid.call('POST', '/v1/billing/checkout', { token, body: { method: 'card', amount: 25 } });
+      expect(started.status).toBe(201);
+      expect(started.body.url).toMatch(/^https?:\/\//);
+      const id = started.body.payment.id;
+      expect(id).toMatch(new RegExp(script.match(/const PAYMENT_ID = \/(.+)\/;/)![1]!));
+
+      expect(script).toContain('"/v1/billing/payments?limit=20" + query');
+      const list = (await paid.call('GET', '/v1/billing/payments?limit=20', { token })).body;
+      expect(list.data).toEqual([expect.objectContaining({ id, method: 'card', status: 'pending', amountMicros: 25_000_000, createdAt: expect.any(String) })]);
+      expect(list.data[0].checkoutUrl).toBe(started.body.url);
+      expect(list).toHaveProperty('nextCursor', null);
+
+      expect(script).toContain('api("GET", "/v1/billing/payments/" + encodeURIComponent(id), undefined, token)');
+      expect((await paid.call('GET', `/v1/billing/payments/${id}`, { token })).body.status).toBe('pending');
+      for (const status of ['pending', 'processing', 'paid', 'expired', 'failed']) expect(script).toContain(`${status}: [`);
+
+      // The checkout sends the payer back here.
+      const session = [...pay.sessions.values()].find((x) => x.metadata.paymentId === id)!;
+      expect(session.form.success_url).toBe(`https://n-dexed.test/billing?payment=${id}`);
+      expect(session.form.cancel_url).toBe(`https://n-dexed.test/billing?payment=${id}&cancelled=1`);
+
+      // A visitor whose address is not verified is told to verify it first.
+      const unverified = await paid.signup(undefined, undefined, { verify: false });
+      const refused = await paid.call('POST', '/v1/billing/checkout', { token: unverified.token, body: { method: 'card', amount: 25 } });
+      expect(refused.body.error.code).toBe('email_not_verified');
+      expect(script).toContain('"email_not_verified"');
+      expect((await paid.call('POST', '/v1/billing/checkout', { token, body: { method: 'card', amount: 4 } })).status).toBe(400);
+    } finally {
+      await paid.close();
+      await pay.close();
+    }
+
+    // Without payments set up, the page says so, and a checkout is refused with a code it knows.
+    const { token } = await h.signup();
+    expect((await h.call('GET', '/v1/billing', { token })).body.methods).toEqual({ card: false, bitcoin: false });
+    expect((await h.call('POST', '/v1/billing/checkout', { token, body: { method: 'card', amount: 25 } })).body.error.code).toBe('payments_unavailable');
+    expect(script).toContain('"payments_unavailable"');
+  });
+});
+
+describe("the machines page's network switch", () => {
+  it('turns serving the network on and off the way the page expects', async () => {
+    const script = PAGE_SCRIPTS.machines;
+    const node = await FakeNode.start();
+    try {
+      const { token } = await h.signup();
+      const registered = await h.registerMachine(token, node, { name: 'studio' });
+      const path = `/v1/machines/${registered.id}`;
+      expect((await h.call('GET', path, { token })).body.serveNetwork).toBe(false);
+
+      expect(script).toContain('api("PATCH", path(card), { serveNetwork }, token)');
+      const on = await h.call('PATCH', path, { token, body: { serveNetwork: true } });
+      expect(on.status).toBe(200);
+      expect(on.body.machine.serveNetwork).toBe(true);
+      expect((await h.call('PATCH', path, { token, body: { serveNetwork: false } })).body.machine.serveNetwork).toBe(false);
+
+      // The hint reads whether a confirmed model has a published size.
+      const key = (await h.call('POST', '/v1/account/api-keys', { token, body: { name: 'machine' } })).body.key as string;
+      await h.call('PUT', `${path}/models`, { token: key, body: { models: [{ id: 'llama3.3-70b', parameters: 70_553_706_496 }] } });
+      const m = (await h.call('GET', path, { token })).body;
+      expect(m.published.models[0]).toMatchObject({ id: 'llama3.3-70b', parameters: 70_553_706_496, confirmed: expect.any(Boolean) });
+      expect(script).toContain('m.published.models.some((p) => p.confirmed && p.parameters)');
+      expect(script).toContain('card.serve.setAttribute("role", "switch")');
+    } finally {
+      await node.close();
+    }
   });
 });

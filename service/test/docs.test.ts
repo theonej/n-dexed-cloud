@@ -10,19 +10,23 @@ import { ChatCompletionChunk } from '../src/docs/schemas.js';
 import { FakeNode } from './support/fakeNode.js';
 import { type Harness, type Response, startHarness } from './support/harness.js';
 import { sampleNetwork } from './support/network.js';
+import { FakePayments } from './support/payments.js';
 
 let h: Harness;
 let node: FakeNode;
+let pay: FakePayments;
 let operations: Map<string, Operation>;
 
 beforeAll(async () => {
-  h = await startHarness();
+  pay = await FakePayments.start();
+  h = await startHarness(pay.config);
   node = await FakeNode.start({ apiKey: 'node-secret-key-0123456789' });
   operations = new Map(buildOperations(h.config).map((op) => [`${op.method.toUpperCase()} ${op.path}`, op]));
 });
 afterAll(async () => {
   await node.close();
   await h.close();
+  await pay.close();
 });
 
 describe('the docs page', () => {
@@ -141,8 +145,11 @@ describe('responses match the documentation', () => {
     } else {
       throw new Error(`${operation} answered with an unexpected content type: ${type}`);
     }
-    for (const name of Object.keys(doc.headers ?? {})) {
-      if (res.status < 400 && name.startsWith('x-')) expect(res.headers.get(name), `${operation}: ${name}`).toBeTruthy();
+    // Headers marked required: false are sent only sometimes (x-ndexed-network, for one).
+    for (const [name, header] of Object.entries(doc.headers ?? {})) {
+      if (res.status < 400 && name.startsWith('x-') && header.required !== false) {
+        expect(res.headers.get(name), `${operation}: ${name}`).toBeTruthy();
+      }
     }
     seen.add(`${operation} ${res.status}`);
     return res;
@@ -343,6 +350,34 @@ describe('responses match the documentation', () => {
     expect(earnings.body.totals.requests).toBe(4);
     check('GET /v1/earnings', await call('GET', '/v1/earnings?from=2026-13', { token }));
 
+    // billing
+    check('GET /v1/billing', await call('GET', '/v1/billing', { token: apiKey }));
+    const checkout = check('POST /v1/billing/checkout', await call('POST', '/v1/billing/checkout', { token, body: { method: 'card', amount: 25 } }));
+    check('POST /v1/billing/checkout', await call('POST', '/v1/billing/checkout', { token, body: { method: 'bitcoin', amount: 50 } }));
+    check('POST /v1/billing/checkout', await call('POST', '/v1/billing/checkout', { token, body: { method: 'card', amount: 1 } }));
+    check('POST /v1/billing/checkout', await call('POST', '/v1/billing/checkout', { token: apiKey, body: { method: 'card', amount: 10 } }));
+    check('GET /v1/billing/payments', await call('GET', '/v1/billing/payments', { token: apiKey }));
+    check('GET /v1/billing/payments', await call('GET', '/v1/billing/payments?limit=500', { token }));
+    check('GET /v1/billing/payments/{id}', await call('GET', `/v1/billing/payments/${checkout.body.payment.id}`, { token: apiKey }));
+    check('GET /v1/billing/payments/{id}', await call('GET', '/v1/billing/payments/pay_00000000000000000000', { token }));
+    const session = [...pay.sessions.values()].at(-1)!;
+    session.status = 'complete';
+    session.payment_status = 'paid';
+    const stripe = pay.stripeEvent('checkout.session.completed', session);
+    const stripeHook = (signature: string) =>
+      call('POST', '/v1/billing/webhooks/stripe', { body: JSON.parse(stripe.body), headers: { 'stripe-signature': signature } });
+    check('POST /v1/billing/webhooks/stripe', await stripeHook(stripe.headers['stripe-signature']));
+    check('POST /v1/billing/webhooks/stripe', await stripeHook('t=1,v1=00'));
+    const invoice = [...pay.invoices.values()].at(-1)!;
+    invoice.status = 'Settled';
+    const btcpay = pay.btcpayEvent('InvoiceSettled', invoice.id);
+    const btcpayHook = (signature: string) =>
+      call('POST', '/v1/billing/webhooks/btcpay', { body: JSON.parse(btcpay.body), headers: { 'btcpay-sig': signature } });
+    check('POST /v1/billing/webhooks/btcpay', await btcpayHook(btcpay.headers['btcpay-sig']));
+    check('POST /v1/billing/webhooks/btcpay', await btcpayHook('sha256=00'));
+    const credited = check('GET /v1/billing', await call('GET', '/v1/billing', { token }));
+    expect(credited.body.balance).toBe('75.000000');
+
     // password reset, to the password set by the change above
     check('POST /v1/auth/password-reset', await call('POST', '/v1/auth/password-reset', { body: { email } }));
     check('POST /v1/auth/password-reset', await call('POST', '/v1/auth/password-reset', { body: { email: 'not an address' } }));
@@ -413,6 +448,12 @@ describe('responses match the documentation', () => {
       'DELETE /v1/machines/{id} 404',
       'DELETE /v1/account/api-keys/{keyId} 404',
       'DELETE /v1/account 401',
+      'POST /v1/billing/checkout 400',
+      'POST /v1/billing/checkout 403',
+      'GET /v1/billing/payments 400',
+      'GET /v1/billing/payments/{id} 404',
+      'POST /v1/billing/webhooks/stripe 400',
+      'POST /v1/billing/webhooks/btcpay 400',
     ]) {
       expect(seen, expected).toContain(expected);
     }

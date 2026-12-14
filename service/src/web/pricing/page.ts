@@ -1,7 +1,9 @@
 // The pricing page at /pricing, in the website's style: what requests cost,
-// by the size of the model that serves them, and the Claude price each tier is
-// set against. The figures come from pricing/rates.ts. It has no script.
+// by the size of the model that serves them, the Claude price each tier is
+// set against, and how they are paid for. The figures come from
+// pricing/rates.ts. It has no script.
 
+import { CREDIT_MIN_USD } from '../../billing/service.js';
 import { ANTHROPIC_PRICING, DISCOUNT_PERCENT, TIERS, type Tier, dollars, requestCost } from '../../pricing/rates.js';
 import { PRICE_PER_MACHINE } from '../private-ai/page.js';
 import { esc } from '../shared.js';
@@ -12,6 +14,16 @@ export interface PricingPageOptions {
   siteCss: string;
   css: string;
   year: number;
+  /** The ways to add credit this server has set up. */
+  payments: { card: boolean; bitcoin: boolean };
+}
+
+/** How credit can be added, as set up: " by card or with Bitcoin", or nothing when neither is. */
+function paymentWays(p: PricingPageOptions['payments']): string {
+  if (p.card && p.bitcoin) return ' by card or with Bitcoin';
+  if (p.card) return ' by card';
+  if (p.bitcoin) return ' with Bitcoin';
+  return '';
 }
 
 const DESCRIPTION = `n-dexed pricing: pay per token for requests to open models on the n-dexed network, ${DISCOUNT_PERCENT}% below the matching Claude model.`;
@@ -77,6 +89,10 @@ ${TIERS.map(card).join('\n')}
 <article>
 <h3>An example</h3>
 <p>A request to a Small model with a ${EXAMPLE.input.toLocaleString('en-US')}-token prompt and a ${EXAMPLE.output}-token answer costs <strong>${dollars(requestCost(small, EXAMPLE.input, EXAMPLE.output))}</strong>: ${dollars(input)} for the prompt and ${dollars(output)} for the answer.</p>
+</article>
+<article>
+<h3>Paid from prepaid credit</h3>
+<p>Add credit${paymentWays(o.payments)} on your <a href="/billing">Billing</a> page, from $${CREDIT_MIN_USD}. Each request to another member's machine is taken from it. Requests your own machines serve cost nothing.</p>
 </article>
 <article>
 <h3>Set against Claude</h3>
