@@ -13,6 +13,7 @@ import {
   PLAYGROUND_MAX_FILE_BYTES,
   PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST,
   PLAYGROUND_MAX_FILES_PER_MESSAGE,
+  PLAYGROUND_MAX_MESSAGE_LENGTH,
   PLAYGROUND_MAX_MESSAGES,
   PLAYGROUND_MAX_TOKENS,
 } from '../../playground/playground.js';
@@ -1309,6 +1310,7 @@ const PLAYGROUND = `
 
   const MAX_TOKENS = ${PLAYGROUND_MAX_TOKENS};
   const MAX_MESSAGES = ${PLAYGROUND_MAX_MESSAGES};
+  const MAX_MESSAGE_LENGTH = ${PLAYGROUND_MAX_MESSAGE_LENGTH};
   const MAX_FILE_BYTES = ${PLAYGROUND_MAX_FILE_BYTES};
   const MAX_DOCUMENT_BYTES = ${PLAYGROUND_MAX_DOCUMENT_BYTES};
   const MAX_FILES = ${PLAYGROUND_MAX_FILES_PER_MESSAGE};
@@ -1510,22 +1512,38 @@ const PLAYGROUND = `
 
     const started = performance.now();
     let first = 0;
-    const onText = (piece) => {
-      const follow = atEnd();
-      if (!first) {
-        first = performance.now();
-        answer.meta.textContent = "";
-      }
-      answer.said.textContent += piece;
-      if (follow) answer.el.scrollIntoView({ block: "end" });
+    let saying = false;
+    const on = {
+      text(piece) {
+        const follow = atEnd();
+        if (!first) first = performance.now();
+        if (!saying) {
+          saying = true;
+          answer.meta.textContent = "";
+        }
+        answer.said.textContent += piece;
+        if (follow) answer.el.scrollIntoView({ block: "end" });
+      },
+      // A file the machine is writing: how far it has got. Its text isn't shown; a few sentences about it follow the file.
+      progress(p) {
+        if (!first) first = performance.now();
+        const what = p.filename || { docx: "a Word document", pdf: "a PDF", csv: "a spreadsheet", tsv: "a spreadsheet" }[p.format] || "a file";
+        answer.meta.textContent = "Writing " + what + "…" + (p.tokens > 0 ? " " + count(p.tokens) + (p.tokens === 1 ? " token" : " tokens") : "");
+      },
+      file(f) {
+        const follow = atEnd();
+        if (!saying) answer.meta.textContent = "";
+        answer.meta.before(...made(f));
+        if (follow) answer.el.scrollIntoView({ block: "end" });
+      },
     };
     const body = { machine: m.id, messages, ...options };
     if (noDocuments.has(m.id)) body.documents = false;
-    let result = await stream(body, controller.signal, onText);
+    let result = await stream(body, controller.signal, on);
     if (result.noDocuments && body.documents !== false) {
       // Its n-dexed can't tell when a document is asked for: send again without, as to an older one.
       noDocuments.add(m.id);
-      result = await stream({ ...body, documents: false }, controller.signal, onText);
+      result = await stream({ ...body, documents: false }, controller.signal, on);
     }
     const ended = performance.now();
     running = null;
@@ -1550,9 +1568,11 @@ const PLAYGROUND = `
       return;
     }
 
-    history.push({ role: "user", content }, { role: "assistant", content: result.text });
+    // For a file, the answer shown is a few sentences about it; the machine gets back the file's text, which the model wrote, to change it when asked.
+    const f = result.file;
+    const said = f && f.file_data && typeof f.text === "string" && f.text && f.text.length <= MAX_MESSAGE_LENGTH ? f.text : result.text;
+    history.push({ role: "user", content }, { role: "assistant", content: said });
     historyFileBytes += files.reduce((n, f) => n + f.bytes, 0);
-    if (result.file) answer.meta.before(...made(result.file));
     setRunning(false);
     const facts = [];
     const u = result.usage;
@@ -1881,12 +1901,13 @@ const PLAYGROUND = `
 
   /**
    * Sends the conversation and reads the answer as it streams, handing each
-   * piece of text to onText. Resolves, never rejects, to what came back:
-   * { text, usage, finish, stopped, error, reload, file, noDocuments }: file
-   * is a document the machine made from its answer, and noDocuments says the
-   * machine refused to be asked for one.
+   * piece of text to on.text, how far a file it is writing has got to
+   * on.progress, and the file to on.file. Resolves, never rejects, to what
+   * came back: { text, usage, finish, stopped, error, reload, file,
+   * noDocuments }: file is a document the machine made, and noDocuments says
+   * the machine refused to be asked for one.
    */
-  async function stream(body, signal, onText) {
+  async function stream(body, signal, on) {
     const out = { text: "", usage: null, finish: "", stopped: false, error: "", reload: false, file: null, noDocuments: false };
     let res;
     try {
@@ -1934,12 +1955,16 @@ const PLAYGROUND = `
       if (chunk.usage) out.usage = chunk.usage;
       const choice = chunk.choices && chunk.choices[0];
       if (!choice) return;
-      const piece = choice.delta && choice.delta.content;
-      if (piece) {
-        out.text += piece;
-        onText(piece);
+      const delta = choice.delta || {};
+      if (delta.content) {
+        out.text += delta.content;
+        on.text(delta.content);
       }
-      if (choice.delta && choice.delta.file) out.file = choice.delta.file;
+      if (delta.file_progress) on.progress(delta.file_progress);
+      if (delta.file) {
+        out.file = delta.file;
+        on.file(delta.file);
+      }
       if (choice.finish_reason) out.finish = choice.finish_reason;
     };
     try {

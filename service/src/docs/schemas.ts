@@ -381,6 +381,11 @@ const OutputFile = z
     mime_type: z.string().optional().meta({ examples: ['application/pdf'] }),
     bytes: count.optional().meta({ description: "The file's size." }),
     file_data: z.string().optional().meta({ description: 'The file, base64-encoded.' }),
+    text: z.string().optional().meta({
+      description:
+        'What the model wrote for the file: the Markdown of a document, or the CSV of a spreadsheet. The reply\'s content is a few sentences about the file, ' +
+        'so a chat app sends this back as the assistant\'s message in later requests, for the model to change the file when asked.',
+    }),
     notes: z
       .array(z.string())
       .optional()
@@ -417,8 +422,23 @@ export const ChatCompletionChunk = z.looseObject({
       z.looseObject({
         index: z.number().int(),
         delta: z
-          .looseObject({ role: z.literal('assistant').optional(), content: z.string().optional(), file: OutputFile.optional() })
-          .meta({ description: 'With output_file, the file comes in a chunk of its own, just before the one with finish_reason.' }),
+          .looseObject({
+            role: z.literal('assistant').optional(),
+            content: z.string().optional(),
+            file_progress: z
+              .looseObject({
+                format: z.enum(['docx', 'pdf', 'csv', 'tsv', 'text']),
+                filename: z.string().optional().meta({ description: 'When it is known before the file is made.' }),
+                tokens: count.meta({ description: 'Tokens of the file the model has written.' }),
+              })
+              .optional()
+              .meta({ description: 'The model is writing the file, whose text is not sent: how far it has got. About twice a second.' }),
+            file: OutputFile.optional(),
+          })
+          .meta({
+            description:
+              'With output_file, the model writes the file first, which `file_progress` chunks follow; the file comes in a chunk of its own, then the reply: a few sentences about it.',
+          }),
         finish_reason: finishReason.nullable(),
       }),
     )
@@ -533,9 +553,11 @@ const OutputFileRequest = z
   })
   .meta({
     description:
-      'An n-dexed extension: the reply comes as a file too, in message.file, base64-encoded: a Word document or PDF made from the Markdown the model writes, ' +
+      'An n-dexed extension: the reply comes as a file, in message.file, base64-encoded: a Word document or PDF made from the Markdown the model writes, ' +
       'a spreadsheet from its table or CSV, or a text file. For a document or spreadsheet, the machine adds a sentence to the last user message saying what the reply will become; ' +
-      'it counts toward prompt_tokens. A machine whose n-dexed is too old for files ignores the field and replies without message.file.',
+      'it counts toward prompt_tokens. Once the file is made, the model is asked to tell the user what it holds: message.content is those few sentences, ' +
+      'and message.file.text is what the model wrote for the file. Their tokens count too. ' +
+      'A machine whose n-dexed is too old for files ignores the field and replies without message.file; one from before descriptions puts the file\'s text in message.content.',
   });
 
 export const ChatCompletionRequest = z.looseObject({
