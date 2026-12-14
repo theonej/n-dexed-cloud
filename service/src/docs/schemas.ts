@@ -19,7 +19,7 @@ export const ErrorBody = z.strictObject({
     message: z.string().meta({ description: 'What went wrong, for people.', examples: ['machine not found'] }),
     type: z.string().meta({
       description:
-        'Error category: invalid_request_error, authentication_error, permission_error, not_found_error, ' +
+        'Error category: invalid_request_error, authentication_error, billing_error, permission_error, not_found_error, ' +
         'conflict_error, rate_limit_error, upstream_error, service_unavailable or server_error.',
       examples: ['not_found_error'],
     }),
@@ -150,6 +150,12 @@ export const Machine = z.strictObject({
   name: z.string().meta({ examples: ['studio'] }),
   endpoint: z.string().meta({ description: 'Origin of the machine\'s n-dexed server.', examples: ['https://gpu.example.com:9001'] }),
   enabled: z.boolean().meta({ description: 'A disabled machine receives no requests and no health checks.' }),
+  serveNetwork: z.boolean().meta({
+    description:
+      "Whether the machine also serves other accounts' requests over the network while it is idle. They pay for them, " +
+      'and only models with a published parameter count are offered. Off unless turned on.',
+    examples: [false],
+  }),
   status: MachineStatus,
   busy: z.boolean().meta({ description: 'Whether a request holds the machine right now.', examples: [false] }),
   models: z.array(z.string()).meta({
@@ -231,6 +237,15 @@ const totals = {
   nonBillablePromptTokens: count,
   nonBillableCompletionTokens: count,
   nonBillableTokens: count,
+  networkRequests: count.meta({
+    description:
+      "Of the requests, those that went over the network: for your account, those you sent to other accounts' machines; " +
+      'for a machine, those it served for other accounts.',
+  }),
+  networkTokens: count.meta({ description: 'The prompt and completion tokens of those requests.' }),
+  costMicros: count.meta({
+    description: 'What those requests cost, in micros (millionths of a dollar): paid from your credit, or paid for your machine\'s work.',
+  }),
 };
 
 export const UsageTotals = z.strictObject(totals);
@@ -258,11 +273,19 @@ export const RequestOutcome = z.enum(['completed', 'upstream_error', 'upstream_f
     'upstream_failed: the connection to the machine broke or timed out. client_closed: the client disconnected first.',
 });
 
+const tierId = z.enum(['small', 'medium', 'large', 'frontier']);
+
 export const RequestRecord = z.strictObject({
   requestId: z.string().meta({ examples: ['req_8e7d6c5b4a3928170615'] }),
-  accountId: z.string(),
-  machineId: z.string(),
-  apiKeyId: z.string().optional().meta({ description: 'The API key used, if the request was made with one.' }),
+  accountId: z.string().optional().meta({
+    description: "The account that sent it. Left out of a machine's requests for those another account sent over the network.",
+  }),
+  machineId: z.string().optional().meta({
+    description: "The machine that served it. Left out for your requests that another account's machine served over the network.",
+  }),
+  apiKeyId: z.string().optional().meta({
+    description: "The API key used, if the request was made with one. Left out of a machine's requests for those sent over the network.",
+  }),
   model: z.string().optional(),
   route: z.enum(['chat.completions', 'completions']),
   stream: z.boolean(),
@@ -281,12 +304,20 @@ export const RequestRecord = z.strictObject({
     description:
       'Whether the token counts are real figures: sent by the machine in its response, or reported later with ' +
       '`POST /v1/requests/{requestId}/usage`. `false` when the machine sent none, such as when the client disconnected ' +
-      'mid-stream: `completionTokens` then counts streamed chunks (about one token each) and `promptTokens` is 0.',
+      'mid-stream: `completionTokens` then counts streamed chunks (about one token each) and `promptTokens` is 0, or for ' +
+      'a network request an estimate: a token for every 4 bytes of the request.',
   }),
   reportedAt: timestamp.optional().meta({ description: 'When the counts were last reported with `POST /v1/requests/{requestId}/usage`.' }),
   startedAt: timestamp,
   durationMs: count,
   timeToFirstByteMs: count.optional(),
+  network: z.literal(true).optional().meta({ description: "Present when another account's machine served the request, over the network." }),
+  tier: tierId.optional().meta({ description: 'For a network request: the size of the model that answered, which set the price.' }),
+  costMicros: count.optional().meta({
+    description:
+      "For a network request: what it cost, in micros (millionths of a dollar), taken from the caller's credit. " +
+      "A machine's error or failure costs nothing.",
+  }),
 });
 
 export const RequestList = z.strictObject({
@@ -368,6 +399,12 @@ export const Model = z.strictObject({
   created: z.number().int().meta({ description: 'Unix time the first machine serving it was registered.' }),
   owned_by: z.literal('n-dexed'),
   machines: count.meta({ description: 'How many of your online machines serve it.' }),
+  networkMachines: count.meta({
+    description: "How many other accounts' machines serve it over the network, paid from your credit, with a parameter count published.",
+  }),
+  tier: tierId.nullable().meta({
+    description: 'Its size by the parameter count published for it, which sets its price on the network. `null`: none published.',
+  }),
 });
 
 export const ModelList = z.strictObject({ object: z.literal('list'), data: z.array(Model) });
@@ -449,8 +486,11 @@ export const Completion = z.looseObject({
 const generation = {
   model: z.string().optional().meta({
     description:
-      'A model id from GET /v1/models: the request goes to a machine serving it. Omit it, or send "auto", to use any machine.',
-    examples: ['qwen2.5-0.5b'],
+      'A model id from GET /v1/models, or a size: `small`, `medium`, `large` or `frontier` (see /pricing), answered by ' +
+      'any model of that size. Your own machines answer first, free. When none of them can, machines other accounts ' +
+      "run on the network do, paid from your credit at the price of the answering model's size. Omit it, or send " +
+      '"auto", to use any of your own machines.',
+    examples: ['qwen2.5-0.5b', 'medium'],
   }),
   stream: z.boolean().default(false).meta({ description: 'Send the answer as server-sent events while it is generated.' }),
   stream_options: z
@@ -621,7 +661,68 @@ export const ServiceInfo = z.strictObject({
   endpoints: z.record(z.string(), z.array(z.string())),
 });
 
+// ---- billing ----
+
+const signedDollars = z.string().regex(/^-?\d+\.\d{2,6}$/);
+
+export const Billing = z.strictObject({
+  object: z.literal('billing'),
+  currency: z.literal('usd'),
+  balance: signedDollars.meta({
+    description:
+      "Your credit, in dollars. Requests your own machines can't answer, served by other accounts' machines, are paid " +
+      'from it. The last request before it runs out can take it a little below zero.',
+    examples: ['24.871530'],
+  }),
+  balanceMicros: z.number().int().meta({ description: 'The same, in micros (millionths of a dollar).', examples: [24871530] }),
+  methods: z
+    .strictObject({ card: z.boolean(), bitcoin: z.boolean() })
+    .meta({ description: 'The ways to pay that are set up on this server.' }),
+  amounts: z.strictObject({
+    minimum: count.meta({ examples: [5] }),
+    maximum: count.meta({ examples: [1000] }),
+    suggested: z.array(count).meta({ examples: [[10, 25, 50, 100]] }),
+  }),
+});
+
+export const PaymentStatus = z.enum(['pending', 'processing', 'paid', 'expired', 'failed']).meta({
+  description:
+    'pending: waiting for the payment. processing: paid, waiting to clear, such as for Bitcoin confirmations. ' +
+    'paid: added to your credit. expired: the checkout closed unpaid. failed: the payment did not go through.',
+});
+
+export const Payment = z.strictObject({
+  id: z.string().meta({ examples: ['pay_0193f2a4b5c61a2b3c4d'] }),
+  object: z.literal('payment'),
+  method: z.enum(['card', 'bitcoin']),
+  amount: z.string().regex(/^\d+\.\d{2}$/).meta({ description: 'Dollars added to your credit once paid.', examples: ['25.00'] }),
+  amountMicros: count,
+  currency: z.literal('usd'),
+  status: PaymentStatus,
+  checkoutUrl: z.string().nullable().meta({
+    description: "While pending: the provider's page to pay on (Stripe Checkout, or a BTCPay Server invoice).",
+  }),
+  createdAt: timestamp,
+  updatedAt: timestamp,
+  paidAt: timestamp.nullable(),
+});
+
+export const PaymentList = z.strictObject({
+  object: z.literal('list'),
+  data: z.array(Payment),
+  nextCursor: z.string().nullable().meta({ description: 'Pass as cursor for the next page. null on the last page.' }),
+});
+
+export const Checkout = z.strictObject({
+  payment: Payment,
+  url: z.string().meta({ description: 'Send the payer here to pay.', examples: ['https://checkout.stripe.com/c/pay/cs_live_…'] }),
+});
+
+export const WebhookReceived = z.strictObject({ received: z.literal(true) });
+
 export type AccountView = z.infer<typeof Account>;
 export type ApiKeyView = z.infer<typeof ApiKey>;
 export type MachineView = z.infer<typeof Machine>;
 export type ModelListView = z.infer<typeof ModelList>;
+export type PaymentView = z.infer<typeof Payment>;
+export type BillingView = z.infer<typeof Billing>;

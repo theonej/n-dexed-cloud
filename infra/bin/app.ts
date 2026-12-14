@@ -23,6 +23,11 @@
 //                   n-dexed's scripts/publish.sh uploads them (default n-dexed-binaries;
 //                   "none" turns downloads off)
 //   binariesRegion  region of that bucket, when it is not the stack's region
+//   paymentsSecretName  Secrets Manager secret, made outside the stack, holding the payment
+//                   secrets as JSON (STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, BTCPAY_API_KEY,
+//                   BTCPAY_WEBHOOK_SECRET); without it, payments are off
+//   btcpayUrl       the BTCPay Server's address, for Bitcoin payments
+//   btcpayStoreId   the BTCPay store's id, for Bitcoin payments
 //   natGateways     NAT gateways / fixed egress IPs, default 1 (2 for AZ redundancy)
 //   minTasks        default 2
 //   maxTasks        default 10
@@ -81,6 +86,7 @@ new ServiceStack(app, `${prefix}Service`, {
     hourUtc: ctx('reportHourUtc') === undefined ? undefined : num('reportHourUtc', 13),
   },
   binaries: binariesBucket === 'none' ? undefined : { bucket: binariesBucket, region: ctx('binariesRegion') },
+  payments: { secretName: ctx('paymentsSecretName'), btcpayUrl: ctx('btcpayUrl'), btcpayStoreId: ctx('btcpayStoreId') },
   natGateways,
   minTasks: num('minTasks', 2),
   maxTasks: num('maxTasks', 10),

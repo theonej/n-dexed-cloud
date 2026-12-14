@@ -3,6 +3,7 @@
 //   Entity               PK                    SK                         GSI1PK / GSI1SK               GSI2PK / GSI2SK
 //   Account              ACCOUNT#<id>          ACCOUNT
 //   Account usage/day    ACCOUNT#<id>          USAGE#D#<yyyy-mm-dd>
+//   Payment (credit)     ACCOUNT#<id>          PAYMENT#<paymentId>        (ids sort by time: db/payments.ts)
 //   Email (unique)       EMAIL#<email>         EMAIL
 //   API key              APIKEY#<sha256>       APIKEY                     ACCOUNT#<id> / APIKEY#<keyId>
 //   Machine              MACHINE#<id>          MACHINE                    ACCOUNT#<id> / MACHINE#<id>   HEALTH / <due ISO time>
@@ -29,6 +30,7 @@ export const HEALTH_PARTITION = 'HEALTH';
 
 export const key = {
   account: (accountId: string) => ({ PK: `ACCOUNT#${accountId}`, SK: 'ACCOUNT' }),
+  payment: (accountId: string, paymentId: string) => ({ PK: `ACCOUNT#${accountId}`, SK: `PAYMENT#${paymentId}` }),
   email: (email: string) => ({ PK: `EMAIL#${email}`, SK: 'EMAIL' }),
   apiKey: (hash: string) => ({ PK: `APIKEY#${hash}`, SK: 'APIKEY' }),
   machine: (machineId: string) => ({ PK: `MACHINE#${machineId}`, SK: 'MACHINE' }),

@@ -1,5 +1,7 @@
 // Runtime configuration, read once from the environment at startup.
 
+import type { BtcPayConfig } from './billing/btcpay.js';
+import type { StripeConfig } from './billing/stripe.js';
 import { TokenPrice } from './earnings/earnings.js';
 
 export interface Config {
@@ -109,11 +111,24 @@ export interface Config {
   salesEmailTo: string;
   /** The hour (UTC, 0-23) after which the previous day's report is sent. */
   reportHourUtc: number;
+
+  /** Card payments for prepaid credit, through Stripe Checkout; null when not set up. */
+  stripe: StripeConfig | null;
+  /** Bitcoin payments for prepaid credit, through a BTCPay Server store; null when not set up. */
+  btcpay: BtcPayConfig | null;
 }
 
 type Env = Record<string, string | undefined>;
 
+/**
+ * The settings that may come in PAYMENTS_SECRETS instead: a JSON object of
+ * them, as one Secrets Manager secret holds them in production. A variable
+ * set on its own wins.
+ */
+const PAYMENT_SECRETS = ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'BTCPAY_API_KEY', 'BTCPAY_WEBHOOK_SECRET'] as const;
+
 export function loadConfig(env: Env = process.env): Config {
+  env = { ...paymentSecrets(env), ...Object.fromEntries(Object.entries(env).filter(([, v]) => v?.trim())) };
   const jwtSecret = required(env, 'JWT_SECRET');
   if (jwtSecret.length < 32) throw new Error('JWT_SECRET must be at least 32 characters');
 
@@ -174,6 +189,63 @@ export function loadConfig(env: Env = process.env): Config {
     reportEmailTo: emails(env, 'REPORT_EMAIL_TO'),
     reportHourUtc: hour(env, 'REPORT_HOUR_UTC', 13),
     salesEmailTo: email(env, 'SALES_EMAIL_TO', 'sales@n-dexed.com'),
+    stripe: stripeConfig(env),
+    btcpay: btcpayConfig(env),
+  };
+}
+
+function paymentSecrets(env: Env): Env {
+  const raw = optional(env, 'PAYMENTS_SECRETS');
+  if (!raw) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('PAYMENTS_SECRETS must be a JSON object, such as {"STRIPE_SECRET_KEY": "rk_live_…"}');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('PAYMENTS_SECRETS must be a JSON object');
+  const out: Env = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    if (!(PAYMENT_SECRETS as readonly string[]).includes(k)) {
+      throw new Error(`PAYMENTS_SECRETS: unknown setting ${JSON.stringify(k)}; it may hold ${PAYMENT_SECRETS.join(', ')}`);
+    }
+    if (typeof v !== 'string') throw new Error(`PAYMENTS_SECRETS: ${k} must be a string`);
+    out[k] = v;
+  }
+  return out;
+}
+
+/** Settings that only work together: all of them, or none (off). */
+function group(env: Env, what: string, names: string[]): Record<string, string> | null {
+  const values = Object.fromEntries(names.map((n) => [n, optional(env, n)]));
+  const missing = names.filter((n) => values[n] === undefined);
+  if (missing.length === names.length) return null;
+  if (missing.length) throw new Error(`${what} needs ${names.join(', ')}; missing ${missing.join(', ')}`);
+  return values as Record<string, string>;
+}
+
+function stripeConfig(env: Env): StripeConfig | null {
+  const v = group(env, 'Card payments', ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET']);
+  if (!v) return null;
+  if (!/^(rk|sk)_(test|live)_/.test(v.STRIPE_SECRET_KEY!)) {
+    throw new Error('STRIPE_SECRET_KEY must be a Stripe restricted key (rk_…) or secret key (sk_…)');
+  }
+  if (!v.STRIPE_WEBHOOK_SECRET!.startsWith('whsec_')) throw new Error("STRIPE_WEBHOOK_SECRET must be a webhook signing secret (whsec_…)");
+  return {
+    secretKey: v.STRIPE_SECRET_KEY!,
+    webhookSecret: v.STRIPE_WEBHOOK_SECRET!,
+    apiUrl: url(env, 'STRIPE_API_URL') ?? 'https://api.stripe.com',
+  };
+}
+
+function btcpayConfig(env: Env): BtcPayConfig | null {
+  const v = group(env, 'Bitcoin payments', ['BTCPAY_URL', 'BTCPAY_STORE_ID', 'BTCPAY_API_KEY', 'BTCPAY_WEBHOOK_SECRET']);
+  if (!v) return null;
+  return {
+    url: url(env, 'BTCPAY_URL')!,
+    storeId: v.BTCPAY_STORE_ID!,
+    apiKey: v.BTCPAY_API_KEY!,
+    webhookSecret: v.BTCPAY_WEBHOOK_SECRET!,
   };
 }
 

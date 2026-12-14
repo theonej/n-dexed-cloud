@@ -23,7 +23,7 @@ import type * as kms from 'aws-cdk-lib/aws-kms';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as route53 from 'aws-cdk-lib/aws-route53';
 import * as route53targets from 'aws-cdk-lib/aws-route53-targets';
-import type * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
+import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import type { Construct } from 'constructs';
 
 export interface ServiceStackProps extends StackProps {
@@ -80,6 +80,19 @@ export interface ServiceStackProps extends StackProps {
     /** Region of the bucket; default the stack's region. */
     readonly region?: string;
   };
+  /**
+   * Prepaid credit, paid by card through Stripe or in Bitcoin through BTCPay
+   * Server. secretName names a Secrets Manager secret, made outside the stack,
+   * holding JSON with STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET, and for
+   * Bitcoin BTCPAY_API_KEY and BTCPAY_WEBHOOK_SECRET; the task reads it when
+   * it starts. Bitcoin also needs the server's address and the store's id.
+   * Without a secret, payments are off.
+   */
+  readonly payments?: {
+    readonly secretName?: string;
+    readonly btcpayUrl?: string;
+    readonly btcpayStoreId?: string;
+  };
   /** NAT gateways, one per AZ used; 2 survives an AZ outage. */
   readonly natGateways: number;
   readonly minTasks: number;
@@ -114,6 +127,22 @@ function reportEnvironment(report: ServiceStackProps['report']): Record<string, 
     throw new Error(`reportHourUtc must be an hour from 0 to 23; got ${hour}`);
   }
   return { REPORT_EMAIL_TO: to.join(','), ...(hour !== undefined ? { REPORT_HOUR_UTC: String(hour) } : {}) };
+}
+
+/** The payment settings' container environment; checked here so a bad value fails the synth, not the tasks. */
+function paymentsEnvironment(payments: ServiceStackProps['payments']): Record<string, string> {
+  const { secretName, btcpayUrl, btcpayStoreId } = payments ?? {};
+  if (!btcpayUrl && !btcpayStoreId) return {};
+  if (!btcpayUrl || !btcpayStoreId) throw new Error('Bitcoin payments need both btcpayUrl and btcpayStoreId');
+  if (!secretName) throw new Error('Bitcoin payments need paymentsSecretName: a secret holding BTCPAY_API_KEY and BTCPAY_WEBHOOK_SECRET');
+  let url: URL;
+  try {
+    url = new URL(btcpayUrl);
+  } catch {
+    throw new Error(`btcpayUrl must be a URL, such as https://btcpay.example.com; got ${JSON.stringify(btcpayUrl)}`);
+  }
+  if (url.protocol !== 'https:') throw new Error(`btcpayUrl must use https; got ${JSON.stringify(btcpayUrl)}`);
+  return { BTCPAY_URL: btcpayUrl, BTCPAY_STORE_ID: btcpayStoreId };
 }
 
 export class ServiceStack extends Stack {
@@ -189,6 +218,11 @@ export class ServiceStack extends Stack {
       );
     }
 
+    // Read by name; the stack never creates or changes it. The task's execution role may read it.
+    const paymentsSecret = props.payments?.secretName
+      ? secretsmanager.Secret.fromSecretNameV2(this, 'PaymentsSecret', props.payments.secretName)
+      : undefined;
+
     const service = new ecsPatterns.ApplicationLoadBalancedFargateService(this, 'Api', {
       cluster,
       cpu: 512,
@@ -239,8 +273,12 @@ export class ServiceStack extends Stack {
           ...reportEnvironment(props.report),
           ...(props.binaries ? { BINARIES_BUCKET: props.binaries.bucket } : {}),
           ...(props.binaries?.region ? { BINARIES_REGION: props.binaries.region } : {}),
+          ...paymentsEnvironment(props.payments),
         },
-        secrets: { JWT_SECRET: ecs.Secret.fromSecretsManager(props.sessionSecret) },
+        secrets: {
+          JWT_SECRET: ecs.Secret.fromSecretsManager(props.sessionSecret),
+          ...(paymentsSecret ? { PAYMENTS_SECRETS: ecs.Secret.fromSecretsManager(paymentsSecret) } : {}),
+        },
         logDriver: ecs.LogDrivers.awsLogs({ streamPrefix: 'api', logGroup }),
       },
     });

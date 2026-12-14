@@ -1,6 +1,7 @@
 import { GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import type { Tier } from '../pricing/rates.js';
 import { dayPeriod, hourPeriod, nowIso } from '../util.js';
-import type { Db } from './client.js';
+import { type Db, isConditionFailed } from './client.js';
 import type { MachineRepo } from './machines.js';
 import { key, pk } from './table.js';
 
@@ -45,12 +46,24 @@ export interface UsageEvent {
   /**
    * False when the machine sent no usage figures (for example, the client
    * disconnected mid-stream). Then completionTokens counts streamed chunks,
-   * an approximation, and promptTokens is 0.
+   * an approximation, and promptTokens is 0, or for a network request an
+   * estimate from the request's size.
    */
   usageReported: boolean;
   startedAt: number;
   durationMs: number;
   timeToFirstByteMs?: number;
+  /**
+   * Set when another account's machine served the request, over the
+   * network: accountId (the caller) pays costMicros, taken from its balance.
+   */
+  network?: true;
+  /** The account that owns the machine, for a network request. */
+  ownerAccountId?: string;
+  /** The size of the model that answered, which sets the price (pricing/rates.ts). */
+  tier?: Tier['id'];
+  /** What the request cost, in micros. */
+  costMicros?: number;
 }
 
 export interface UsageBucket {
@@ -67,6 +80,14 @@ export interface UsageBucket {
   nonBillablePromptTokens: number;
   nonBillableCompletionTokens: number;
   nonBillableTokens: number;
+  /**
+   * The part of the above that went over the network: for an account, the
+   * requests it sent to other accounts' machines; for a machine, those it
+   * served for other accounts. costMicros is what they cost.
+   */
+  networkRequests: number;
+  networkTokens: number;
+  costMicros: number;
 }
 
 export type Granularity = 'hour' | 'day';
@@ -85,6 +106,10 @@ const COUNTERS = [
   'nonBillablePromptTokens',
   'nonBillableCompletionTokens',
   'nonBillableTokens',
+  // Added to only for network requests; also read as 0 where absent.
+  'networkRequests',
+  'networkTokens',
+  'costMicros',
 ] as const;
 type Counter = (typeof COUNTERS)[number];
 /** Tries per usage report; each try loses only to a report that changed the record. */
@@ -105,6 +130,8 @@ export type ReportResult =
   | { status: 'machine_reported'; record: Record<string, unknown> }
   /** Other reports kept changing the record. */
   | { status: 'contended' }
+  /** Another account's machine served it: its figures come from that machine, and set what it cost. */
+  | { status: 'network'; record: Record<string, unknown> }
   | { status: 'not_found' };
 
 export class UsageRepo {
@@ -120,6 +147,8 @@ export class UsageRepo {
    * and the machine's lifetime totals. Rollups use atomic ADD, so concurrent
    * writers from any number of tasks add up correctly. A request that is not
    * billable is counted the same way, and in the nonBillable counters too.
+   * A network request is also counted in the network counters, and what it
+   * cost is taken from the caller's balance.
    */
   async record(e: UsageEvent): Promise<void> {
     const tokens = { promptTokens: e.promptTokens, completionTokens: e.completionTokens };
@@ -130,6 +159,9 @@ export class UsageRepo {
       totalTokens: e.promptTokens + e.completionTokens,
       durationMs: e.durationMs,
       ...(e.billable ? {} : { nonBillableRequests: 1, ...nonBillable(tokens) }),
+      ...(e.network
+        ? { networkRequests: 1, networkTokens: e.promptTokens + e.completionTokens, costMicros: e.costMicros ?? 0 }
+        : {}),
     };
     const startedIso = nowIso(e.startedAt);
     const recordKey = { PK: pk.machine(e.machineId), SK: `REQ#${startedIso}#${e.requestId}` };
@@ -155,14 +187,34 @@ export class UsageRepo {
           Item: { ...key.request(e.requestId), type: 'requestRef', accountId: e.accountId, recordKey, expiresAt },
         }),
       ),
-      ...this.rollups(e.accountId, e.machineId, e.startedAt, counters).map((u) => this.db.doc.send(new UpdateCommand(u))),
+      ...this.rollups(e.accountId, e.ownerAccountId ?? e.accountId, e.machineId, e.startedAt, counters).map((u) =>
+        this.db.doc.send(new UpdateCommand(u)),
+      ),
       this.machines.addUsage(e.machineId, {
         requests: 1,
         promptTokens: e.promptTokens,
         completionTokens: e.completionTokens,
         billable: e.billable,
       }),
+      ...(e.costMicros ? [this.charge(e.accountId, e.costMicros)] : []),
     ]);
+  }
+
+  /** Takes a request's cost from the account's balance. Skipped if the account was deleted meanwhile. */
+  private async charge(accountId: string, micros: number): Promise<void> {
+    try {
+      await this.db.doc.send(
+        new UpdateCommand({
+          TableName: this.db.table,
+          Key: key.account(accountId),
+          UpdateExpression: 'ADD balanceMicros :minus, spentMicros :cost',
+          ConditionExpression: 'attribute_exists(PK)',
+          ExpressionAttributeValues: { ':minus': -micros, ':cost': micros },
+        }),
+      );
+    } catch (err) {
+      if (!isConditionFailed(err)) throw err;
+    }
   }
 
   /**
@@ -197,6 +249,7 @@ export class UsageRepo {
       const r = found.item;
       const old = { promptTokens: r.promptTokens as number, completionTokens: r.completionTokens as number };
       const same = old.promptTokens === report.promptTokens && old.completionTokens === report.completionTokens;
+      if (r.network === true) return { status: 'network', record: r };
       if (r.usageReported === true && same) return { status: 'unchanged', record: r };
       if (r.usageReported === true && r.reportedAt === undefined) return { status: 'machine_reported', record: r };
 
@@ -235,7 +288,7 @@ export class UsageRepo {
                   },
                 },
               },
-              ...this.rollups(accountId, machineId, Date.parse(r.startedAt as string), delta).map((Update) => ({ Update })),
+              ...this.rollups(accountId, accountId, machineId, Date.parse(r.startedAt as string), delta).map((Update) => ({ Update })),
               { Update: this.machines.tokenCorrection(machineId, tokens, billable) },
             ],
           }),
@@ -259,8 +312,18 @@ export class UsageRepo {
     }
   }
 
-  /** The rollup updates that count a request: machine by hour and by day, account by day. */
-  private rollups(accountId: string, machineId: string, startedAt: number, counters: Partial<Record<Counter, number>>) {
+  /**
+   * The rollup updates that count a request: machine by hour and by day,
+   * account by day. accountId is the caller's; machineAccountId the
+   * machine owner's, another account for a network request.
+   */
+  private rollups(
+    accountId: string,
+    machineAccountId: string,
+    machineId: string,
+    startedAt: number,
+    counters: Partial<Record<Counter, number>>,
+  ) {
     const names = Object.keys(counters) as Counter[];
     const update = (pkValue: string, g: Granularity, period: string, expiresAt?: number) => {
       const forMachine = pkValue.startsWith('MACHINE#');
@@ -279,7 +342,7 @@ export class UsageRepo {
           ':type': 'usage',
           ':g': g,
           ':p': period,
-          ':acct': accountId,
+          ':acct': forMachine ? machineAccountId : accountId,
           ...(forMachine ? { ':mid': machineId } : {}),
           ...(expiresAt ? { ':exp': expiresAt } : {}),
           ...Object.fromEntries(names.map((c) => [`:${c}`, counters[c]])),
@@ -344,7 +407,7 @@ export class UsageRepo {
         ExclusiveStartKey: valid ? { PK: cursor.PK, SK: cursor.SK } : undefined,
       }),
     );
-    return { records: (out.Items ?? []).map(requestView), next: out.LastEvaluatedKey };
+    return { records: (out.Items ?? []).map((i) => requestView(i, 'machineOwner')), next: out.LastEvaluatedKey };
   }
 }
 
@@ -361,10 +424,23 @@ function nonBillable(t: { promptTokens: number; completionTokens: number }) {
  * A request record as the API returns it: without the table's own
  * attributes. Records from before source and billable existed were requests
  * from programs, and billable.
+ *
+ * A network request is seen by two accounts, and neither learns who the
+ * other is: the caller does not see which machine served it, and the
+ * machine's owner does not see which account or API key sent it.
  */
-export function requestView(item: Record<string, unknown>): Record<string, unknown> {
-  const { PK: _pk, SK: _sk, type: _t, expiresAt: _e, ...rest } = item;
-  return { ...rest, source: rest.source ?? 'api', billable: rest.billable ?? true };
+export function requestView(item: Record<string, unknown>, viewer: 'caller' | 'machineOwner' = 'caller'): Record<string, unknown> {
+  const { PK: _pk, SK: _sk, type: _t, expiresAt: _e, ownerAccountId: _o, ...rest } = item;
+  const view: Record<string, unknown> = { ...rest, source: rest.source ?? 'api', billable: rest.billable ?? true };
+  if (rest.network === true) {
+    if (viewer === 'machineOwner') {
+      delete view.accountId;
+      delete view.apiKeyId;
+    } else {
+      delete view.machineId;
+    }
+  }
+  return view;
 }
 
 export function sumBuckets(buckets: UsageBucket[]): Omit<UsageBucket, 'period'> {

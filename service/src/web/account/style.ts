@@ -223,7 +223,7 @@ select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px
 .signed + main { padding-top: 3.5rem; }
 .signed + main.wide { padding-top: 2.75rem; }
 
-/* The machines, playground, API keys and earnings pages: wider, for their lists, tables, chart and conversation. */
+/* The machines, playground, API keys, earnings and billing pages: wider, for their lists, tables, chart and conversation. */
 main.wide { max-width: 54rem; padding-top: 8vh; }
 [tabindex="-1"]:focus { outline: none; }
 .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; margin: 0 0 1rem; }
@@ -451,6 +451,40 @@ textarea[aria-invalid="true"] { border-color: var(--red); }
 #files-error p { margin: 0; }
 .turn .files { justify-self: start; max-width: 100%; }
 .chat.dropping { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
+/* A machine's network switch: a track whose knob slides over when it is on, then what that means. */
+.serve { display: flex; flex-wrap: wrap; gap: 0.35rem 0.85rem; align-items: center; margin: 0.95rem 0 0; padding: 0.85rem 0 0; border-top: 1px solid var(--line); }
+.switch { display: inline-flex; flex: none; gap: 0.6rem; align-items: center; padding: 0; color: var(--text); background: none; border: 0; font-size: 14px; font-weight: 500; }
+.switch .track { position: relative; flex: none; width: 2.15rem; height: 1.25rem; background: var(--edge); border-radius: 999px; transition: background 0.15s; }
+.switch .track::after { content: ""; position: absolute; top: 0.15rem; left: 0.15rem; width: 0.95rem; height: 0.95rem; background: #fff; border-radius: 50%; box-shadow: 0 1px 2px rgb(0 0 0 / 0.25); transition: transform 0.15s; }
+.switch[aria-checked="true"] .track { background: var(--accent); }
+.switch[aria-checked="true"] .track::after { transform: translateX(0.9rem); }
+.switch:focus-visible { outline: none; }
+.switch:focus-visible .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+.serve-hint { flex: 1 1 18rem; margin: 0; color: var(--faint); font-size: 13px; }
+@media (forced-colors: active) {
+  .switch .track { border: 1px solid CanvasText; }
+  .switch .track::after { background: CanvasText; }
+  .switch[aria-checked="true"] .track { background: Highlight; }
+}
+
+/* The billing page: amounts as a row of choices, the two ways to pay, and the rules. */
+.amounts { display: flex; flex-wrap: wrap; gap: 0.5rem; min-width: 0; margin: 0; padding: 0; border: 0; }
+.amount { position: relative; }
+.amount input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.amount span { display: inline-block; min-width: 4.75rem; padding: 0.5rem 0.9rem; text-align: center; background: var(--field); border: 1px solid var(--edge); border-radius: 8px; font-size: 14.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.amount input:hover + span { border-color: var(--faint); }
+.amount input:checked + span { color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--field)); border-color: var(--accent); }
+.amount input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+#other-field input { max-width: 12rem; }
+.pay .primary, .pay .secondary { margin: 0; padding: 0.62rem 1.05rem; font-size: 14.5px; }
+.rules { margin: 0 0 1.25rem; padding-left: 1.2rem; color: var(--muted); font-size: 14.5px; }
+.rules li { margin: 0 0 0.5rem; }
+.rules strong { color: var(--text); font-weight: 600; }
+.card > .hint { margin: 0.75rem 0 0; }
+.more { margin: 0.75rem 0 0; }
+.more:has(> [hidden]) { display: none; }
+td .finish { margin-left: 0.35rem; font-size: 13px; white-space: nowrap; }
+.notice.ok { background: color-mix(in srgb, var(--green) 8%, transparent); border-color: color-mix(in srgb, var(--green) 30%, transparent); }
 @media (max-width: 760px) {
   .playground { grid-template-columns: minmax(0, 1fr); }
 }
@@ -467,7 +501,7 @@ textarea[aria-invalid="true"] { border-color: var(--red); }
   .tile .tile-value { font-size: 1.35rem; }
   .col[aria-pressed="true"] .cap { display: none; }
 }
-/* Phones: tighter tabs, so all five fit on one row. */
+/* Phones: tighter tabs, so more of the six fit on one row; the rest scroll. */
 @media (max-width: 420px) {
   .nav a { padding: 0.4rem 0.3rem; font-size: 13px; }
 }

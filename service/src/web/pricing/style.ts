@@ -40,12 +40,15 @@ export const PRICING_CSS = `
 .price-end { text-align: center; }
 .price-end .lede { margin: 0 auto 28px; }
 .price-end .cta { justify-content: center; }
+/* Four facts: two by two, not three and one left over. */
+#details .facts-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
 @media (max-width: 1040px) {
   .tiers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 960px) {
   .price-tiers { padding-bottom: 72px; }
+  #details .facts-list { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 560px) {
   .price-hero { padding: 48px 0 28px; }

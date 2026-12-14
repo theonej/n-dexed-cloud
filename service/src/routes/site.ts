@@ -52,7 +52,7 @@ export function siteRoutes(app: FastifyInstance, config: Config, info: object, n
       body: installScript(config.apiUrl ?? config.publicUrl ?? `http://localhost:${config.port}`),
       cache: 'public, max-age=300',
     },
-    '/pricing': html(renderPricingPage({ siteCss: css.href, css: pricingCss.href, year })),
+    '/pricing': html(renderPricingPage({ siteCss: css.href, css: pricingCss.href, year, payments: { card: config.stripe !== null, bitcoin: config.btcpay !== null } })),
     '/private-ai': html(renderPrivateAiPage({ siteCss: css.href, css: privateAiCss.href, js: privateAiJs.href, year })),
     '/terms': html(renderTermsPage({ siteCss: css.href, css: termsCss.href, year, recordDays: config.usageRecordTtlDays })),
   });

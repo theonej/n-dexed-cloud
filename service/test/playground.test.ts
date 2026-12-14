@@ -554,6 +554,9 @@ describe('non-billable usage', () => {
     nonBillablePromptTokens: nonBillable[0],
     nonBillableCompletionTokens: nonBillable[1],
     nonBillableTokens: nonBillable[0] + nonBillable[1],
+    networkRequests: 0,
+    networkTokens: 0,
+    costMicros: 0,
   });
 
   it('earns nothing: earnings count only the billable part of each day', () => {

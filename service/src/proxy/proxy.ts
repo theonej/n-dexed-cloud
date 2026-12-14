@@ -1,13 +1,17 @@
 // The OpenAI-compatible inference endpoints. Each request is handed to an
-// idle machine of the caller's account, streamed back as it is generated,
-// and its token usage recorded against that machine.
+// idle machine, streamed back as it is generated, and its token usage
+// recorded against that machine.
 //
-//   1. Lease an idle machine serving the requested model (scheduler.ts).
+//   1. Lease an idle machine serving the requested model or size
+//      (scheduler.ts): one of the caller's own, free of charge; or, when
+//      none of theirs can answer, another account's machine that serves the
+//      network, paid from the caller's prepaid credit.
 //   2. Forward the request. For streams, ask the machine for usage figures.
 //   3. If the machine cannot be reached, or is busy with requests from
 //      elsewhere, release it and try another; nothing has reached the client
 //      yet, so this is safe.
-//   4. Relay the response, release the machine, record usage.
+//   4. Relay the response, release the machine, record usage and, for the
+//      network, what it cost.
 //
 // The playground (playground/playground.ts) sends its requests through
 // forwardOnce, to one machine its owner picked: recorded the same way, but
@@ -17,13 +21,17 @@ import type { IncomingMessage } from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import type { FastifyBaseLogger, FastifyReply, FastifyRequest } from 'fastify';
 import type { Config } from '../config.js';
+import type { AccountRepo } from '../db/accounts.js';
 import type { UsageEvent, UsageSource } from '../db/usage.js';
 import type { ModelListView } from '../docs/schemas.js';
 import { ApiError, badGateway, badRequest, unavailable } from '../errors.js';
 import type { HealthChecker } from '../health/checker.js';
+import type { NetworkPool } from '../network/pool.js';
+import { type ModelSelector, describeSelector, parseSelector, servedModel, tierOfParameters } from '../network/routing.js';
+import { type Tier, dollars, requestCost } from '../pricing/rates.js';
 import { type Target, type UpstreamClient, UpstreamError, isNoConnection, readBody } from '../upstream/client.js';
 import type { UsageRecorder } from './recorder.js';
-import { type Lease, NO_OTHER_MACHINE, type Scheduler } from './scheduler.js';
+import { type Lease, NO_NETWORK_MACHINE, NO_OTHER_MACHINE, type Scheduler } from './scheduler.js';
 import { SseUsageTap, type TokenUsage, parseUsage } from './sse.js';
 
 export type Route = 'chat.completions' | 'completions';
@@ -39,7 +47,26 @@ export interface ProxyDeps {
   upstream: UpstreamClient;
   health: HealthChecker;
   recorder: UsageRecorder;
+  accounts: AccountRepo;
+  network: NetworkPool;
   log: FastifyBaseLogger;
+}
+
+/** Why none of the caller's own machines could take a request, when the network may. */
+const FALLS_TO_NETWORK = new Set(['no_machines', 'model_not_found', 'no_machine_online']);
+/** For a network request the machine sent no usage for: its prompt counted as one token per this many bytes. */
+const BYTES_PER_ESTIMATED_TOKEN = 4;
+
+/** 402: the caller has no credit for the network. */
+function noCredit(config: Config, balanceMicros: number, s: ModelSelector): ApiError {
+  const balance = balanceMicros <= 0 ? '$0.00' : dollars(balanceMicros);
+  const where = `${config.publicUrl ?? ''}/billing`;
+  return new ApiError(
+    402,
+    'billing_error',
+    `none of your machines serves ${describeSelector(s)}, and machines on the network do, but your credit is ${balance}: add credit at ${where} to use them`,
+    'insufficient_credit',
+  );
 }
 
 export type Attempt = { done: true } | { done: false; error: string; busy: boolean; noConnection?: boolean };
@@ -51,7 +78,7 @@ export async function proxyCompletion(deps: ProxyDeps, route: Route, req: Fastif
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw badRequest('the request body must be a JSON object');
 
   const payload: Record<string, unknown> = { ...(body as Record<string, unknown>) };
-  const model = typeof payload.model === 'string' && payload.model !== '' && payload.model !== 'auto' ? payload.model : undefined;
+  const selector = parseSelector(payload.model);
   const stream = payload.stream === true;
   let clientWantsUsage = false;
   if (stream) {
@@ -80,6 +107,7 @@ export async function proxyCompletion(deps: ProxyDeps, route: Route, req: Fastif
     clientSignal: client.signal,
     started,
     reportFailures: true,
+    selector,
     base: {
       requestId: req.id,
       accountId: principal.accountId,
@@ -99,25 +127,76 @@ export async function proxyCompletion(deps: ProxyDeps, route: Route, req: Fastif
     last?.busy
       ? unavailable('every machine that can take this request is busy; try again shortly', 'machines_busy', 5)
       : badGateway(`no machine could complete the request; last error: ${last?.error}`, 'machine_failed');
+  // The first lease decides: the caller's own machines, or the network's.
+  // Retries stay on the same side.
+  let side: 'own' | 'network' | undefined;
+  const acquire = async (): Promise<Lease> => {
+    const opts = { deadline: started + config.queueTimeoutMs, signal: client.signal, exclude };
+    if (side === 'own') return scheduler.acquire(principal.accountId, selector, opts);
+    if (side === 'network') return scheduler.acquireNetwork(deps.network, principal.accountId, selector, opts);
+    try {
+      const lease = await scheduler.acquire(principal.accountId, selector, opts);
+      side = 'own';
+      return lease;
+    } catch (err) {
+      if (!(err instanceof ApiError) || !FALLS_TO_NETWORK.has(err.code ?? '') || selector.kind === 'any') throw err;
+      const lease = await toNetwork(deps, principal.accountId, selector, err, opts);
+      side = 'network';
+      return lease;
+    }
+  };
+
   for (let attempt = 1; attempt <= config.maxUpstreamAttempts; attempt++) {
     let lease: Lease;
     try {
-      lease = await scheduler.acquire(principal.accountId, model, {
-        deadline: started + config.queueTimeoutMs,
-        signal: client.signal,
-        exclude,
-      });
+      lease = await acquire();
     } catch (err) {
       if (client.signal.aborted) return reply.hijack(); // nobody to answer
-      if (err instanceof ApiError && err.code === NO_OTHER_MACHINE && last) throw exhausted();
+      if (err instanceof ApiError && (err.code === NO_OTHER_MACHINE || err.code === NO_NETWORK_MACHINE) && last) throw exhausted();
       throw err;
     }
+    // A size names no model: the machine is asked for the model it answers with.
+    ctx.upstreamBody =
+      selector.kind === 'tier' && lease.serving?.id
+        ? Buffer.from(JSON.stringify({ ...payload, model: lease.serving.id }))
+        : upstreamBody;
     const result = await forward(ctx, lease);
     if (result.done) return reply;
     exclude.add(lease.machine.machineId);
     last = { error: result.error, busy: result.busy };
   }
   throw exhausted();
+}
+
+/**
+ * When none of the caller's own machines can answer (ownError says why):
+ * leases a network machine, if the network has one for the request and the
+ * caller has credit. Otherwise throws the error that helps most.
+ */
+async function toNetwork(
+  deps: ProxyDeps,
+  accountId: string,
+  s: ModelSelector,
+  ownError: ApiError,
+  opts: Parameters<Scheduler['acquire']>[2],
+): Promise<Lease> {
+  const candidates = await deps.network.candidates(accountId, s);
+  if (candidates.length === 0) {
+    // Their own machine serves it but is offline: that is the news.
+    if (ownError.code === 'no_machine_online') throw ownError;
+    const offer = await deps.network.offer(accountId);
+    const network = offer.tiers.length
+      ? `nor does any machine on the network, which serves ${offer.tiers.map((t) => t.id).join(', ')} models now (${offer.models.map((m) => m.id).join(', ')})`
+      : 'and no machine on the network takes requests now';
+    throw new ApiError(ownError.status, ownError.type, `${ownError.message}; ${network}`, ownError.code, ownError.headers);
+  }
+  const account = await deps.accounts.get(accountId);
+  const balance = account?.balanceMicros ?? 0;
+  if (balance <= 0) {
+    if (ownError.code === 'no_machine_online') throw ownError;
+    throw noCredit(deps.config, balance, s);
+  }
+  return deps.scheduler.acquireNetwork(deps.network, accountId, s, opts);
 }
 
 interface RequestContext {
@@ -132,6 +211,8 @@ interface RequestContext {
   started: number;
   /** Whether a machine that fails the request is taken out of rotation (not for the playground's tries). */
   reportFailures: boolean;
+  /** What the request's model field asked for. */
+  selector: ModelSelector;
   base: Pick<UsageEvent, 'requestId' | 'accountId' | 'apiKeyId' | 'route' | 'stream' | 'source' | 'billable' | 'startedAt'>;
 }
 
@@ -160,6 +241,7 @@ export async function forwardOnce(
       clientSignal: r.clientSignal,
       started: r.started,
       reportFailures: false,
+      selector: parseSelector(r.payload.model),
       base: {
         requestId: req.id,
         accountId: lease.machine.accountId,
@@ -180,17 +262,32 @@ async function forward(ctx: RequestContext, lease: Lease): Promise<Attempt> {
   const machine = lease.machine;
   const signal = AbortSignal.any([ctx.clientSignal, AbortSignal.timeout(deps.config.upstreamTimeoutMs)]);
   const sentAt = Date.now();
+  const network = lease.network;
   const record = (e: Omit<UsageEvent, keyof RequestContext['base'] | 'machineId' | 'durationMs'> & { usage?: TokenUsage }) => {
     const { usage, ...rest } = e;
+    let promptTokens = usage?.promptTokens ?? rest.promptTokens;
+    const completionTokens = usage?.completionTokens ?? rest.completionTokens;
+    let costMicros: number | undefined;
+    if (network) {
+      // The caller pays for what the machine did for them: an answer, whole or
+      // cut short by the caller, but not a machine's error or failure. Without
+      // usage figures, the prompt is estimated from the request's size.
+      const charged = rest.outcome === 'completed' || (rest.outcome === 'client_closed' && completionTokens > 0);
+      if (charged && !usage) promptTokens = Math.ceil(ctx.upstreamBody.length / BYTES_PER_ESTIMATED_TOKEN);
+      costMicros = charged ? Math.round(requestCost(network.tier, promptTokens, completionTokens)) : 0;
+    }
     deps.recorder.record({
       ...ctx.base,
       machineId: machine.machineId,
-      model: machine.models[0],
+      model: lease.serving?.id ?? machine.models[0],
       durationMs: Date.now() - ctx.started,
       ...rest,
-      promptTokens: usage?.promptTokens ?? rest.promptTokens,
-      completionTokens: usage?.completionTokens ?? rest.completionTokens,
+      promptTokens,
+      completionTokens,
       usageReported: usage !== undefined,
+      ...(network
+        ? { network: true as const, ownerAccountId: machine.accountId, tier: network.tier.id, costMicros: costMicros ?? 0 }
+        : {}),
     });
   };
 
@@ -252,7 +349,10 @@ async function forward(ctx: RequestContext, lease: Lease): Promise<Attempt> {
     return { done: false, error: `${machine.name}: ${error}`, busy: status === 429 || status === 503 };
   }
 
-  const headers = { 'x-ndexed-machine-id': machine.machineId, 'x-request-id': ctx.req.id };
+  // Over the network, the caller is not told whose machine answered.
+  const headers: Record<string, string> = network
+    ? { 'x-ndexed-network': 'true', 'x-ndexed-model': network.id, 'x-ndexed-tier': network.tier.id, 'x-request-id': ctx.req.id }
+    : { 'x-ndexed-machine-id': machine.machineId, 'x-request-id': ctx.req.id };
   const contentType = String(res.headers['content-type'] ?? 'application/json');
 
   if (contentType.startsWith('text/event-stream')) {
@@ -340,22 +440,37 @@ async function forward(ctx: RequestContext, lease: Lease): Promise<Attempt> {
   return { done: true };
 }
 
-/** GET /v1/models: the models the account's online machines serve. */
-export async function listModels(deps: Pick<ProxyDeps, 'scheduler'>, accountId: string): Promise<ModelListView> {
-  const machines = (await deps.scheduler.repo.listForAccount(accountId)).filter((m) => m.enabled && m.status === 'online');
-  const byModel = new Map<string, { machines: number; created: number }>();
-  for (const m of machines) {
+/**
+ * GET /v1/models: the models the account's online machines serve, and those
+ * other accounts' machines serve on the network, with each one's size.
+ */
+export async function listModels(deps: Pick<ProxyDeps, 'scheduler' | 'network'>, accountId: string): Promise<ModelListView> {
+  const [own, offer] = await Promise.all([deps.scheduler.repo.listForAccount(accountId), deps.network.offer(accountId)]);
+  type Entry = { machines: number; networkMachines: number; created: number; tier: Tier['id'] | null };
+  const byModel = new Map<string, Entry>();
+  const entry = (id: string, created: number) => {
+    const e = byModel.get(id) ?? { machines: 0, networkMachines: 0, created, tier: null };
+    e.created = Math.min(e.created, created);
+    byModel.set(id, e);
+    return e;
+  };
+  for (const m of own.filter((m) => m.enabled && m.status === 'online')) {
     for (const id of m.models) {
-      const entry = byModel.get(id) ?? { machines: 0, created: Math.floor(Date.parse(m.createdAt) / 1000) };
-      entry.machines++;
-      byModel.set(id, entry);
+      const e = entry(id, Math.floor(Date.parse(m.createdAt) / 1000));
+      e.machines++;
+      const parameters = servedModel(m, { kind: 'model', id })?.parameters;
+      if (parameters !== undefined) e.tier ??= tierOfParameters(parameters).id;
     }
+  }
+  for (const n of offer.models) {
+    const e = entry(n.id, n.created);
+    e.networkMachines = n.machines;
+    e.tier ??= n.tier.id;
   }
   return {
     object: 'list',
     data: [...byModel.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([id, e]) => ({ id, object: 'model' as const, created: e.created, owned_by: 'n-dexed' as const, machines: e.machines })),
+      .map(([id, e]) => ({ id, object: 'model' as const, owned_by: 'n-dexed' as const, ...e })),
   };
 }
-

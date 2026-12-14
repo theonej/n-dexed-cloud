@@ -289,7 +289,7 @@ describe('scheduling', () => {
     expect(models.body.data.map((m: { id: string }) => m.id)).toEqual(['llama3.2-3b', 'smollm2-360m']);
   });
 
-  it("never sends one account's requests to another account's machines", async () => {
+  it("never sends one account's requests to another account's machines that do not serve the network", async () => {
     const a = await h.signup();
     const b = await h.signup();
     const n = await node();

@@ -15,6 +15,13 @@ export interface Account {
   emailVerifiedAt?: string | undefined;
   /** A new address waiting to be confirmed. The account keeps `email` until then. */
   pendingEmail?: string | undefined;
+  /**
+   * Prepaid credit for requests to other accounts' machines, in micros
+   * (millionths of a dollar): payments add to it, requests take from it
+   * (db/payments.ts, db/usage.ts). The last request before it runs out can
+   * take it a little below zero.
+   */
+  balanceMicros?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -249,6 +256,7 @@ function toAccount(item: Record<string, unknown>): Account {
     sessionVersion: item.sessionVersion as number,
     emailVerifiedAt: item.emailVerifiedAt as string | undefined,
     pendingEmail: item.pendingEmail as string | undefined,
+    balanceMicros: (item.balanceMicros as number | undefined) ?? 0,
     createdAt: item.createdAt as string,
     updatedAt: item.updatedAt as string,
   };

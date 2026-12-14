@@ -149,6 +149,13 @@ export const UpdateInput = z
     endpoint: endpoint.optional(),
     auth: AuthInput.optional(),
     enabled: z.boolean().optional().describe('`false` takes the machine out of rotation; requests in progress finish.'),
+    serveNetwork: z
+      .boolean()
+      .optional()
+      .describe(
+        "`true`: while idle, the machine also serves other accounts' requests over the network, which they pay for. " +
+          'It serves them only models it has published a parameter count for. Off unless turned on.',
+      ),
     network: NetworkInput.nullable()
       .optional()
       .describe('Replaces the network details, and checks the machine again. `null` removes them.'),
@@ -249,6 +256,7 @@ export class MachineService {
     const remove: string[] = [];
     let generatedApiKey: string | undefined;
     if (input.name !== undefined) set.name = input.name;
+    if (input.serveNetwork !== undefined) set.serveNetwork = input.serveNetwork;
     if (input.network) set.network = storedNetwork(input.network, nowIso());
     else if (input.network === null) remove.push('network');
     if (input.endpoint !== undefined) set.endpoint = this.endpoint(input.endpoint);
@@ -403,6 +411,7 @@ export function machineView(m: Machine): MachineView {
     name: m.name,
     endpoint: m.endpoint,
     enabled: m.enabled,
+    serveNetwork: m.serveNetwork === true,
     status: m.status,
     busy: isLeased(m),
     models: m.models,

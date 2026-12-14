@@ -4,10 +4,12 @@ import type { SecretCipher } from './crypto/cipher.js';
 import { Authenticator, type Principal } from './auth/authenticator.js';
 import { RateLimiter } from './auth/rateLimit.js';
 import { SessionSigner } from './auth/sessions.js';
+import { BillingService } from './billing/service.js';
 import { AccountRepo } from './db/accounts.js';
 import { ApiKeyRepo } from './db/apiKeys.js';
 import type { Db } from './db/client.js';
 import { MachineRepo } from './db/machines.js';
+import { PaymentRepo } from './db/payments.js';
 import { StatsRepo } from './db/stats.js';
 import { TokenRepo } from './db/tokens.js';
 import { UsageRepo } from './db/usage.js';
@@ -15,6 +17,7 @@ import { type Mailer, Outbox } from './email/mailer.js';
 import { HealthChecker } from './health/checker.js';
 import { MachineService } from './machines/service.js';
 import { NetworkModels } from './network/models.js';
+import { NetworkPool } from './network/pool.js';
 import { PLAYGROUND_REQUESTS_PER_MINUTE } from './playground/playground.js';
 import { CONTACTS_PER_HOUR_PER_IP } from './routes/contact.js';
 import { UsageRecorder } from './proxy/recorder.js';
@@ -31,6 +34,8 @@ export const LOGIN_ATTEMPTS_PER_EMAIL = { limit: 10, windowMs: 15 * 60_000 };
 export const PASSWORD_RESETS_PER_EMAIL = { limit: 3, windowMs: 60 * 60_000 };
 /** Verification emails one account can ask for again. */
 export const VERIFICATION_EMAILS_PER_ACCOUNT = { limit: 5, windowMs: 60 * 60_000 };
+/** Checkouts one account can start, so nobody fills a provider with abandoned ones. */
+export const CHECKOUTS_PER_ACCOUNT = { limit: 20, windowMs: 60 * 60_000 };
 
 /** Everything the routes need, wired once per process. */
 export interface Services {
@@ -41,6 +46,11 @@ export interface Services {
   machines: MachineRepo;
   usage: UsageRepo;
   tokens: TokenRepo;
+  payments: PaymentRepo;
+  /** Prepaid credit: checkouts with Stripe and BTCPay Server, and their webhooks. */
+  billing: BillingService;
+  /** Other accounts' machines that serve the network, for requests the caller's own machines cannot answer. */
+  networkPool: NetworkPool;
   outbox: Outbox;
   /** Absolute links for emails, built from config.publicUrl. */
   links: { verifyEmail(token: string): string; resetPassword(token?: string): string };
@@ -74,6 +84,8 @@ export interface Services {
     playground: RateLimiter;
     /** Messages from the form on the page for companies, per IP. */
     contact: RateLimiter;
+    /** Checkouts for credit, per account. */
+    checkout: RateLimiter;
   };
   state: { draining: boolean };
   log: FastifyBaseLogger;
@@ -95,12 +107,19 @@ export function createServices(
   const machines = new MachineRepo(db);
   const usage = new UsageRepo(db, machines, config.usageRecordTtlDays);
   const tokens = new TokenRepo(db);
+  const payments = new PaymentRepo(db);
   const outbox = new Outbox(mailer, log);
   const publicUrl = config.publicUrl ?? `http://localhost:${config.port}`;
   const links = {
     verifyEmail: (token: string) => `${publicUrl}/verify-email#${token}`,
     resetPassword: (token?: string) => `${publicUrl}/reset-password${token ? `#${token}` : ''}`,
   };
+  const billing = new BillingService(
+    payments,
+    { stripe: config.stripe, btcpay: config.btcpay },
+    { payment: (id, cancelled) => `${publicUrl}/billing?payment=${id}${cancelled ? '&cancelled=1' : ''}` },
+    log,
+  );
   const sessions = new SessionSigner(config.jwtSecret, config.sessionTtlSeconds);
   const authn = new Authenticator(accounts, apiKeys, sessions, (err) => log.warn({ err }, 'api key touch failed'));
   const upstream = new UpstreamClient(cipher, {
@@ -130,6 +149,7 @@ export function createServices(
     verificationEmails: new RateLimiter(VERIFICATION_EMAILS_PER_ACCOUNT.limit, VERIFICATION_EMAILS_PER_ACCOUNT.windowMs),
     playground: new RateLimiter(PLAYGROUND_REQUESTS_PER_MINUTE, 60_000),
     contact: new RateLimiter(CONTACTS_PER_HOUR_PER_IP, 60 * 60_000),
+    checkout: new RateLimiter(CHECKOUTS_PER_ACCOUNT.limit, CHECKOUTS_PER_ACCOUNT.windowMs),
   };
   return {
     config,
@@ -139,6 +159,9 @@ export function createServices(
     machines,
     usage,
     tokens,
+    payments,
+    billing,
+    networkPool: new NetworkPool(machines),
     outbox,
     links,
     sessions,

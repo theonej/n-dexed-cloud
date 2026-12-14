@@ -81,6 +81,11 @@ export interface Machine {
   status: MachineStatus;
   /** Owner's switch: a disabled machine receives no requests and no health checks. */
   enabled: boolean;
+  /**
+   * Owner's switch, off unless turned on: the machine also takes requests
+   * from other accounts on the network, which pay for them, while it is idle.
+   */
+  serveNetwork?: boolean;
   /** Models the machine reported at its last successful health check. */
   models: string[];
   /** The models the machine last published, replaced as a whole each time. */
@@ -117,7 +122,7 @@ export interface Machine {
 }
 
 const MACHINE_ATTRS = [
-  'machineId', 'accountId', 'name', 'endpoint', 'auth', 'encryptedSecret', 'credentialVersion', 'status', 'enabled',
+  'machineId', 'accountId', 'name', 'endpoint', 'auth', 'encryptedSecret', 'credentialVersion', 'status', 'enabled', 'serveNetwork',
   'models', 'publishedModels', 'modelsPublishedAt', 'lastCheckedAt', 'lastOnlineAt', 'lastError',
   'lastErrorNoConnection', 'consecutiveFailures', 'network', 'leaseId', 'leaseExpiresAt',
   'lastLeasedAt', 'totalRequests', 'totalPromptTokens', 'totalCompletionTokens', 'totalTokens', 'lastUsedAt',
@@ -244,15 +249,17 @@ export class MachineRepo {
    * safe across every task of the service: of any number of concurrent
    * callers, at most one gets the machine. Returns null if it is taken.
    * A paused machine is refused unless evenIfPaused (the playground, where
-   * its owner picks it).
+   * its owner picks it). For a request from another account (network), the
+   * machine must also serve the network.
    */
   async acquireLease(
     machineId: string,
     leaseId: string,
     ttlMs: number,
     now = Date.now(),
-    opts: { evenIfPaused?: boolean } = {},
+    opts: { evenIfPaused?: boolean; network?: boolean } = {},
   ): Promise<Machine | null> {
+    const needsTrue = !opts.evenIfPaused || opts.network;
     try {
       const out = await this.db.doc.send(
         new UpdateCommand({
@@ -262,6 +269,7 @@ export class MachineRepo {
           ConditionExpression:
             '#st = :online' +
             (opts.evenIfPaused ? '' : ' AND enabled = :true') +
+            (opts.network ? ' AND serveNetwork = :true' : '') +
             ' AND (attribute_not_exists(leaseExpiresAt) OR leaseExpiresAt < :now)',
           ExpressionAttributeNames: { '#st': 'status' },
           ExpressionAttributeValues: {
@@ -269,7 +277,7 @@ export class MachineRepo {
             ':exp': now + ttlMs,
             ':now': now,
             ':online': 'online',
-            ...(opts.evenIfPaused ? {} : { ':true': true }),
+            ...(needsTrue ? { ':true': true } : {}),
           },
           ReturnValues: 'ALL_NEW',
         }),

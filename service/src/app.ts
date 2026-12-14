@@ -7,6 +7,7 @@ import { buildOpenApiDocument } from './docs/openapi.js';
 import { ApiError, errorBody } from './errors.js';
 import { accountRoutes } from './routes/account.js';
 import { accountPageRoutes } from './routes/accountPages.js';
+import { billingRoutes } from './routes/billing.js';
 import { docsRoutes } from './routes/docs.js';
 import { contactRoutes } from './routes/contact.js';
 import { downloadRoutes } from './routes/downloads.js';
@@ -120,6 +121,7 @@ export function buildApp(opts: BuildOptions) {
       inference: ['POST /v1/chat/completions', 'POST /v1/completions', 'GET /v1/models'],
       playground: ['POST /v1/playground/chat/completions'],
       downloads: ['GET /v1/downloads', 'GET /v1/downloads/link', 'GET /v1/downloads/file', 'POST /v1/downloads/code'],
+      billing: ['GET /v1/billing', 'POST /v1/billing/checkout', 'GET /v1/billing/payments', 'GET /v1/billing/payments/:id'],
     },
   }, services.networkModels);
 
@@ -140,10 +142,11 @@ export function buildApp(opts: BuildOptions) {
   playgroundRoutes(app, services);
   downloadRoutes(app, services);
   contactRoutes(app, services);
+  billingRoutes(app, services);
 
   // API documentation: the page at /docs, the OpenAPI document at /docs/json and /docs/yaml.
   docsRoutes(app, buildOpenApiDocument(config));
-  // The account pages, for people: /signup, /login, /account, /machines, /playground, /api-keys, /earnings, /verify-email, /reset-password.
+  // The account pages, for people: /signup, /login, /account, /machines, /playground, /api-keys, /billing, /earnings, /verify-email, /reset-password.
   accountPageRoutes(app, config);
 
   app.addHook('onClose', async () => services.close());
