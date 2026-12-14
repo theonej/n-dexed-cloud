@@ -97,7 +97,7 @@ p { text-wrap: pretty; }
   border-bottom: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
 }
 .nav-inner { display: flex; align-items: center; gap: 36px; height: 64px; }
-.nav-links { display: flex; gap: 26px; }
+.nav-links { display: flex; gap: 22px; }
 .nav-links a, .nav-login { color: var(--muted); font-size: 14.5px; font-weight: 500; white-space: nowrap; }
 .nav-links a:hover, .nav-login:hover { color: var(--text); text-decoration: none; }
 .nav-actions { display: flex; align-items: center; gap: 18px; margin-left: auto; }
