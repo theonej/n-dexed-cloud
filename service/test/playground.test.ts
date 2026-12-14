@@ -301,17 +301,22 @@ describe('the playground', () => {
     const n = await node();
     const m = await h.registerMachine(u.token, n);
 
+    // How far the machine has got with the file, then the file, then a few words about it.
     const asked = await playground(u.token, { machine: m.id, messages: [{ role: 'user', content: 'Make it a PDF.' }] });
     expect(asked.status).toBe(200);
     const all = chunks(asked.body);
     for (const c of all) ChatCompletionChunk.parse(c);
+    const progress = all.filter((c) => c.choices[0]?.delta?.file_progress);
+    expect(progress.map((c) => c.choices[0].delta.file_progress)).toEqual(n.opts.tokens.map((_, i) => ({ format: 'pdf', tokens: i })).concat({ format: 'pdf', tokens: n.opts.tokens.length }));
     const files = all.filter((c) => c.choices[0]?.delta?.file);
     expect(files).toHaveLength(1);
-    expect(all.indexOf(files[0])).toBe(all.findIndex((c) => c.choices[0]?.finish_reason) - 1);
+    const words = all.findIndex((c) => c.choices[0]?.delta?.content);
+    expect(all.indexOf(files[0])).toBe(all.indexOf(progress.at(-1)!) + 1);
+    expect(words).toBe(all.indexOf(files[0]) + 1);
     const file = files[0].choices[0].delta.file;
-    expect(file).toMatchObject({ filename: 'Hello.pdf', mime_type: 'application/pdf', bytes: 14 });
+    expect(file).toMatchObject({ filename: 'Hello.pdf', mime_type: 'application/pdf', bytes: 14, text: 'Hello, world!' });
     expect(Buffer.from(file.file_data, 'base64').toString()).toBe('%PDF-1.4 hello');
-    expect(text(asked.body)).toBe('Hello, world!');
+    expect(text(asked.body)).toBe('Here is the PDF document "Hello.pdf".');
 
     // Not asked for, or not wanted: no file.
     for (const body of [

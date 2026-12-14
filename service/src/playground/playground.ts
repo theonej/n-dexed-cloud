@@ -17,8 +17,8 @@
 // machine reads into the prompt; their tokens count like any other prompt
 // tokens. When the last
 // message asks for a document ("make it a Word document"), the answer comes
-// as a file to download too: the request asks the machine for output_file
-// format "auto", unless it says documents: false.
+// as a file to download, with a few sentences about it: the request asks the
+// machine for output_file format "auto", unless it says documents: false.
 //
 // The request goes to the machine the person picked, paused or not, once it
 // is free: the lease keeps it from running alongside another request. It is
@@ -169,7 +169,8 @@ export const PlaygroundInput = z.strictObject({
     .optional()
     .describe(
       'Whether the answer may come as a file to download, a Word document, PDF or spreadsheet, when the last message asks for one, ' +
-        'as in "make it a PDF". The file comes in a `delta.file` chunk just before the last, as with `output_file` on `/v1/chat/completions`. ' +
+        'as in "make it a PDF". As with `output_file` on `/v1/chat/completions`, `delta.file_progress` chunks say how far the machine has got with the file, ' +
+        'which then comes in a `delta.file` chunk, and the answer\'s text is a few sentences about it. ' +
         'Defaults to true. A machine whose n-dexed makes files but is too old to tell when one is asked for answers 400, naming `output_file`: ' +
         'send false to it. Older machines ignore it.',
     ),

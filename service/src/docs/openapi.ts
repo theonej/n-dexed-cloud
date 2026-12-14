@@ -945,9 +945,10 @@ export function buildOperations(config: Config): Operation[] {
         `up to ${PLAYGROUND_MAX_FILES_PER_MESSAGE} a message, ${PLAYGROUND_MAX_FILE_BYTES >> 20} MB each for text files and ${PLAYGROUND_MAX_DOCUMENT_BYTES >> 20} MB for a PDF or spreadsheet, ` +
         `and ${PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST >> 20} MB in all. ` +
         'The machine reads them into the prompt, so their tokens count toward the context window and the prompt tokens.\n\n' +
-        'When the last message asks for a document, as in "make it a Word document", the answer comes as a file to download too: ' +
-        'the machine gets `output_file` with format `auto` (see `/v1/chat/completions`), and the file comes in a `delta.file` chunk ' +
-        'just before the last. Send `documents: false` to leave that out.',
+        'When the last message asks for a document, as in "make it a Word document", the answer comes as a file to download: ' +
+        'the machine gets `output_file` with format `auto` (see `/v1/chat/completions`). While it writes the file, `delta.file_progress` chunks ' +
+        'say how far it has got; the file comes in a `delta.file` chunk, and the answer\'s text is a few sentences about it. ' +
+        'Send the file\'s `text` back as the assistant\'s message, so the model has the document to change. Send `documents: false` to leave all that out.',
       auth: 'session',
       body: {
         schema: PlaygroundInput,

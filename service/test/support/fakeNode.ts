@@ -188,22 +188,32 @@ export class FakeNode {
       const object = chat ? 'chat.completion.chunk' : 'text_completion';
       const send = (v: unknown) => res.write(`data: ${JSON.stringify(v)}\n\n`);
       if (chat) send({ ...head, object, choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] });
-      for (const t of tokens) {
-        if (gone) return void this.aborted++;
+      // A PDF, when the last message asks for one. As n-dexed does, the tokens
+      // are the file's text, which is not sent: chunks say how far it has got.
+      // Then come the file, in a chunk of its own, and a sentence about it.
+      const last = (body.messages as { role?: string; content?: unknown }[] | undefined)?.findLast((m) => m.role === 'user');
+      const pdfAsked = documents && typeof last?.content === 'string' && /\bpdf\b/i.test(last.content);
+      const piece = (t: string) =>
         send({
           ...head,
           object,
           choices: [chat ? { index: 0, delta: { content: t }, finish_reason: null } : { index: 0, text: t, logprobs: null, finish_reason: null }],
         });
+      const progress = (n: number) =>
+        send({ ...head, object, choices: [{ index: 0, delta: { file_progress: { format: 'pdf', tokens: n } }, finish_reason: null }] });
+      if (pdfAsked) progress(0);
+      for (const [i, t] of tokens.entries()) {
+        if (gone) return void this.aborted++;
+        if (pdfAsked) progress(i + 1);
+        else piece(t);
         await delay(this.opts.tokenDelayMs);
       }
       if (gone) return void this.aborted++;
-      // A PDF, when the last message asks for one, in a chunk of its own before the last.
-      const last = (body.messages as { role?: string; content?: unknown }[] | undefined)?.findLast((m) => m.role === 'user');
-      if (documents && typeof last?.content === 'string' && /\bpdf\b/i.test(last.content)) {
+      if (pdfAsked) {
         const pdf = Buffer.from('%PDF-1.4 hello');
-        const file = { filename: 'Hello.pdf', mime_type: 'application/pdf', bytes: pdf.length, file_data: pdf.toString('base64') };
+        const file = { filename: 'Hello.pdf', mime_type: 'application/pdf', bytes: pdf.length, file_data: pdf.toString('base64'), text: tokens.join('') };
         send({ ...head, object, choices: [{ index: 0, delta: { file }, finish_reason: null }] });
+        piece('Here is the PDF document "Hello.pdf".');
       }
       send({ ...head, object, choices: [chat ? { index: 0, delta: {}, finish_reason: 'stop' } : { index: 0, text: '', logprobs: null, finish_reason: 'stop' }] });
       const so = body.stream_options as { include_usage?: boolean } | undefined;
