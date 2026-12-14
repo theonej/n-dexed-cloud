@@ -4,10 +4,14 @@
 //   and API key management;
 //   API keys ("ndx_..."): inference, machines and usage, but not account
 //   settings or other API keys, so a leaked key cannot take over the account.
+//
+// Routers of private AI customers use a third kind, license keys ("ndr_..."),
+// which only report machines and download n-dexed: see license().
 
 import type { FastifyRequest } from 'fastify';
 import type { Account, AccountRepo } from '../db/accounts.js';
 import { API_KEY_PREFIX, type ApiKey, type ApiKeyRepo } from '../db/apiKeys.js';
+import { type Customer, type CustomerRepo, LICENSE_KEY_PREFIX } from '../db/customers.js';
 import { forbidden, unauthorized } from '../errors.js';
 import { sha256Hex } from '../util.js';
 import type { SessionSigner } from './sessions.js';
@@ -35,6 +39,7 @@ export class Authenticator {
   constructor(
     private readonly accounts: AccountRepo,
     private readonly apiKeys: ApiKeyRepo,
+    private readonly customers: CustomerRepo,
     private readonly sessions: SessionSigner,
     private readonly onError: (err: unknown) => void,
   ) {}
@@ -43,6 +48,9 @@ export class Authenticator {
     const token = bearer(req.headers.authorization);
     if (!token) throw unauthorized('send a session token or API key as "Authorization: Bearer <token>"');
 
+    if (token.startsWith(LICENSE_KEY_PREFIX)) {
+      throw forbidden('a license key can only report machines and download n-dexed; this endpoint needs a session token or API key');
+    }
     if (token.startsWith(API_KEY_PREFIX)) {
       if (!opts.allowApiKey) throw forbidden('this endpoint needs a session token from /v1/auth/login, not an API key');
       const key = await this.verifyApiKey(token);
@@ -57,6 +65,22 @@ export class Authenticator {
       throw unauthorized('session is no longer valid; log in again');
     }
     return { kind: 'session', accountId: account.accountId, account };
+  }
+
+  /**
+   * The customer whose license key the request carries. Suspended customers
+   * are refused. Not cached: routers report hourly, and a suspension or a
+   * new key works at once.
+   */
+  async license(req: FastifyRequest): Promise<Customer> {
+    const token = bearer(req.headers.authorization);
+    if (!token || !token.startsWith(LICENSE_KEY_PREFIX)) {
+      throw unauthorized('send the license key n-dexed gave you as "Authorization: Bearer ndr_..."');
+    }
+    const customer = await this.customers.findByLicense(token);
+    if (!customer) throw unauthorized('invalid license key');
+    if (customer.status !== 'active') throw forbidden('this license key is suspended: contact n-dexed', 'license_suspended');
+    return customer;
   }
 
   /** Drops a key from this task's cache (the deleting task calls this). */
@@ -94,6 +118,11 @@ export class Authenticator {
     if (this.lastTouched.size > API_KEY_CACHE_MAX) this.lastTouched.clear();
     this.apiKeys.touch(hash).catch(this.onError);
   }
+}
+
+/** True when the request carries a license key rather than a session token or API key. */
+export function hasLicenseKey(req: FastifyRequest): boolean {
+  return bearer(req.headers.authorization)?.startsWith(LICENSE_KEY_PREFIX) ?? false;
 }
 
 function bearer(header: string | undefined): string | null {

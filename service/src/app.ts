@@ -17,6 +17,7 @@ import { inferenceRoutes } from './routes/inference.js';
 import { machineRoutes } from './routes/machines.js';
 import { playgroundRoutes } from './routes/playground.js';
 import type { ReleaseStore } from './releases/store.js';
+import { routerReportRoutes } from './routes/routerReports.js';
 import { siteRoutes } from './routes/site.js';
 import { type Services, createServices } from './services.js';
 import { newId } from './util.js';
@@ -123,6 +124,7 @@ export function buildApp(opts: BuildOptions) {
       playground: ['POST /v1/playground/chat/completions'],
       downloads: ['GET /v1/downloads', 'GET /v1/downloads/link', 'GET /v1/downloads/file', 'POST /v1/downloads/code'],
       billing: ['GET /v1/billing', 'POST /v1/billing/checkout', 'GET /v1/billing/payments', 'GET /v1/billing/payments/:id'],
+      routers: ['POST /v1/router/report'],
     },
   }, services.networkModels);
 
@@ -144,11 +146,12 @@ export function buildApp(opts: BuildOptions) {
   downloadRoutes(app, services);
   contactRoutes(app, services);
   billingRoutes(app, services);
+  routerReportRoutes(app, services);
   adminRoutes(app, services);
 
   // API documentation: the page at /docs, the OpenAPI document at /docs/json and /docs/yaml.
   docsRoutes(app, buildOpenApiDocument(config));
-  // The account pages, for people: /signup, /login, /account, /machines, /playground, /api-keys, /billing, /earnings, /admin, /verify-email, /reset-password.
+  // The account pages, for people: /signup, /login, /account, /machines, /playground, /api-keys, /billing, /earnings, /admin, /customers, /verify-email, /reset-password.
   accountPageRoutes(app, config);
 
   app.addHook('onClose', async () => services.close());

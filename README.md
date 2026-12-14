@@ -131,9 +131,11 @@ The session is kept for the browser tab, so the docs page's Try it works too. Th
 
 Emails are sent with Amazon SES from `EMAIL_FROM`, and their links point to `PUBLIC_URL` ([service/src/email/](service/src/email/)).
 
+**Private AI customers** are companies that run the n-dexed router (`n-dexed router`, in the n-dexed repository) on their own network, as `/private-ai` describes ([service/src/db/customers.ts](service/src/db/customers.ts)). The administrators, the accounts whose verified address is in `ADMIN_EMAILS`, add them on **`/customers`**, which makes each one a license key (`ndr_…`, shown once, stored as its SHA-256). The company enters the key in its router's settings. With it, the router reports how many machines are enrolled, hourly and a few seconds after machines join or leave (`POST /v1/router/report`, nothing else about the network), and downloads n-dexed for its machines. A customer can run several routers; its machine count is the sum of the latest reports of those that reported in the last 24 hours, and each UTC day keeps its peak, for billing. On `/customers` an administrator sees every customer's machines, routers and last report, and each customer's routers and daily peaks for the last 30 days. They can suspend a customer (its key is refused until it is resumed), replace its key (the old one stops working at once), or delete it. Like Admin, its tab shows only for administrators.
+
 **The daily report** emails the addresses in `REPORT_EMAIL_TO` the previous UTC day's page views and sign-ups, once a day after `REPORT_HOUR_UTC`: the day's totals, the day before, the last 7 days, and views by page. A page view is a page of the site or the account pages opened in a browser, counted by route (`/pricing`, not `/pricing?ref=x`); known bots and programs are counted apart, and nothing about the visitor is kept. Each task adds its views to the day's totals about once a minute, and counts a sign-up when it happens ([service/src/stats/](service/src/stats/)). Every task checks for a report that is due every few minutes; the one that claims the day sends it, so it goes out once however many tasks run, and a send that fails is tried again 30 minutes later. Counting starts at the first deploy that has it, and no report covers a day before that.
 
-Send a session token or an API key as `Authorization: Bearer <token>`. Errors use OpenAI's shape: `{"error": {"message", "type", "code"}}`.
+Send a session token, an API key or (for routers) a license key as `Authorization: Bearer <token>`. Errors use OpenAI's shape: `{"error": {"message", "type", "code"}}`.
 
 | Endpoint | Auth | |
 | --- | --- | --- |
@@ -170,6 +172,10 @@ Send a session token or an API key as `Authorization: Bearer <token>`. Errors us
 | `POST /v1/billing/webhooks/stripe`, `POST /v1/billing/webhooks/btcpay` | signature | Payment events from Stripe and from BTCPay Server. |
 | `GET /v1/admin/machines?includeRemoved=true\|false` | session, administrators only | Every machine of every account, newest first, each with its `owner` (`id`, `email`, `name`); removed ones only with `includeRemoved=true`. Anyone but an administrator gets `403 admin_only`, and an API key never works. |
 | `POST /v1/playground/chat/completions` | session | For `/playground`: `{machine, messages, max_tokens?, temperature?}`, with text files as `file` content parts, streamed back from that machine (paused or not) as server-sent events. Recorded as usage with `billable: false`; left out of earnings. 20 a minute. |
+| `POST /v1/router/report` | license key | `{router_id, machines}` from an n-dexed router → `{routerId, machines, customerMachines}`. `403` if the customer is suspended; `409` past 100 routers per key. |
+| `GET\|POST /v1/admin/customers` | session, administrators only | List customers with their machines and the totals; or add one, `{name, contactEmail?, notes?}` → `{customer, licenseKey}`. The key is shown only once. |
+| `GET\|PATCH\|DELETE /v1/admin/customers/:id` | session, administrators only | A customer with its routers and the last 30 days' peaks; change `{name?, contactEmail?, notes?, status?: "active"\|"suspended"}`; or delete it with its key and history. |
+| `POST /v1/admin/customers/:id/license` | session, administrators only | A new license key, shown once. The old one stops working at once. |
 | `GET /v1/downloads` | either | Every published version of n-dexed, newest first, with each file's platform, size and (for the latest) SHA-256, and which version is latest. `503` if the server has no binaries bucket. |
 | `GET /v1/downloads/link?platform=darwin-arm64[&version=]` or `?path=` | either | A short-lived download link for one binary (the latest version unless `version` is given), or for any listed file by its `path`. `404` if there is no such release or file. |
 | `POST /v1/downloads/code` | either | `{code, expiresAt, command}`: a download code, and the command that runs the install script with it. |
@@ -177,7 +183,7 @@ Send a session token or an API key as `Authorization: Bearer <token>`. Errors us
 | `GET /` | none | The website for a browser; otherwise the service's name and its main links, as JSON. |
 | `GET /healthz` | none | Load balancer check. Does not touch DynamoDB. |
 | `GET /docs`, `GET /docs/json`, `GET /docs/yaml` | none | API reference page and the OpenAPI 3.1 document. |
-| `GET /signup`, `/login`, `/account`, `/machines`, `/playground`, `/api-keys`, `/earnings`, `/billing`, `/admin`, `/verify-email`, `/reset-password` | none | Account pages. |
+| `GET /signup`, `/login`, `/account`, `/machines`, `/playground`, `/api-keys`, `/earnings`, `/billing`, `/admin`, `/customers`, `/verify-email`, `/reset-password` | none | Account pages. |
 | `GET /downloads` | none | Download page. The downloads themselves need a sign-in. |
 | `GET /install.sh` | none | The install script for macOS and Linux, as plain text. Downloading with it needs a download code. |
 | `GET /pricing` | none | Pricing page. |
@@ -237,7 +243,7 @@ The sender's domain must be verified in SES. While the SES account is in the san
 | `sesConfigurationSet` | none | SES configuration set to send with, for bounce and complaint events. |
 | `reportEmailTo` | none | Addresses, separated by commas, that get the daily report of page views and sign-ups. Without it, no report is sent. |
 | `reportHourUtc` | 13 | The hour (UTC, 0–23) after which the previous day's report is sent. |
-| `adminEmails` | none | Addresses, separated by commas, of the accounts that administer the service: signed in with one, once it is verified, `/admin` lists every machine. Without it, nobody can open it. |
+| `adminEmails` | none | Addresses, separated by commas, of the accounts that administer the service: signed in with one, once it is verified, `/admin` lists every machine and `/customers` manages private AI customers. Without it, nobody can open them. |
 | `certificateArn` | none | An existing ACM certificate for HTTPS, instead of the one `domainName` creates. Without either, the API is plain HTTP (testing only). |
 | `binariesBucket` | `n-dexed-binaries` | The S3 bucket of n-dexed binaries offered for download. The task may only list it and read from it. `none` turns downloads off. |
 | `binariesRegion` | the stack's region | Region of that bucket. |
@@ -318,7 +324,7 @@ The service reads its configuration from the environment ([service/src/config.ts
 | `SES_REGION`, `SES_CONFIGURATION_SET` | `AWS_REGION`, none | |
 | `REPORT_EMAIL_TO` | none | Addresses, separated by commas, that get the daily report. Without it, no report is sent. |
 | `REPORT_HOUR_UTC` | 13 | The hour (UTC, 0–23) after which the previous day's report is sent. |
-| `ADMIN_EMAILS` | none | Addresses, separated by commas, of the administrators. An account is one when its address is in the list (in any case) and verified; signing up with such an address without confirming it gives nothing. Without it, `/admin` and its endpoint refuse everyone. |
+| `ADMIN_EMAILS` | none | Addresses, separated by commas, of the administrators. An account is one when its address is in the list (in any case) and verified; signing up with such an address without confirming it gives nothing. Without it, `/admin`, `/customers` and their endpoints refuse everyone. |
 | `SALES_EMAIL_TO` | sales@n-dexed.com | Where messages from the contact form on `/private-ai` are sent. |
 | `BINARIES_BUCKET`, `BINARIES_REGION` | none, `AWS_REGION` | The bucket of n-dexed binaries. Without it, downloads are off and their endpoints return `503`. |
 | `DOWNLOAD_LINK_TTL_SECONDS` | 300 | How long a download link works. |

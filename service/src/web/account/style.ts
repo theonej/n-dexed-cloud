@@ -399,6 +399,8 @@ thead th, td time, td.never { white-space: nowrap; }
 td.never { color: var(--faint); }
 td.act { text-align: right; }
 td.act .secondary { padding: 0.25rem 0.65rem; font-size: 12.5px; }
+/* The customers page: the headings of a customer's details. */
+.card h3 { margin: 1.4rem 0 0.35rem; font-size: 14px; font-weight: 600; }
 
 /* The playground: its settings beside the conversation, which reads like a chat. */
 .playground { display: grid; grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); gap: 1rem; align-items: start; }

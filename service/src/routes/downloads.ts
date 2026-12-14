@@ -1,11 +1,13 @@
 // Downloads of the n-dexed program (releases/store.ts), for people who are
-// signed in and for programs with an API key: the versions there are, and a
+// signed in, for programs with an API key, and for the routers of private AI
+// customers, with their license key: the versions there are, and a
 // short-lived link that downloads one file. Signed-in pages also get the
 // command that runs the install script (/install.sh) with a download code,
 // which lets the script download the file without credentials.
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { hasLicenseKey } from '../auth/authenticator.js';
 import { badRequest, parse, unauthorized, unavailable } from '../errors.js';
 import { PLATFORM, type ReleaseStore } from '../releases/store.js';
 import type { Services } from '../services.js';
@@ -36,7 +38,12 @@ function checkFile(q: z.output<typeof DownloadLinkQuery>) {
 }
 
 export function downloadRoutes(app: FastifyInstance, s: Services) {
-  const auth = { onRequest: async (req: FastifyRequest) => void (await s.authenticate(req, true)) };
+  /** A session token, an API key, or a license key. */
+  const signedIn = async (req: FastifyRequest) => {
+    if (hasLicenseKey(req)) await s.authenticateLicense(req);
+    else await s.authenticate(req, true);
+  };
+  const auth = { onRequest: signedIn };
   const siteUrl = s.config.publicUrl ?? `http://localhost:${s.config.port}`;
 
   const store = (): ReleaseStore => {
@@ -66,7 +73,7 @@ export function downloadRoutes(app: FastifyInstance, s: Services) {
   // the file's name, version and checksum in headers.
   app.get('/v1/downloads/file', async (req, reply) => {
     const q = parse(DownloadFileQuery, req.query);
-    if (q.code === undefined) await s.authenticate(req, true);
+    if (q.code === undefined) await signedIn(req);
     else if (!s.downloadCodes.verify(q.code)) {
       throw unauthorized('the download code is not right or has run out: copy the install command again from /downloads');
     }

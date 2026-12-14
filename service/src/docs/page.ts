@@ -143,6 +143,7 @@ export function renderDocsPage(doc: OpenAPIV3.Document, assets: { css: string; j
   const authLabel = (op: OpenAPIV3.OperationObject) => {
     const names = (op.security ?? []).flatMap((r) => Object.keys(r));
     if (!names.length) return 'No authentication';
+    if (names.includes('license')) return names.includes('apiKey') ? 'Session token, API key or license key' : 'License key';
     return names.includes('apiKey') ? 'Session token or API key' : 'Session token';
   };
 

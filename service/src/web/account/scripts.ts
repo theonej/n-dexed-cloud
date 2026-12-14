@@ -249,7 +249,8 @@ const LOGIN = `
   const next = new URLSearchParams(location.search).get("next");
   // The billing page, back from a checkout, keeps the payment it is waiting for.
   const back = /^\\/billing(\\?payment=pay_[0-9a-f]{20}(&cancelled=1)?)?$/;
-  const destination = next === "/downloads" || next === "/earnings" || next === "/admin" || back.test(next || "") ? next : "/account";
+  const destination =
+    next === "/downloads" || next === "/earnings" || next === "/admin" || next === "/customers" || back.test(next || "") ? next : "/account";
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -2757,6 +2758,349 @@ const ADMIN = `
   load();
 `;
 
+const CUSTOMERS = `
+  const token = session.get();
+  if (!token) {
+    location.replace("/login?next=/customers");
+    return;
+  }
+  function signOut() {
+    session.clear();
+    location.replace("/login");
+  }
+  $("logout").addEventListener("click", signOut);
+
+  const form = $("add");
+  const name = $("customer-name");
+  const contact = $("contact");
+  const notes = $("notes");
+  const submit = $("add-submit");
+  const addError = $("add-error");
+  const listStatus = $("list-status");
+  const detail = $("detail");
+  const statusButton = $("detail-status");
+  let customers = [];
+  let totals = { customers: 0, active: 0, routers: 0, machines: 0 };
+  let loaded = false;
+  // The id of the customer whose details show, if any, and the customer as last loaded.
+  let shown = null;
+  let current = null;
+  clearOnInput([name, contact]);
+
+  const path = (id) => "/v1/admin/customers/" + encodeURIComponent(id);
+
+  async function load() {
+    const r = await api("GET", "/v1/admin/customers", undefined, token);
+    if (r.status === 401) return signOut();
+    if (r.status === 403) {
+      session.admin(false);
+      $("loading").hidden = true;
+      $("main").hidden = true;
+      $("denied").hidden = false;
+      return;
+    }
+    if (!r.ok || !r.body) {
+      // A failed refresh keeps showing what was loaded before.
+      if (loaded) return;
+      $("loading").hidden = true;
+      $("load-error").textContent = trouble(r, "Could not load the customers");
+      return;
+    }
+    session.admin(true);
+    customers = r.body.data;
+    totals = r.body.totals;
+    loaded = true;
+    render();
+  }
+
+  function render() {
+    $("loading").hidden = true;
+    $("load-error").textContent = "";
+    $("main").hidden = false;
+    $("total-machines").textContent = count(totals.machines);
+    $("total-routers").textContent = count(totals.routers);
+    $("total-customers").textContent = count(totals.customers);
+    $("total-active").textContent = count(totals.active) + " active";
+    $("customers").replaceChildren(...customers.map(row));
+    $("customers-table").hidden = customers.length === 0;
+    $("no-customers").hidden = customers.length > 0;
+  }
+
+  function state(text, kind) {
+    return make("span", "state " + kind, text);
+  }
+  function button(text, label, onClick) {
+    const b = make("button", "secondary", text);
+    b.type = "button";
+    b.setAttribute("aria-label", label);
+    b.addEventListener("click", () => onClick(b));
+    return b;
+  }
+
+  function row(c) {
+    const tr = make("tr");
+    // The name, and below it the start of its key and its contact.
+    const th = make("th", "", c.name);
+    th.scope = "row";
+    th.append(make("code", "prefix", c.licensePrefix + "…"));
+    if (c.contactEmail) th.append(make("span", "prefix", c.contactEmail));
+    const status = make("td");
+    status.append(c.status === "active" ? state("Active", "ok") : state("Suspended", "bad"));
+    const last = make("td", c.lastReportAt ? "opt" : "opt never");
+    last.append(c.lastReportAt ? time(c.lastReportAt, ago(c.lastReportAt)) : "Never");
+    // Its details hold what can be done with it.
+    const act = make("td", "act");
+    act.append(button("Details", "Details of " + c.name, () => details(c.id, true)));
+    tr.append(th, status, make("td", "num", count(c.machines)), make("td", "num opt", count(c.routers)), last, act);
+    return tr;
+  }
+
+  /** After a change: the list, and the details when they show this customer. */
+  async function refresh(id) {
+    await load();
+    if (shown === id) await details(id, false);
+  }
+
+  async function details(id, focus) {
+    shown = id;
+    const r = await api("GET", path(id), undefined, token);
+    if (r.status === 401) return signOut();
+    // Another customer was opened meanwhile.
+    if (shown !== id) return;
+    detail.hidden = false;
+    current = r.ok && r.body ? r.body.customer : null;
+    $("detail-actions").hidden = !current;
+    if (!r.ok || !r.body) {
+      $("detail-title").textContent = "Customer";
+      $("detail-meta").textContent = "";
+      $("detail-notes").hidden = true;
+      $("routers").replaceChildren();
+      $("days").replaceChildren();
+      $("detail-error").textContent = r.status === 404 ? "This customer no longer exists." : trouble(r, "Could not load the customer");
+    } else {
+      const c = r.body.customer;
+      $("detail-error").textContent = "";
+      $("detail-title").textContent = c.name;
+      const meta = [c.status === "active" ? "Active" : "Suspended", "added " + day(c.createdAt), "key " + c.licensePrefix + "…"];
+      if (c.contactEmail) meta.unshift(c.contactEmail);
+      $("detail-meta").textContent = meta.join(" · ");
+      $("detail-notes").textContent = c.notes || "";
+      $("detail-notes").hidden = !c.notes;
+      statusButton.textContent = c.status === "active" ? "Suspend" : "Resume";
+      statusButton.className = c.status === "active" ? "secondary danger-text" : "secondary";
+
+      const routers = r.body.routers;
+      $("routers").replaceChildren(...routers.map(routerRow));
+      $("routers-table").hidden = routers.length === 0;
+      $("no-routers").hidden = routers.length > 0;
+      // Newest first.
+      const days = r.body.days.slice().reverse();
+      $("days").replaceChildren(...days.map(dayRow));
+      $("days-table").hidden = days.length === 0;
+      $("no-days").hidden = days.length > 0;
+    }
+    if (focus) $("detail-title").focus();
+  }
+
+  function routerRow(x) {
+    const tr = make("tr");
+    const th = make("th");
+    th.scope = "row";
+    th.append(make("code", "", x.id));
+    const last = make("td");
+    last.append(time(x.lastReportAt, ago(x.lastReportAt)));
+    // A router silent for a day no longer counts toward the customer's machines.
+    if (!x.counted) last.append(" (not counted)");
+    tr.append(th, make("td", "num", count(x.machines)), make("td", x.version ? "opt" : "opt never", x.version || "Unknown"), last);
+    return tr;
+  }
+
+  function dayRow(d) {
+    const tr = make("tr");
+    const th = make("th", "", new Date(d.date + "T00:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" }));
+    th.scope = "row";
+    tr.append(th, make("td", "num", count(d.machines)));
+    return tr;
+  }
+
+  statusButton.addEventListener("click", () => current && askStatus(current, statusButton));
+  $("detail-key").addEventListener("click", () => current && askReplace(current, $("detail-key")));
+  $("detail-delete").addEventListener("click", () => current && askDelete(current, $("detail-delete")));
+
+  $("detail-close").addEventListener("click", () => {
+    shown = null;
+    detail.hidden = true;
+    $("list-title").focus();
+  });
+
+  // One dialog asks before each action: its title and button change with it.
+  const parts = { text: $("confirm-text"), error: $("confirm-error"), cancel: $("confirm-cancel"), confirm: $("confirm-ok"), busyLabel: "" };
+  const ask = confirmer($("confirm-dialog"), parts, $("list-title"));
+  // Where focus goes once the dialog has closed, when not back to its button.
+  let focusAfter = null;
+  $("confirm-dialog").addEventListener("close", () => {
+    if (focusAfter) focusAfter.focus();
+    focusAfter = null;
+  });
+  function confirmWith(o, from) {
+    $("confirm-title").textContent = o.title;
+    delete parts.confirm.dataset.label;
+    parts.confirm.textContent = o.label;
+    parts.confirm.className = o.danger ? "danger" : "primary";
+    parts.busyLabel = o.busy;
+    ask(o.message, o.run, from);
+  }
+  /** Sends a change: { r } when it is done, else { problem }, what went wrong, for the dialog. */
+  async function change(method, url, body, what) {
+    const r = await api(method, url, body, token);
+    if (r.status === 401) {
+      signOut();
+      return { problem: "" };
+    }
+    return r.ok ? { r } : { problem: trouble(r, what) };
+  }
+
+  function askStatus(c, from) {
+    const suspend = c.status === "active";
+    confirmWith(
+      {
+        title: suspend ? "Suspend this customer?" : "Resume this customer?",
+        label: suspend ? "Suspend" : "Resume",
+        busy: suspend ? "Suspending…" : "Resuming…",
+        danger: suspend,
+        message: suspend
+          ? "The license key of “" + c.name + "” is refused until you resume it: its routers can't report machines or download n-dexed."
+          : "The license key of “" + c.name + "” works again.",
+        run: async () => {
+          const { r, problem } = await change("PATCH", path(c.id), { status: suspend ? "suspended" : "active" }, suspend ? "Could not suspend it" : "Could not resume it");
+          if (!r) return problem;
+          listStatus.textContent = (suspend ? "Suspended " : "Resumed ") + c.name + ".";
+          await refresh(c.id);
+          return "";
+        },
+      },
+      from,
+    );
+  }
+
+  function askReplace(c, from) {
+    confirmWith(
+      {
+        title: "Make a new license key?",
+        label: "Make a new key",
+        busy: "Making…",
+        danger: true,
+        message:
+          "The key of “" + c.name + "” (" + c.licensePrefix + "…) stops working at once. Its routers stop reporting until their admins enter the new key, which is shown once.",
+        run: async () => {
+          const { r, problem } = await change("POST", path(c.id) + "/license", undefined, "Could not make a new key");
+          if (!r) return problem;
+          showKey(r.body.customer.name, r.body.licenseKey);
+          focusAfter = $("copy-key");
+          await refresh(c.id);
+          return "";
+        },
+      },
+      from,
+    );
+  }
+
+  function askDelete(c, from) {
+    confirmWith(
+      {
+        title: "Delete this customer?",
+        label: "Delete customer",
+        busy: "Deleting…",
+        danger: true,
+        message:
+          "“" + c.name + "”, its license key and its routers' reports are deleted, and its routers can no longer report or download n-dexed. " +
+          "This can't be undone: to stop it for now, suspend it instead.",
+        run: async () => {
+          const r = await api("DELETE", path(c.id), undefined, token);
+          if (r.status === 401) {
+            signOut();
+            return "";
+          }
+          // Already gone, perhaps from another tab: the same outcome.
+          if (!r.ok && r.status !== 404) return trouble(r, "Could not delete it");
+          if (shown === c.id) {
+            shown = null;
+            detail.hidden = true;
+          }
+          // Its button went with the details.
+          focusAfter = $("list-title");
+          listStatus.textContent = "Deleted " + c.name + ".";
+          await load();
+          return "";
+        },
+      },
+      from,
+    );
+  }
+
+  function showKey(customer, key) {
+    $("new-key-name").textContent = customer;
+    $("new-key-value").textContent = key;
+    $("new-key").hidden = false;
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    addError.textContent = "";
+    const company = name.value.trim();
+    const email = contact.value.trim();
+    const problems = [];
+    if (!company) problems.push([name, "Enter the company's name."]);
+    if (email && contact.validity.typeMismatch) problems.push([contact, "Enter a valid email address, like name@example.com."]);
+    if (report(problems)) return;
+    const body = { name: company };
+    if (email) body.contactEmail = email;
+    if (notes.value.trim()) body.notes = notes.value.trim();
+    busy(submit, "Adding…");
+    const r = await api("POST", "/v1/admin/customers", body, token);
+    idle(submit);
+    if (r.status === 401) return signOut();
+    if (r.ok && r.body && r.body.licenseKey) {
+      form.reset();
+      showKey(r.body.customer.name, r.body.licenseKey);
+      $("copy-key").focus();
+      listStatus.textContent = "Added " + r.body.customer.name + ".";
+      await load();
+      return;
+    }
+    addError.textContent = trouble(r, "Could not add the customer");
+  });
+
+  $("copy-key").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    const value = $("new-key-value");
+    try {
+      await navigator.clipboard.writeText(value.textContent);
+      button.textContent = "Copied";
+      $("copy-status").textContent = "License key copied.";
+    } catch {
+      // No clipboard access: select the key so it can be copied by hand.
+      const range = document.createRange();
+      range.selectNodeContents(value);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      button.textContent = "Selected";
+      $("copy-status").textContent = "License key selected. Copy it with your keyboard.";
+    }
+    setTimeout(() => (button.textContent = "Copy"), 2000);
+  });
+
+  // The secret leaves the page once it has been copied.
+  $("new-key-done").addEventListener("click", () => {
+    $("new-key-value").textContent = "";
+    $("new-key").hidden = true;
+    name.focus();
+  });
+
+  load();
+`;
+
 const BODY: Record<PageName, string> = {
   signup: SIGNUP,
   login: LOGIN,
@@ -2767,14 +3111,15 @@ const BODY: Record<PageName, string> = {
   earnings: EARNINGS,
   billing: BILLING,
   admin: ADMIN,
+  customers: CUSTOMERS,
   'verify-email': VERIFY_EMAIL,
   'reset-password': RESET_PASSWORD,
 };
 
 /**
  * Code some pages need besides the shared code: the account page offers
- * n-dexed for download, and the machines, playground, API keys, billing and
- * admin pages build lists.
+ * n-dexed for download, and the machines, playground, API keys, billing,
+ * admin and customers pages build lists.
  */
 const EXTRA: Partial<Record<PageName, string>> = {
   account: DOWNLOAD_HELPERS,
@@ -2783,6 +3128,7 @@ const EXTRA: Partial<Record<PageName, string>> = {
   'api-keys': MANAGE_HELPERS,
   billing: MANAGE_HELPERS,
   admin: MANAGE_HELPERS,
+  customers: MANAGE_HELPERS,
 };
 
 /** The parts each script is made of, for the tests that check them against the pages. */
