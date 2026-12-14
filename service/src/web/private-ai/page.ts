@@ -114,6 +114,7 @@ export function renderPrivateAiPage(o: PrivateAiPageOptions): string {
 <li><strong>Nothing for n-dexed to see.</strong> n-dexed runs no part of the system that handles your requests, so it can't read, keep or hand over your prompts, answers or files, and it never trains on them.</li>
 <li><strong>Encrypted on the way.</strong> Each computer accepts only connections that present a certificate it issued, so only your router can send it requests.</li>
 <li><strong>Your records stay with you.</strong> The router's usage records, by machine and by API key, are kept on your server too.</li>
+<li><strong>The web only if you allow it.</strong> Models can search the web and read public pages, for questions about something current, once you turn it on in the router's settings. A search engine then gets the few words searched for, never the prompt.</li>
 </ul>
 </div>
 </section>
@@ -195,7 +196,7 @@ export function renderPrivateAiPage(o: PrivateAiPageOptions): string {
 <h2>Questions, answered</h2>
 </header>
 <div class="faq">
-<details><summary>Does any of our data leave the company?</summary><p>No. Prompts, answers and attached files travel only between your apps, your router and your employees' computers. The router sends n-dexed one thing: how many machines are enrolled, so we can bill you.</p></details>
+<details><summary>Does any of our data leave the company?</summary><p>No. Prompts, answers and attached files travel only between your apps, your router and your employees' computers. The router sends n-dexed one thing: how many machines are enrolled, so we can bill you. If you let models read the web, which is off until you turn it on, a search engine gets the few words a model searches for, and the sites it reads see a visit from your network.</p></details>
 <details><summary>Can n-dexed see our prompts?</summary><p>No. n-dexed runs no part of the system that handles them, so it never receives them. It can't read them, keep them or train on them.</p></details>
 <details><summary>Will employees notice it running?</summary><p>A computer serves one request at a time, and only when it's free. A request does use the GPU or CPU while it runs, so it may be noticeable during heavy work. Anyone can pause serving whenever they want their whole machine.</p></details>
 <details><summary>Can the n-dexed server read an employee's files?</summary><p>Not on macOS or Linux. There it runs in a sandbox that the operating system enforces: it can read and write its own folder, <code>~/.n-dexed</code>, and no other file, and it can't start other programs. It checks that the sandbox is in place before it serves, and won't serve without it. Windows has no sandbox for it yet: there the server says so, and serves without one. The router's console shows which machines are sandboxed.</p></details>
