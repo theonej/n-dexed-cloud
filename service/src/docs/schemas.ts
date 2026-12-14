@@ -479,23 +479,25 @@ const FilePart = z
     file: z.object({
       filename: z.string().optional().meta({ description: 'Shown to the model with the file.', examples: ['notes.txt'] }),
       file_data: z.string().meta({
-        description: "The file's contents, base64-encoded: plain, or as a data URL such as `data:text/plain;base64,…`.",
+        description: "The file's contents, base64-encoded: plain, or as a data URL such as `data:text/plain;base64,…` or `data:application/pdf;base64,…`.",
       }),
     }),
   })
   .meta({
     description:
-      'A text file, such as code, Markdown, CSV, JSON or a log, in UTF-8 or UTF-16 with a byte-order mark. ' +
+      'A text file, such as code, Markdown, CSV, JSON or a log, in UTF-8 or UTF-16 with a byte-order mark; or a PDF, ' +
+      'which the machine reads for the text on its pages, with a line such as `--- Page 2 ---` before each page. ' +
       'It reaches the model with its name, before or after the text parts as you order them, and counts toward the context window. ' +
-      'PDFs, Word and Excel files and images are refused, and so is `file_id`: there is no Files API. ' +
-      'A machine whose n-dexed is too old to read files answers 400.',
+      'Word and Excel files and images are refused, and so is `file_id`: there is no Files API. A PDF that needs a password to open, ' +
+      'or has no text, such as scanned pages, is refused with a message that says so. ' +
+      'A machine whose n-dexed is too old to read files, or PDFs, answers 400.',
   });
 
 export const ChatMessage = z.object({
   role: z.enum(['system', 'developer', 'user', 'assistant']),
   content: z
     .union([z.string(), z.array(z.union([TextPart, FilePart])), z.null()])
-    .meta({ description: 'Text, or an array of parts: text, and text files. Images and tool calls are not supported.' }),
+    .meta({ description: 'Text, or an array of parts: text, and text files and PDFs. Images and tool calls are not supported.' }),
 });
 
 const OutputFileRequest = z

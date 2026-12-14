@@ -13,6 +13,7 @@ import {
   PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST,
   PLAYGROUND_MAX_FILES_PER_MESSAGE,
   PLAYGROUND_MAX_MESSAGES,
+  PLAYGROUND_MAX_PDF_BYTES,
   PLAYGROUND_MAX_TOKENS,
 } from '../../playground/playground.js';
 import { DOWNLOAD_HELPERS } from '../downloads/helpers.js';
@@ -1309,6 +1310,7 @@ const PLAYGROUND = `
   const MAX_TOKENS = ${PLAYGROUND_MAX_TOKENS};
   const MAX_MESSAGES = ${PLAYGROUND_MAX_MESSAGES};
   const MAX_FILE_BYTES = ${PLAYGROUND_MAX_FILE_BYTES};
+  const MAX_PDF_BYTES = ${PLAYGROUND_MAX_PDF_BYTES};
   const MAX_FILES = ${PLAYGROUND_MAX_FILES_PER_MESSAGE};
   const MAX_FILE_BYTES_IN_ALL = ${PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST};
   const picker = $("machine");
@@ -1661,8 +1663,21 @@ const PLAYGROUND = `
   }
 
   /**
+   * Whether a file is a PDF, as machines decide: it starts with a PDF's
+   * header, or it isn't text and has the header in its first kilobyte.
+   */
+  function isPdf(b) {
+    const header = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
+    const at = (i) => header.every((v, j) => b[i + j] === v);
+    if (at(0)) return true;
+    if (!notText(b)) return false;
+    for (let i = 1; i + header.length <= Math.min(b.length, 1024); i++) if (at(i)) return true;
+    return false;
+  }
+
+  /**
    * What a file is when it isn't text, as the end of a sentence about it
-   * ("is a PDF."), or "" when it is text. Machines read text only: UTF-8, or
+   * ("is an image."), or "" when it is text. Machines read text as UTF-8, or
    * UTF-16 with a byte-order mark, with no NUL characters. This asks the
    * same, and names the kinds of file people most often try.
    */
@@ -1678,7 +1693,6 @@ const PLAYGROUND = `
       text = null;
     }
     if (text !== null && !text.includes(String.fromCharCode(0))) return "";
-    if (at(0, "%", "P", "D", "F", "-")) return "is a PDF.";
     if (at(0, 0x89, "P", "N", "G") || at(0, 0xff, 0xd8, 0xff) || at(0, "G", "I", "F", "8") || (at(0, "R", "I", "F", "F") && at(8, "W", "E", "B", "P"))) {
       return "is an image.";
     }
@@ -1708,8 +1722,8 @@ const PLAYGROUND = `
           problems.push(f.name + " is empty.");
           continue;
         }
-        if (f.size > MAX_FILE_BYTES) {
-          problems.push(f.name + " is larger than " + size(MAX_FILE_BYTES) + ", the most a file can be.");
+        if (f.size > Math.max(MAX_FILE_BYTES, MAX_PDF_BYTES)) {
+          problems.push(f.name + " is larger than " + size(Math.max(MAX_FILE_BYTES, MAX_PDF_BYTES)) + ", the most a file can be.");
           continue;
         }
         if (historyFileBytes + bytesOf(attached) + f.size > MAX_FILE_BYTES_IN_ALL) {
@@ -1726,15 +1740,25 @@ const PLAYGROUND = `
           problems.push("Couldn't read " + f.name + ".");
           continue;
         }
-        const why = notText(b);
+        const pdf = isPdf(b);
+        if (pdf && f.size > MAX_PDF_BYTES) {
+          problems.push(f.name + " is larger than " + size(MAX_PDF_BYTES) + ", the most a PDF can be.");
+          continue;
+        }
+        const why = pdf ? "" : notText(b);
         if (why) {
           problems.push(f.name + " " + why);
           notTextFiles++;
           continue;
         }
-        attached.push({ name: f.name, bytes: f.size, modified: f.lastModified, data: "data:text/plain;base64," + base64(b) });
+        if (!pdf && f.size > MAX_FILE_BYTES) {
+          problems.push(f.name + " is larger than " + size(MAX_FILE_BYTES) + ", the most a text file can be.");
+          continue;
+        }
+        const type = pdf ? "application/pdf" : "text/plain";
+        attached.push({ name: f.name, bytes: f.size, modified: f.lastModified, data: "data:" + type + ";base64," + base64(b) });
       }
-      if (notTextFiles) problems.push("Only text files can be sent for now.");
+      if (notTextFiles) problems.push("Only text files and PDFs can be sent for now.");
       showAttached();
       filesError.replaceChildren(...problems.map((p) => make("p", "", p)));
       if (attached.length) chatStatus.textContent = attached.length === 1 ? "1 file attached." : attached.length + " files attached.";
@@ -1798,10 +1822,17 @@ const PLAYGROUND = `
     if (error.code === "machine_offline") return name + " is no longer online. The Machines page shows why.";
     if (error.code === "machine_busy") return name + " is busy with other requests. Try again in a moment.";
     if (error.code === "machine_timeout") return name + " took too long to answer.";
-    if (/content of type "file" is not supported/.test(error.message || "")) {
+    const said = error.message || "";
+    if (/content of type "file" is not supported/.test(said)) {
       return name + " runs a version of n-dexed too old to read files. Install the newest one on it from the Downloads page, then try again.";
     }
-    if (error.message) return error.message.charAt(0).toUpperCase() + error.message.slice(1) + (/[.!?]$/.test(error.message) ? "" : ".");
+    if (/is a PDF; only text files can be read/.test(said)) {
+      return name + " runs a version of n-dexed too old to read PDFs. Install the newest one on it from the Downloads page, then try again.";
+    }
+    // "messages[0]: content[1]: file "a.pdf" is ...": about a file, by its name.
+    const file = /^messages\\[\\d+\\]: content\\[\\d+\\]: file "(.*)" (is .*)$/.exec(said);
+    if (file) return file[1] + " " + file[2] + (/[.!?]$/.test(file[2]) ? "" : ".");
+    if (said) return said.charAt(0).toUpperCase() + said.slice(1) + (/[.!?]$/.test(said) ? "" : ".");
     if (status >= 500) return "Something went wrong on our side. Try again in a moment.";
     return "The request failed (status " + status + ").";
   }
