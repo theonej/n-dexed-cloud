@@ -253,7 +253,7 @@ describe('the playground', () => {
     expect(n.requests.length).toBe(requests);
   });
 
-  it('passes PDFs on too, which may be larger than text files', async () => {
+  it('passes PDFs and spreadsheets on too, which may be larger than text files', async () => {
     const u = await h.signup();
     const n = await node();
     const m = await h.registerMachine(u.token, n);
@@ -271,12 +271,23 @@ describe('the playground', () => {
     expect(n.requests.at(-1)!.body?.messages).toEqual(paper.messages);
     // With bytes before its header, which machines allow in the first kilobyte.
     expect((await playground(u.token, ask(pdf(2 * MiB, 'x'.repeat(1000))))).status).toBe(200);
+    // Spreadsheets: .xlsx and .ods are zip files; .xls is a compound file.
+    const sheet = (bytes: number, start: string, filename = 'budget.xlsx') => {
+      const data = Buffer.alloc(bytes, 'a');
+      data.write(start, 'latin1');
+      return { type: 'file', file: { filename, file_data: data.toString('base64') } };
+    };
+    const books = ask(sheet(2 * MiB, 'PK\x03\x04'), sheet(2 * MiB, '\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1', 'old.xls'));
+    expect((await playground(u.token, books)).status).toBe(200);
+    expect(n.requests.at(-1)!.body?.messages).toEqual(books.messages);
     const requests = n.requests.length;
 
     for (const [body, why] of [
-      [ask(pdf(4 * MiB + 1)), 'messages.0.content.0.file.file_data: is larger than 1 MB, or 4 MB for a PDF'],
+      [ask(pdf(4 * MiB + 1)), 'messages.0.content.0.file.file_data: is larger than 1 MB, or 4 MB for a PDF or spreadsheet'],
       [ask(pdf(2 * MiB, 'x'.repeat(1020))), 'is larger than 1 MB'], // a header past the first kilobyte is not one
-      [ask(pdf(3 * MiB), file(MiB), file(1)), 'messages: hold more than 4 MB of files'],
+      [ask(sheet(4 * MiB + 1, 'PK\x03\x04')), 'is larger than 1 MB, or 4 MB for a PDF or spreadsheet'],
+      [ask(sheet(2 * MiB, ' PK\x03\x04')), 'is larger than 1 MB'], // a zip file starts with its signature
+      [ask(pdf(3 * MiB), sheet(MiB, 'PK\x03\x04'), file(1)), 'messages: hold more than 4 MB of files'],
     ] as const) {
       const res = await playground(u.token, body);
       expect(res.status, why).toBe(400);
@@ -362,6 +373,16 @@ describe('the playground', () => {
     expect(refused.status).toBe(400);
     expect(refused.body.error.message).toBe('messages[0]: content[1]: file "paper.pdf" is a PDF; only text files can be read for now');
     expect((await playground(u.token, { machine: o.id, messages: withFile })).status).toBe(200);
+
+    // And one that reads PDFs but not spreadsheets.
+    const s = await h.registerMachine(u.token, await node({ readsSpreadsheets: false }));
+    const book = Buffer.from('PK\x03\x04 xl/workbook.xml', 'latin1').toString('base64');
+    const withBook = [{ role: 'user', content: [{ type: 'file', file: { filename: 'budget.xlsx', file_data: book } }, { type: 'text', text: 'Total it.' }] }];
+    const zip = await playground(u.token, { machine: s.id, messages: withBook });
+    expect(zip.status).toBe(400);
+    expect(zip.body.error.message).toBe(
+      'messages[0]: content[0]: file "budget.xlsx" is a zip file, as Word, Excel and PowerPoint files are; only text files and PDFs can be read for now',
+    );
   });
 
   it('tries a paused machine, which programs still cannot reach', async () => {

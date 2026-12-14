@@ -9,11 +9,11 @@
 
 import { MACHINE_NAME_MAX_LENGTH } from '../../machines/service.js';
 import {
+  PLAYGROUND_MAX_DOCUMENT_BYTES,
   PLAYGROUND_MAX_FILE_BYTES,
   PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST,
   PLAYGROUND_MAX_FILES_PER_MESSAGE,
   PLAYGROUND_MAX_MESSAGES,
-  PLAYGROUND_MAX_PDF_BYTES,
   PLAYGROUND_MAX_TOKENS,
 } from '../../playground/playground.js';
 import { DOWNLOAD_HELPERS } from '../downloads/helpers.js';
@@ -1310,7 +1310,7 @@ const PLAYGROUND = `
   const MAX_TOKENS = ${PLAYGROUND_MAX_TOKENS};
   const MAX_MESSAGES = ${PLAYGROUND_MAX_MESSAGES};
   const MAX_FILE_BYTES = ${PLAYGROUND_MAX_FILE_BYTES};
-  const MAX_PDF_BYTES = ${PLAYGROUND_MAX_PDF_BYTES};
+  const MAX_DOCUMENT_BYTES = ${PLAYGROUND_MAX_DOCUMENT_BYTES};
   const MAX_FILES = ${PLAYGROUND_MAX_FILES_PER_MESSAGE};
   const MAX_FILE_BYTES_IN_ALL = ${PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST};
   const picker = $("machine");
@@ -1676,6 +1676,48 @@ const PLAYGROUND = `
   }
 
   /**
+   * What an office file is, as machines tell it: by the parts named in a zip
+   * file (.xlsx, .ods, .docx and others), or the streams in a compound file
+   * (.xls, .doc and others). { type } for a spreadsheet, the media type to
+   * send it as; { why } for one machines don't read, as the end of a
+   * sentence about it; null for a file that is neither.
+   */
+  function officeKind(b) {
+    const zip = [0x50, 0x4b, 3, 4].every((v, i) => b[i] === v);
+    const compound = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1].every((v, i) => b[i] === v);
+    if (!zip && !compound) return null;
+    // Whether the file has a name in it: in ASCII, as zip files name their
+    // parts, or in UTF-16 and ended by a NUL, as compound files name streams.
+    const has = (name, wide) => {
+      const p = [];
+      for (const c of name) p.push(...(wide ? [c.charCodeAt(0), 0] : [c.charCodeAt(0)]));
+      if (wide) p.push(0, 0);
+      for (let i = b.indexOf(p[0]); i >= 0 && i + p.length <= b.length; i = b.indexOf(p[0], i + 1)) {
+        let j = 1;
+        while (j < p.length && b[i + j] === p[j]) j++;
+        if (j === p.length) return true;
+      }
+      return false;
+    };
+    const word = { why: "is a Word document." };
+    const powerPoint = { why: "is a PowerPoint presentation." };
+    if (zip) {
+      if (has("xl/workbook.xml")) return { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" };
+      if (has("xl/workbook.bin")) return { why: "is an Excel binary workbook (.xlsb). Save it in Excel as an Excel workbook (.xlsx)." };
+      if (has("application/vnd.oasis.opendocument.spreadsheet")) return { type: "application/vnd.oasis.opendocument.spreadsheet" };
+      if (has("word/document.xml") || has("application/vnd.oasis.opendocument.text")) return word;
+      if (has("ppt/presentation.xml") || has("application/vnd.oasis.opendocument.presentation")) return powerPoint;
+      if (has("Index/Document.iwa")) return { why: "is an Apple Numbers, Pages or Keynote file. Export it as Excel, CSV, Word or PDF (File > Export To)." };
+      return { why: "is a zip file." };
+    }
+    if (has("EncryptedPackage", true)) return { why: "needs a password to open. Save a copy without the password." };
+    if (has("WordDocument", true)) return word;
+    if (has("PowerPoint Document", true)) return powerPoint;
+    if (has("Workbook", true) || has("Book", true)) return { type: "application/vnd.ms-excel" };
+    return null;
+  }
+
+  /**
    * What a file is when it isn't text, as the end of a sentence about it
    * ("is an image."), or "" when it is text. Machines read text as UTF-8, or
    * UTF-16 with a byte-order mark, with no NUL characters. This asks the
@@ -1696,7 +1738,7 @@ const PLAYGROUND = `
     if (at(0, 0x89, "P", "N", "G") || at(0, 0xff, 0xd8, 0xff) || at(0, "G", "I", "F", "8") || (at(0, "R", "I", "F", "F") && at(8, "W", "E", "B", "P"))) {
       return "is an image.";
     }
-    if (at(0, "P", "K", 3, 4)) return "is a zip file, as Word, Excel and PowerPoint files are.";
+    if (at(0, "P", "K", 3, 4)) return "is a zip file.";
     return "isn't text, or isn't saved as UTF-8.";
   }
 
@@ -1722,8 +1764,8 @@ const PLAYGROUND = `
           problems.push(f.name + " is empty.");
           continue;
         }
-        if (f.size > Math.max(MAX_FILE_BYTES, MAX_PDF_BYTES)) {
-          problems.push(f.name + " is larger than " + size(Math.max(MAX_FILE_BYTES, MAX_PDF_BYTES)) + ", the most a file can be.");
+        if (f.size > Math.max(MAX_FILE_BYTES, MAX_DOCUMENT_BYTES)) {
+          problems.push(f.name + " is larger than " + size(Math.max(MAX_FILE_BYTES, MAX_DOCUMENT_BYTES)) + ", the most a file can be.");
           continue;
         }
         if (historyFileBytes + bytesOf(attached) + f.size > MAX_FILE_BYTES_IN_ALL) {
@@ -1740,25 +1782,21 @@ const PLAYGROUND = `
           problems.push("Couldn't read " + f.name + ".");
           continue;
         }
-        const pdf = isPdf(b);
-        if (pdf && f.size > MAX_PDF_BYTES) {
-          problems.push(f.name + " is larger than " + size(MAX_PDF_BYTES) + ", the most a PDF can be.");
-          continue;
-        }
-        const why = pdf ? "" : notText(b);
-        if (why) {
-          problems.push(f.name + " " + why);
+        // A PDF, a spreadsheet, a text file, or why it is none of them.
+        const why = notText(b);
+        const kind = isPdf(b) ? { type: "application/pdf" } : officeKind(b) || (why ? { why } : { type: "text/plain" });
+        if (kind.why) {
+          problems.push(f.name + " " + kind.why);
           notTextFiles++;
           continue;
         }
-        if (!pdf && f.size > MAX_FILE_BYTES) {
+        if (kind.type === "text/plain" && f.size > MAX_FILE_BYTES) {
           problems.push(f.name + " is larger than " + size(MAX_FILE_BYTES) + ", the most a text file can be.");
           continue;
         }
-        const type = pdf ? "application/pdf" : "text/plain";
-        attached.push({ name: f.name, bytes: f.size, modified: f.lastModified, data: "data:" + type + ";base64," + base64(b) });
+        attached.push({ name: f.name, bytes: f.size, modified: f.lastModified, data: "data:" + kind.type + ";base64," + base64(b) });
       }
-      if (notTextFiles) problems.push("Only text files and PDFs can be sent for now.");
+      if (notTextFiles) problems.push("Only text files, PDFs and spreadsheets can be sent for now.");
       showAttached();
       filesError.replaceChildren(...problems.map((p) => make("p", "", p)));
       if (attached.length) chatStatus.textContent = attached.length === 1 ? "1 file attached." : attached.length + " files attached.";
@@ -1828,6 +1866,10 @@ const PLAYGROUND = `
     }
     if (/is a PDF; only text files can be read/.test(said)) {
       return name + " runs a version of n-dexed too old to read PDFs. Install the newest one on it from the Downloads page, then try again.";
+    }
+    // Before spreadsheets, machines took .xlsx and .ods for zip files, and .xls for text in another encoding.
+    if (/is a zip file, as Word, Excel and PowerPoint files are/.test(said) || /file "[^"]*\\.(xlsx?|xlsm|ods)" is not text, or not in UTF-8/i.test(said)) {
+      return name + " runs a version of n-dexed too old to read spreadsheets. Install the newest one on it from the Downloads page, then try again.";
     }
     // "messages[0]: content[1]: file "a.pdf" is ...": about a file, by its name.
     const file = /^messages\\[\\d+\\]: content\\[\\d+\\]: file "(.*)" (is .*)$/.exec(said);
