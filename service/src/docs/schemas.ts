@@ -55,6 +55,8 @@ export const VerificationEmailSent = z.strictObject({
 
 export const PasswordResetAccepted = z.strictObject({ status: z.literal('accepted') });
 
+export const ContactSent = z.strictObject({ status: z.literal('sent') });
+
 export const Session = z.strictObject({
   token: z.string().meta({ description: 'Send as "Authorization: Bearer <token>".', examples: ['eyJhbGciOiJIUzI1NiJ9…'] }),
   expiresAt: timestamp,

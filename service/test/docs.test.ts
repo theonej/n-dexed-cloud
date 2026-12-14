@@ -346,6 +346,9 @@ describe('responses match the documentation', () => {
     // password reset, to the password set by the change above
     check('POST /v1/auth/password-reset', await call('POST', '/v1/auth/password-reset', { body: { email } }));
     check('POST /v1/auth/password-reset', await call('POST', '/v1/auth/password-reset', { body: { email: 'not an address' } }));
+    const contact = { name: 'Ada', email: 'ada@example.com', company: 'Analytical Engines', machines: 40, message: 'Hello' };
+    check('POST /v1/contact', await call('POST', '/v1/contact', { body: contact }));
+    check('POST /v1/contact', await call('POST', '/v1/contact', { body: { ...contact, company: '' } }));
     const resetLink = await h.linkToken(email, 'reset-password');
     const confirmReset = (password: string) => call('POST', '/v1/auth/password-reset/confirm', { body: { token: resetLink, password } });
     check('POST /v1/auth/password-reset/confirm', await confirmReset('short'));
@@ -371,6 +374,7 @@ describe('responses match the documentation', () => {
       'POST /v1/auth/verify-email 400',
       'POST /v1/auth/password-reset 400',
       'POST /v1/auth/password-reset/confirm 400',
+      'POST /v1/contact 400',
       'POST /v1/account/verification-email 409',
       'POST /v1/account/api-keys 403',
       'POST /v1/machines 403',

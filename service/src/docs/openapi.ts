@@ -38,6 +38,7 @@ import {
   UpdateAccountInput,
   VerifyEmailInput,
 } from '../routes/account.js';
+import { CONTACTS_PER_HOUR_PER_IP, ContactInput } from '../routes/contact.js';
 import { DownloadFileQuery, DownloadLinkQuery } from '../routes/downloads.js';
 import { AccountUsageQuery, ReportUsageInput, RequestsQuery, UsageQuery } from '../routes/machines.js';
 import { EarningsQuery, MAX_EARNINGS_MONTHS } from '../routes/earnings.js';
@@ -58,6 +59,7 @@ const REQUEST_SCHEMAS = {
   ChangePasswordRequest: ChangePasswordInput,
   DeleteAccountRequest: DeleteAccountInput,
   CreateApiKeyRequest: CreateKeyInput,
+  ContactRequest: ContactInput,
   ReportUsageRequest: ReportUsageInput,
   RegisterMachineRequest: RegisterInput,
   UpdateMachineRequest: UpdateInput,
@@ -79,6 +81,7 @@ const RESPONSE_SCHEMAS = {
   Account: S.Account,
   VerificationEmailSent: S.VerificationEmailSent,
   PasswordResetAccepted: S.PasswordResetAccepted,
+  ContactSent: S.ContactSent,
   Session: S.Session,
   AuthResult: S.AuthResult,
   AccountResult: S.AccountResult,
@@ -145,6 +148,10 @@ const TAGS = [
     name: 'Downloads',
     description:
       'The n-dexed program, for each operating system and CPU. These endpoints need a session token or an API key; the install script downloads with a download code instead.',
+  },
+  {
+    name: 'Contact',
+    description: 'For the form on the [page for companies](/private-ai): a message to n-dexed\'s sales team. Needs no credentials.',
   },
   { name: 'Service', description: 'Health and metadata of the control plane itself.' },
 ] as const;
@@ -1103,6 +1110,39 @@ export function buildOperations(config: Config): Operation[] {
         '200': { description: 'The code, and the command.', schema: S.DownloadCode },
         '401': unauthenticated,
         '503': downloadsUnavailable,
+      },
+    },
+
+    // ---- contact ----
+    {
+      method: 'post',
+      path: '/v1/contact',
+      operationId: 'contactSales',
+      tag: 'Contact',
+      summary: 'Write to the sales team',
+      description:
+        `Emails the message to n-dexed's sales team, with replies going to \`email\`. Nothing is stored. The answer comes once ` +
+        `the email is sent, so a \`503\` means it was not: send it again later. Limited to ${CONTACTS_PER_HOUR_PER_IP} messages per hour per IP address.`,
+      auth: 'none',
+      body: {
+        schema: ContactInput,
+        examples: {
+          contact: {
+            value: {
+              name: 'Ada Lovelace',
+              email: 'ada@example.com',
+              company: 'Analytical Engines Ltd',
+              machines: 40,
+              message: 'We want our engineers to use AI without code leaving the company.',
+            },
+          },
+        },
+      },
+      responses: {
+        '200': { description: 'Sent to the sales team.', schema: S.ContactSent },
+        '400': invalid,
+        '429': rateLimited,
+        '503': emailUnavailable,
       },
     },
 

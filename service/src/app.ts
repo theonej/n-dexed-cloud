@@ -8,6 +8,7 @@ import { ApiError, errorBody } from './errors.js';
 import { accountRoutes } from './routes/account.js';
 import { accountPageRoutes } from './routes/accountPages.js';
 import { docsRoutes } from './routes/docs.js';
+import { contactRoutes } from './routes/contact.js';
 import { downloadRoutes } from './routes/downloads.js';
 import { earningsRoutes } from './routes/earnings.js';
 import { inferenceRoutes } from './routes/inference.js';
@@ -138,6 +139,7 @@ export function buildApp(opts: BuildOptions) {
   inferenceRoutes(app, services);
   playgroundRoutes(app, services);
   downloadRoutes(app, services);
+  contactRoutes(app, services);
 
   // API documentation: the page at /docs, the OpenAPI document at /docs/json and /docs/yaml.
   docsRoutes(app, buildOpenApiDocument(config));

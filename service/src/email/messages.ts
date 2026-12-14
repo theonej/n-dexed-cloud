@@ -111,3 +111,37 @@ export function emailChangedEmail(o: { to: string; newEmail: string }): Email {
     notes: ['If you did not make this change, someone else may know your password.'],
   });
 }
+
+/**
+ * A message from the form on the page for companies, for the sales address.
+ * Replies go to the sender.
+ */
+export function salesInquiryEmail(o: {
+  to: string;
+  name: string;
+  email: string;
+  company: string;
+  machines?: number | undefined;
+  message?: string | undefined;
+  /** The page the form is on. */
+  page: string;
+}): Email {
+  const computers = o.machines === undefined ? undefined : `${o.machines.toLocaleString('en-US')} ${o.machines === 1 ? 'computer' : 'computers'}`;
+  const message = (o.message ?? '').split(/\n+/).map((s) => s.trim()).filter(Boolean);
+  return {
+    ...compose({
+      to: o.to,
+      subject: `Private AI: ${o.company}${computers ? `, ${computers}` : ''}`,
+      title: `${o.name} at ${o.company} wants to talk about Private AI`,
+      paragraphs: [
+        `Name: ${o.name}`,
+        `Email: ${o.email}`,
+        `Company: ${o.company}`,
+        `Computers: ${computers ?? 'not given'}`,
+        ...(message.length ? ['Message:', ...message] : ['No message.']),
+      ],
+      notes: [`Reply to this email to answer ${o.name} at ${o.email}.`, `Sent from the form on ${o.page}.`],
+    }),
+    replyTo: o.email,
+  };
+}

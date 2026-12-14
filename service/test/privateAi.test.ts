@@ -1,10 +1,11 @@
 // The page for companies at /private-ai: served like the rest of the website,
 // it offers private AI on a company's own computers, says that prompts,
-// answers and files stay inside the company, states the plan's starting price
-// and leads to the sales address.
+// answers and files stay inside the company, states the plan's starting price,
+// and ends with the form companies write to (sent by test/contact.test.ts).
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { EXAMPLE_MACHINES, PRICE_PER_MACHINE, SALES_EMAIL } from '../src/web/private-ai/page.js';
+import { CONTACT_COMPANY_MAX_LENGTH, CONTACT_MAX_MACHINES, CONTACT_MESSAGE_MAX_LENGTH, CONTACT_NAME_MAX_LENGTH } from '../src/routes/contact.js';
+import { EXAMPLE_MACHINES, PRICE_PER_MACHINE } from '../src/web/private-ai/page.js';
 import { type Harness, startHarness } from './support/harness.js';
 
 const BROWSER = { accept: 'text/html,application/xhtml+xml,*/*;q=0.8' };
@@ -23,21 +24,27 @@ afterAll(async () => {
 });
 
 describe('the /private-ai page', () => {
-  it('is served under the strict policy, with the website stylesheet and its own, and no script', async () => {
+  it('is served under the strict policy, with the website stylesheet, and its own stylesheet and script', async () => {
     const res = await fetch(`${h.base}/private-ai`);
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toMatch(/^text\/html/);
     expect(res.headers.get('content-security-policy')).toContain("default-src 'none'");
     await res.arrayBuffer();
     expect(page).toMatch(/<title>Private AI for companies · n-dexed<\/title>/);
-    expect(page).not.toMatch(/<script|<style|style="| on[a-z]+="/);
+    // Only its own script, and no inline styles or handlers the policy would block.
+    expect(page).not.toMatch(/<script(?! src="\/static\/private-ai\.js\?v=\w+" defer><\/script>)|<style|style="| on[a-z]+="/);
     const assets = [...page.matchAll(/(?:href|src)="(\/static\/[\w-]+\.(?:css|js)\?v=\w+)"/g)].map((m) => m[1]!);
-    expect(assets).toEqual([expect.stringMatching(/^\/static\/site\.css\?/), expect.stringMatching(/^\/static\/private-ai\.css\?/)]);
+    expect(assets).toEqual([
+      expect.stringMatching(/^\/static\/site\.css\?/),
+      expect.stringMatching(/^\/static\/private-ai\.css\?/),
+      expect.stringMatching(/^\/static\/private-ai\.js\?/),
+    ]);
     for (const asset of assets) {
-      const css = await fetch(h.base + asset);
-      expect(css.status, asset).toBe(200);
-      expect(css.headers.get('content-type'), asset).toMatch(/^text\/css/);
-      await css.arrayBuffer();
+      const file = await fetch(h.base + asset);
+      expect(file.status, asset).toBe(200);
+      expect(file.headers.get('content-type'), asset).toMatch(asset.includes('.js') ? /^text\/javascript/ : /^text\/css/);
+      if (asset.includes('.js')) expect(await file.text()).toContain('fetch("/v1/contact"');
+      else await file.arrayBuffer();
     }
     expect((await fetch(`${h.base}/private-ai/`, { redirect: 'manual' })).headers.get('location')).toBe('/private-ai');
   });
@@ -61,18 +68,29 @@ describe('the /private-ai page', () => {
     expect(text).toContain('No charge per token');
   });
 
-  it('leads companies to the sales address', () => {
-    const mailto = `mailto:${SALES_EMAIL}?subject=Private%20AI%20for%20our%20company`;
-    const links = [...page.matchAll(/href="(mailto:[^"]+)"/g)].map((m) => m[1]!);
-    expect(links.length).toBeGreaterThanOrEqual(4);
-    for (const link of links) expect(link).toBe(mailto);
-    expect(page).toContain(`>${SALES_EMAIL}</a>`);
+  it('leads every "Talk to us" to the contact form, and gives no email address', () => {
+    const talk = [...page.matchAll(/<a [^>]*href="([^"]+)"[^>]*>(?:Talk to us|Tell us about your team)/g)].map((m) => m[1]);
+    expect(talk).toEqual(['#contact', '#contact', '#contact']);
+    expect(page).not.toMatch(/mailto:|@n-dexed/);
+    const form = page.match(/<form class="contact-form" id="contact-form"[\s\S]*?<\/form>/)?.[0] ?? '';
+    expect(page.indexOf(form)).toBeGreaterThan(page.indexOf('<section id="contact"'));
+    // The browser checks the fields against the limits the API applies.
+    const field = (name: string) => form.match(new RegExp(`<(?:input|textarea) id="contact-${name}" name="${name}"[^>]*>`))?.[0] ?? '';
+    expect(field('name')).toContain(`required maxlength="${CONTACT_NAME_MAX_LENGTH}"`);
+    expect(field('email')).toMatch(/type="email" autocomplete="email" required maxlength="254"/);
+    expect(field('company')).toContain(`required maxlength="${CONTACT_COMPANY_MAX_LENGTH}"`);
+    expect(field('machines')).toContain(`min="1" max="${CONTACT_MAX_MACHINES}" step="1"`);
+    expect(field('machines')).not.toContain('required');
+    expect(field('message')).toContain(`maxlength="${CONTACT_MESSAGE_MAX_LENGTH}"`);
+    for (const name of ['name', 'email', 'company', 'machines', 'message']) expect(form, name).toContain(`<label for="contact-${name}">`);
+    expect(form).toContain('<p class="form-error" id="contact-error" role="alert"></p>');
+    expect(page).toContain('<div class="contact-done" id="contact-done" hidden>');
   });
 
   it('links only to places that exist', async () => {
     const ids = new Set([...page.matchAll(/\sid="([\w-]+)"/g)].map((m) => m[1]));
     const anchors = [...page.matchAll(/href="#([\w-]+)"/g)].map((m) => m[1]!);
-    expect(anchors).toEqual(expect.arrayContaining(['main', 'privacy', 'how']));
+    expect(anchors).toEqual(expect.arrayContaining(['main', 'privacy', 'contact']));
     for (const anchor of anchors) expect(ids, `#${anchor}`).toContain(anchor);
     const paths = new Set([...page.matchAll(/href="(\/[\w-]*)"/g)].map((m) => m[1]!));
     for (const path of paths) {

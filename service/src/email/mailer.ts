@@ -10,6 +10,8 @@ export interface Email {
   subject: string;
   text: string;
   html: string;
+  /** Where replies go, when not to the sender. */
+  replyTo?: string;
 }
 
 export interface Mailer {
@@ -30,6 +32,7 @@ export class SesMailer implements Mailer {
       new SendEmailCommand({
         FromEmailAddress: this.opts.from,
         Destination: { ToAddresses: [email.to] },
+        ...(email.replyTo ? { ReplyToAddresses: [email.replyTo] } : {}),
         Content: { Simple: { Subject: text(email.subject), Body: { Text: text(email.text), Html: text(email.html) } } },
         ...(this.opts.configurationSet ? { ConfigurationSetName: this.opts.configurationSet } : {}),
       }),

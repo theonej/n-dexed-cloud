@@ -16,6 +16,7 @@ import { HealthChecker } from './health/checker.js';
 import { MachineService } from './machines/service.js';
 import { NetworkModels } from './network/models.js';
 import { PLAYGROUND_REQUESTS_PER_MINUTE } from './playground/playground.js';
+import { CONTACTS_PER_HOUR_PER_IP } from './routes/contact.js';
 import { UsageRecorder } from './proxy/recorder.js';
 import { DownloadCodes } from './releases/codes.js';
 import type { ReleaseStore } from './releases/store.js';
@@ -71,6 +72,8 @@ export interface Services {
     verificationEmails: RateLimiter;
     /** Playground requests, per account. */
     playground: RateLimiter;
+    /** Messages from the form on the page for companies, per IP. */
+    contact: RateLimiter;
   };
   state: { draining: boolean };
   log: FastifyBaseLogger;
@@ -126,6 +129,7 @@ export function createServices(
     passwordResetByEmail: new RateLimiter(PASSWORD_RESETS_PER_EMAIL.limit, PASSWORD_RESETS_PER_EMAIL.windowMs),
     verificationEmails: new RateLimiter(VERIFICATION_EMAILS_PER_ACCOUNT.limit, VERIFICATION_EMAILS_PER_ACCOUNT.windowMs),
     playground: new RateLimiter(PLAYGROUND_REQUESTS_PER_MINUTE, 60_000),
+    contact: new RateLimiter(CONTACTS_PER_HOUR_PER_IP, 60 * 60_000),
   };
   return {
     config,
