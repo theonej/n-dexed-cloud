@@ -8,6 +8,7 @@
 //   /api-keys        the account's API keys: create one, revoke one
 //   /earnings        what each machine earned, month by month
 //   /billing         prepaid credit for requests to the network: add some, see payments and spending
+//   /admin           for the administrators: every machine enrolled in the network, whoever owns it
 //   /verify-email    opened from the emailed link: confirms the address
 //   /reset-password  ask for a reset link; opened from that link: choose a new password
 //
@@ -29,7 +30,9 @@ import { CREDIT_MAX_USD, CREDIT_MIN_USD, CREDIT_SUGGESTED_USD } from '../../bill
 import { TIERS, dollars } from '../../pricing/rates.js';
 import { FAVICON, MARK, esc } from '../shared.js';
 
-export const PAGES = ['signup', 'login', 'account', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'verify-email', 'reset-password'] as const;
+export const PAGES = [
+  'signup', 'login', 'account', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'verify-email', 'reset-password',
+] as const;
 export type PageName = (typeof PAGES)[number];
 
 /** The pages for a signed-in account, in the order of the links between them. */
@@ -40,9 +43,15 @@ const SIGNED_IN: Partial<Record<PageName, string>> = {
   'api-keys': 'API keys',
   earnings: 'Earnings',
   billing: 'Billing',
+  admin: 'Admin',
 };
+/**
+ * Tabs shown only to the administrators, whom the scripts recognize; the
+ * server refuses everyone else whatever the page shows.
+ */
+const ADMIN_ONLY: readonly PageName[] = ['admin'];
 /** The pages that need more than one narrow column, for their tables and lists. */
-const WIDE: readonly PageName[] = ['machines', 'playground', 'api-keys', 'earnings', 'billing'];
+const WIDE: readonly PageName[] = ['machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin'];
 
 export interface PageOptions {
   /** URLs of the stylesheet and of this page's script. */
@@ -65,6 +74,7 @@ const TITLES: Record<PageName, string> = {
   'api-keys': 'API keys',
   earnings: 'Earnings',
   billing: 'Billing',
+  admin: 'Admin',
   'verify-email': 'Verify your email',
   'reset-password': 'Reset your password',
 };
@@ -73,7 +83,9 @@ export function renderPage(name: PageName, o: PageOptions): string {
   // Signed in, the header is a bar across the top, the same on each page: the
   // mark leads back to the website, tabs lead between the pages, and Log out
   // sits at the end. Otherwise the header heads the page's column.
-  const links = Object.entries(SIGNED_IN).map(([page, label]) => navLink(`/${page}`, label, page === name));
+  const links = Object.entries(SIGNED_IN).map(([page, label]) =>
+    navLink(`/${page}`, label, page === name, ADMIN_ONLY.includes(page as PageName) && page !== name),
+  );
   const bar =
     name in SIGNED_IN
       ? `<header class="top signed"><div class="masthead">${BRAND}<nav class="nav" aria-label="Your account">${links.join('')}</nav><button type="button" id="logout" class="logout">Log out</button></div></header>\n`
@@ -102,8 +114,8 @@ ${header}${BODIES[name](o)}
 /** The mark and name, as on the website, leading back to it. */
 const BRAND = `<a class="brand" href="/">${MARK}<span>n-dexed cloud</span></a>`;
 
-const navLink = (href: string, label: string, current: boolean) =>
-  `<a href="${href}"${current ? ' aria-current="page"' : ''}>${label}</a>`;
+const navLink = (href: string, label: string, current: boolean, hidden = false) =>
+  `<a href="${href}"${current ? ' aria-current="page"' : ''}${hidden ? ' hidden' : ''}>${label}</a>`;
 
 function duration(minutes: number): string {
   if (minutes % 60) return `${minutes} minutes`;
@@ -461,6 +473,56 @@ ${TIERS.map((t) => `<tr><th scope="row"><code>${t.id}</code></th><td class="opt"
 <p class="hint">Per million tokens. More on the <a href="/pricing">pricing page</a>.</p>
 </section>
 <p class="foot">Your balance and payments are also in the API: <a href="/docs#getBilling">billing</a>. If you delete your account, any credit left on it is lost.</p>
+</section>`,
+
+  admin: () => `<p class="lead" id="loading">Loading every machine…</p>
+<p class="alert" id="load-error" role="alert"></p>
+<section id="denied" hidden>
+<h1>Admin</h1>
+<p class="lead">This page is for the administrators of n-dexed cloud. Your own machines are on the <a href="/machines">Machines</a> page.</p>
+</section>
+<section id="main" hidden>
+<div class="page-head"><h1 id="title" tabindex="-1">Every machine</h1><div class="refresh"><span class="hint" id="updated"></span><button type="button" id="refresh" class="secondary">Refresh</button></div></div>
+<p class="lead">The machines enrolled in the network, from every account. Only their owners can change them, on their own Machines page.</p>
+<div class="tiles four">
+<div class="tile"><p class="tile-label">Machines</p><p class="tile-value" id="t-machines"></p><p class="tile-sub" id="t-accounts"></p></div>
+<div class="tile"><p class="tile-label">Online</p><p class="tile-value" id="t-online"></p><p class="tile-sub" id="t-busy"></p></div>
+<div class="tile"><p class="tile-label">Offline</p><p class="tile-value" id="t-offline"></p><p class="tile-sub" id="t-pending"></p></div>
+<div class="tile"><p class="tile-label">Serving the network</p><p class="tile-value" id="t-network"></p><p class="tile-sub" id="t-network-online"></p></div>
+</div>
+<section class="card" aria-labelledby="list-title">
+<div class="card-head"><h2 id="list-title">Machines</h2><p class="hint" id="shown" aria-live="polite"></p></div>
+<div class="filters" role="search" aria-label="Machines">
+<div class="field grow"><label for="search">Search</label><input type="search" id="search" spellcheck="false" autocomplete="off" placeholder="Name, owner, model, address or id"></div>
+<div class="field"><label for="status">Status</label><select id="status">
+<option value="">All but removed</option>
+<option value="online">Online</option>
+<option value="offline">Offline</option>
+<option value="pending">Not checked yet</option>
+<option value="paused">Paused</option>
+<option value="network">Serving the network</option>
+<option value="removed">Removed</option>
+<option value="all">All, removed too</option>
+</select></div>
+</div>
+<div class="table-wrap">
+<table class="fleet">
+<thead><tr>
+<th scope="col" data-sort="name"><button type="button" class="sort">Machine</button></th>
+<th scope="col" data-sort="owner"><button type="button" class="sort">Owner</button></th>
+<th scope="col" data-sort="status"><button type="button" class="sort">Status</button></th>
+<th scope="col">Models</th>
+<th scope="col" class="num opt" data-sort="requests"><button type="button" class="sort">Requests</button></th>
+<th scope="col" class="num" data-sort="tokens"><button type="button" class="sort">Tokens</button></th>
+<th scope="col" class="opt" data-sort="added" aria-sort="descending"><button type="button" class="sort">Added</button></th>
+</tr></thead>
+<tbody id="rows"></tbody>
+</table>
+</div>
+<p class="empty" id="none" hidden></p>
+<span class="sr" id="list-status" role="status"></span>
+</section>
+<p class="foot">Removed machines keep their history, and are listed under Removed. The figures come from the API's <a href="/docs#listAllMachines">admin endpoint</a>, which reads the whole network, so this page loads it only when opened and on Refresh.</p>
 </section>`,
 
   'verify-email': () => `<h1 id="title" tabindex="-1">Verifying your email…</h1>

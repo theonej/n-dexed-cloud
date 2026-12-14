@@ -70,6 +70,12 @@ export interface ServiceStackProps extends StackProps {
     readonly hourUtc?: number;
   };
   /**
+   * The accounts that administer the service, by address: signed in with one
+   * of them, verified, the /admin page lists every machine of every account.
+   * Without any, that page and its endpoint refuse everyone.
+   */
+  readonly adminEmails?: string[];
+  /**
    * The S3 bucket of n-dexed binaries that signed-in people download, as the
    * n-dexed repository's release workflow publishes them. The service can list
    * it and read its objects, and hands out presigned links to them. Without
@@ -127,6 +133,15 @@ function reportEnvironment(report: ServiceStackProps['report']): Record<string, 
     throw new Error(`reportHourUtc must be an hour from 0 to 23; got ${hour}`);
   }
   return { REPORT_EMAIL_TO: to.join(','), ...(hour !== undefined ? { REPORT_HOUR_UTC: String(hour) } : {}) };
+}
+
+/** The administrators' addresses for the container; none without any. */
+function adminEnvironment(adminEmails: string[] | undefined): Record<string, string> {
+  const list = (adminEmails ?? []).map((a) => a.trim()).filter(Boolean);
+  for (const a of list) {
+    if (!/^[^\s@<>,]+@[^\s@<>,]+\.[^\s@<>,]+$/.test(a)) throw new Error(`adminEmails must be addresses separated by commas; got ${JSON.stringify(a)}`);
+  }
+  return list.length ? { ADMIN_EMAILS: list.join(',') } : {};
 }
 
 /** The payment settings' container environment; checked here so a bad value fails the synth, not the tasks. */
@@ -271,6 +286,7 @@ export class ServiceStack extends Stack {
           ...(props.email.region ? { SES_REGION: props.email.region } : {}),
           ...(props.email.configurationSet ? { SES_CONFIGURATION_SET: props.email.configurationSet } : {}),
           ...reportEnvironment(props.report),
+          ...adminEnvironment(props.adminEmails),
           ...(props.binaries ? { BINARIES_BUCKET: props.binaries.bucket } : {}),
           ...(props.binaries?.region ? { BINARIES_REGION: props.binaries.region } : {}),
           ...paymentsEnvironment(props.payments),

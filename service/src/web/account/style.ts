@@ -223,7 +223,7 @@ select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px
 .signed + main { padding-top: 3.5rem; }
 .signed + main.wide { padding-top: 2.75rem; }
 
-/* The machines, playground, API keys, earnings and billing pages: wider, for their lists, tables, chart and conversation. */
+/* The machines, playground, API keys, earnings, billing and admin pages: wider, for their lists, tables, chart and conversation. */
 main.wide { max-width: 54rem; padding-top: 8vh; }
 [tabindex="-1"]:focus { outline: none; }
 .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; margin: 0 0 1rem; }
@@ -485,17 +485,73 @@ textarea[aria-invalid="true"] { border-color: var(--red); }
 .more:has(> [hidden]) { display: none; }
 td .finish { margin-left: 0.35rem; font-size: 13px; white-space: nowrap; }
 .notice.ok { background: color-mix(in srgb, var(--green) 8%, transparent); border-color: color-mix(in srgb, var(--green) 30%, transparent); }
+
+/* The admin page: every machine, in a table that can be searched, filtered and sorted. */
+.refresh { display: flex; gap: 0.75rem; align-items: center; }
+.refresh .secondary { padding: 0.3rem 0.75rem; font-size: 13px; }
+.tiles.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.filters { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; margin: 0 0 1rem; }
+.filters .field { gap: 0.3rem; }
+.filters .grow { flex: 1 1 16rem; }
+.filters label { color: var(--muted); font-size: 12.5px; }
+.filters input { padding: 0.5rem 0.7rem; font-size: 14.5px; }
+.filters select { flex: none; }
+.fleet { min-width: 44rem; font-size: 13px; }
+.fleet th, .fleet td { vertical-align: top; }
+.fleet tbody th { min-width: 9rem; font-weight: 400; }
+.fleet .owner { min-width: 10rem; }
+.fleet thead th[data-sort] { padding-top: 0; }
+.sort {
+  display: inline-flex;
+  gap: 0.25rem;
+  align-items: center;
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  font: inherit;
+  white-space: nowrap;
+}
+.sort:hover { color: var(--text); }
+.sort:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sort::after { content: "↕"; opacity: 0.35; font-size: 11px; }
+[aria-sort] > .sort { color: var(--text); }
+[aria-sort="ascending"] > .sort::after { content: "↑"; opacity: 1; }
+[aria-sort="descending"] > .sort::after { content: "↓"; opacity: 1; }
+.num .sort { flex-direction: row-reverse; }
+.cell-main { display: block; color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
+.cell-sub { display: block; margin: 0.15rem 0 0; color: var(--faint); font-size: 12.5px; overflow-wrap: anywhere; }
+code.cell-sub { padding: 0; background: none; font-size: 11.5px; word-break: break-all; }
+.fleet .states { margin: 0 0 0.1rem; }
+.fleet .models { min-width: 7rem; max-width: 12rem; color: var(--muted); overflow-wrap: break-word; }
+.fleet .quiet { color: var(--faint); }
+.fleet .when { white-space: nowrap; color: var(--muted); }
+.fleet tr.gone .cell-main, .fleet tr.gone td { color: var(--faint); }
+.state.net { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+.state.net::before { background: var(--accent); border-radius: 2px; }
+.fleet + .empty, .table-wrap + .empty { margin: 0.75rem 0 0; }
+
+/* With the Admin tab there are seven tabs: a little tighter, so they fit beside Log out. Narrower, they get a row of their own. */
+@media (min-width: 921px) {
+  .nav:has(a[href="/admin"]:not([hidden])) { gap: 0.1rem; }
+  .nav:has(a[href="/admin"]:not([hidden])) a { padding-left: 0.6rem; padding-right: 0.6rem; }
+}
 @media (max-width: 760px) {
   .playground { grid-template-columns: minmax(0, 1fr); }
+  .tiles.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-@media (max-width: 640px) {
-  /* The mark and Log out on one row, and the tabs across the whole of the next. */
-  .masthead { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "brand out" "nav nav"; gap: 0.55rem 1rem; padding: 0.7rem 1rem 0.55rem; }
+/* Where the tabs don't fit between the mark and Log out: those two on one row, and the tabs across the whole of the next. */
+@media (max-width: 920px) {
+  .masthead { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "brand out" "nav nav"; gap: 0.55rem 1rem; padding: 0.7rem 1.5rem 0.55rem; }
   .nav { margin: 0 -0.25rem; overflow-x: auto; scrollbar-width: none; }
   .nav a { flex: 1 0 auto; padding: 0.5rem; text-align: center; }
+}
+@media (max-width: 640px) {
+  .masthead { padding: 0.7rem 1rem 0.55rem; }
   .signed + main, .signed + main.wide { padding-top: 2.25rem; }
-  .tiles { grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
+  .tiles, .tiles.four { grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
   .tile { display: flex; flex-wrap: wrap; gap: 0 0.75rem; align-items: baseline; padding: 0.75rem 1rem; }
   .tile-label { flex: 1 0 100%; }
   .tile .tile-value { font-size: 1.35rem; }
@@ -517,6 +573,8 @@ td .finish { margin-left: 0.35rem; font-size: 13px; white-space: nowrap; }
   .m3 { display: none; }
   .m1 { display: inline; }
   .opt { display: none; }
+  /* Without its optional columns, the admin table scrolls sideways rather than squeezing every word. */
+  .fleet { min-width: 34rem; }
 }
 /* The narrowest phones: tighter still, and tighter tables. Below 360px wide the tabs scroll. */
 @media (max-width: 380px) {

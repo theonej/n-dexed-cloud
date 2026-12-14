@@ -41,6 +41,7 @@ import {
 import { CREDIT_MAX_USD, CREDIT_MIN_USD, CheckoutInput } from '../billing/service.js';
 import { BTCPAY_INVOICE_MINUTES } from '../billing/btcpay.js';
 import { STRIPE_CHECKOUT_MINUTES } from '../billing/stripe.js';
+import { AdminMachinesQuery } from '../routes/admin.js';
 import { PaymentsQuery } from '../routes/billing.js';
 import { CONTACTS_PER_HOUR_PER_IP, ContactInput } from '../routes/contact.js';
 import { DownloadFileQuery, DownloadLinkQuery } from '../routes/downloads.js';
@@ -132,6 +133,8 @@ const RESPONSE_SCHEMAS = {
   PaymentList: S.PaymentList,
   Checkout: S.Checkout,
   WebhookReceived: S.WebhookReceived,
+  AdminMachine: S.AdminMachine,
+  AdminMachineList: S.AdminMachineList,
 } satisfies Record<string, z.ZodType>;
 
 // ---- operations ----
@@ -174,6 +177,12 @@ const TAGS = [
   {
     name: 'Contact',
     description: 'For the form on the [page for companies](/private-ai): a message to n-dexed\'s sales team. Needs no credentials.',
+  },
+  {
+    name: 'Admin',
+    description:
+      'For the administrators of this service, whose accounts are named in its settings: the whole network at once. ' +
+      'Needs a session token of such an account; anyone else gets 403.',
   },
   { name: 'Service', description: 'Health and metadata of the control plane itself.' },
 ] as const;
@@ -1279,6 +1288,28 @@ export function buildOperations(config: Config): Operation[] {
         '200': { description: 'Received.', schema: S.WebhookReceived },
         '400': error('The signature is missing or wrong (`invalid_signature`).'),
         '503': error('Bitcoin payments are not set up on this server, or the store could not be reached (`payments_unavailable`).'),
+      },
+    },
+
+    // ---- admin ----
+    {
+      method: 'get',
+      path: '/v1/admin/machines',
+      operationId: 'listAllMachines',
+      tag: 'Admin',
+      summary: 'Every machine',
+      description:
+        'Every machine enrolled in the network, from every account, newest first, each with its owner. ' +
+        'For the [admin page](/admin). It reads the whole fleet, so it is not for polling.',
+      auth: 'session',
+      query: queryParams(AdminMachinesQuery, {
+        includeRemoved: 'Also list machines their owners removed, with `status` `deleted`.',
+      }),
+      responses: {
+        '200': { description: 'The machines.', schema: S.AdminMachineList },
+        '400': invalid,
+        '401': unauthenticated,
+        '403': error('An API key was sent, or the account is not an administrator of this service (`admin_only`).'),
       },
     },
 

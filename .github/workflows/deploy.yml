@@ -55,6 +55,9 @@ jobs:
       SES_CONFIGURATION_SET: ${{ vars.SES_CONFIGURATION_SET }}
       REPORT_EMAIL_TO: ${{ vars.REPORT_EMAIL_TO }}
       REPORT_HOUR_UTC: ${{ vars.REPORT_HOUR_UTC }}
+      # A secret, not a variable: this repository is public, and so are its
+      # run logs, which show variables' values but mask secrets.
+      ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS }}
       BINARIES_BUCKET: ${{ vars.BINARIES_BUCKET }}
       BINARIES_REGION: ${{ vars.BINARIES_REGION }}
       PAYMENTS_SECRET_NAME: ${{ vars.PAYMENTS_SECRET_NAME }}
@@ -124,6 +127,7 @@ jobs:
           context sesConfigurationSet "$SES_CONFIGURATION_SET"
           context reportEmailTo "$REPORT_EMAIL_TO"
           context reportHourUtc "$REPORT_HOUR_UTC"
+          context adminEmails "$ADMIN_EMAILS"
           context binariesBucket "$BINARIES_BUCKET"
           context binariesRegion "$BINARIES_REGION"
           context paymentsSecretName "$PAYMENTS_SECRET_NAME"

@@ -45,6 +45,10 @@ export const Account = z.strictObject({
     examples: [null],
   }),
   name: z.string().meta({ examples: ['Ada'] }),
+  admin: z.boolean().meta({
+    description: 'Whether the account administers this service, and can see every machine on the network. False for nearly everyone.',
+    examples: [false],
+  }),
   createdAt: timestamp,
   updatedAt: timestamp,
 });
@@ -206,6 +210,16 @@ export const Machine = z.strictObject({
 });
 
 export const MachineList = z.strictObject({ object: z.literal('list'), data: z.array(Machine) });
+
+export const AdminMachine = Machine.extend({
+  owner: z.strictObject({
+    id: z.string().meta({ examples: ['acct_5d1e2f3a4b5c6d7e8f90'] }),
+    email: z.string().nullable().meta({ description: "The owner's address. `null`: the account no longer exists.", examples: ['ada@example.com'] }),
+    name: z.string().nullable().meta({ examples: ['Ada'] }),
+  }).meta({ description: 'The account the machine is registered to.' }),
+});
+
+export const AdminMachineList = z.strictObject({ object: z.literal('list'), data: z.array(AdminMachine) });
 
 export const RegisteredMachine = z.strictObject({
   machine: Machine,

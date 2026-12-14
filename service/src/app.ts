@@ -7,6 +7,7 @@ import { buildOpenApiDocument } from './docs/openapi.js';
 import { ApiError, errorBody } from './errors.js';
 import { accountRoutes } from './routes/account.js';
 import { accountPageRoutes } from './routes/accountPages.js';
+import { adminRoutes } from './routes/admin.js';
 import { billingRoutes } from './routes/billing.js';
 import { docsRoutes } from './routes/docs.js';
 import { contactRoutes } from './routes/contact.js';
@@ -143,10 +144,11 @@ export function buildApp(opts: BuildOptions) {
   downloadRoutes(app, services);
   contactRoutes(app, services);
   billingRoutes(app, services);
+  adminRoutes(app, services);
 
   // API documentation: the page at /docs, the OpenAPI document at /docs/json and /docs/yaml.
   docsRoutes(app, buildOpenApiDocument(config));
-  // The account pages, for people: /signup, /login, /account, /machines, /playground, /api-keys, /billing, /earnings, /verify-email, /reset-password.
+  // The account pages, for people: /signup, /login, /account, /machines, /playground, /api-keys, /billing, /earnings, /admin, /verify-email, /reset-password.
   accountPageRoutes(app, config);
 
   app.addHook('onClose', async () => services.close());

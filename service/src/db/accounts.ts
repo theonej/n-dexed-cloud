@@ -1,7 +1,7 @@
 import { DeleteCommand, GetCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { conflict, notFound } from '../errors.js';
 import { newId, nowIso } from '../util.js';
-import { type Db, batchDelete, failedConditions, isConditionFailed, isTransactionConditionFailed, queryAll } from './client.js';
+import { type Db, batchDelete, batchGet, failedConditions, isConditionFailed, isTransactionConditionFailed, queryAll } from './client.js';
 import { key, pk } from './table.js';
 
 export interface Account {
@@ -78,6 +78,15 @@ export class AccountRepo {
       new GetCommand({ TableName: this.db.table, Key: key.account(accountId), ConsistentRead: true }),
     );
     return out.Item ? toAccount(out.Item) : null;
+  }
+
+  /** Several accounts by id, those that exist (eventually consistent). */
+  async getMany(accountIds: string[]): Promise<Map<string, Account>> {
+    const items = await batchGet<Record<string, unknown>>(this.db, accountIds.map((id) => key.account(id)));
+    return new Map(items.map((item) => {
+      const a = toAccount(item);
+      return [a.accountId, a];
+    }));
   }
 
   async findByEmail(email: string): Promise<Account | null> {

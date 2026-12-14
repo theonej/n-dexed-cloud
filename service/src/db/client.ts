@@ -5,6 +5,8 @@ import {
   DynamoDBDocumentClient,
   QueryCommand,
   type QueryCommandInput,
+  ScanCommand,
+  type ScanCommandInput,
 } from '@aws-sdk/lib-dynamodb';
 import { sleep } from '../util.js';
 
@@ -50,6 +52,18 @@ export async function queryAll<T>(db: Db, input: Omit<QueryCommandInput, 'TableN
   let start: Record<string, unknown> | undefined;
   do {
     const out = await db.doc.send(new QueryCommand({ ...input, TableName: db.table, ExclusiveStartKey: start }));
+    items.push(...((out.Items ?? []) as T[]));
+    start = out.LastEvaluatedKey;
+  } while (start);
+  return items;
+}
+
+/** Runs a scan to completion, following LastEvaluatedKey. It reads every item of the table or index. */
+export async function scanAll<T>(db: Db, input: Omit<ScanCommandInput, 'TableName'>): Promise<T[]> {
+  const items: T[] = [];
+  let start: Record<string, unknown> | undefined;
+  do {
+    const out = await db.doc.send(new ScanCommand({ ...input, TableName: db.table, ExclusiveStartKey: start }));
     items.push(...((out.Items ?? []) as T[]));
     start = out.LastEvaluatedKey;
   } while (start);

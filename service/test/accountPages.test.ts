@@ -277,7 +277,7 @@ describe('what the pages rely on from the API', () => {
 });
 
 describe('the machines and API keys pages', () => {
-  const SIGNED_IN = ['account', 'machines', 'playground', 'api-keys', 'earnings', 'billing'] as const;
+  const SIGNED_IN = ['account', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin'] as const;
 
   it('link the signed-in pages to one another, each marking itself, in a bar with the mark and Log out', () => {
     for (const page of SIGNED_IN) {
@@ -286,6 +286,9 @@ describe('the machines and API keys pages', () => {
       expect([...nav.matchAll(/href="\/([\w-]+)"/g)].map((m) => m[1]), page).toEqual([...SIGNED_IN]);
       expect(nav, page).toContain(`<a href="/${page}" aria-current="page">`);
       expect(nav.match(/aria-current/g), page).toHaveLength(1);
+      // The Admin tab is hidden until the script knows an administrator is signed in, except on its own page.
+      expect(nav, page).toContain(page === 'admin' ? '<a href="/admin" aria-current="page">Admin</a>' : '<a href="/admin" hidden>Admin</a>');
+      expect(nav.match(/ hidden/g) ?? [], page).toHaveLength(page === 'admin' ? 0 : 1);
       // The mark leads to the website; Log out comes after the tabs.
       expect(bar, page).toMatch(/^<header class="top signed"><div class="masthead"><a class="brand" href="\/"><svg class="mark"/);
       expect(bar.indexOf('id="logout"'), page).toBeGreaterThan(bar.indexOf('</nav>'));
@@ -557,5 +560,74 @@ describe("the machines page's network switch", () => {
     } finally {
       await node.close();
     }
+  });
+});
+
+describe('the admin page', () => {
+  it('sends a signed-out visitor to log in and back', () => {
+    expect(PAGE_SCRIPTS.admin).toContain('location.replace("/login?next=/admin")');
+    expect(PAGE_SCRIPTS.login).toContain('next === "/admin"');
+  });
+
+  it('gets every machine, and is refused for anyone but an administrator, the way the page expects', async () => {
+    const script = PAGE_SCRIPTS.admin;
+    const admin = 'pages-admin@example.com';
+    const other = await startHarness({ adminEmails: [admin] });
+    const node = await FakeNode.start();
+    try {
+      // Logging in and the account page read whether to show the Admin tab.
+      expect(script).toContain('api("GET", "/v1/admin/machines?includeRemoved=true", undefined, token)');
+      expect(PAGE_SCRIPTS.login).toContain('session.admin(r.body.account && r.body.account.admin === true)');
+      expect(PAGE_SCRIPTS.account).toContain('session.admin(account.admin === true)');
+      const owner = await other.signup();
+      await other.registerMachine(owner.token, node, { name: 'studio' });
+      const { password } = await other.signup(admin);
+      const login = await other.call('POST', '/v1/auth/login', { body: { email: admin, password } });
+      expect(login.body.account.admin).toBe(true);
+      const token = login.body.session.token;
+      expect((await other.call('GET', '/v1/account', { token })).body.admin).toBe(true);
+
+      const res = await other.call('GET', '/v1/admin/machines?includeRemoved=true', { token });
+      expect(res.status).toBe(200);
+      const [m] = res.body.data;
+      // The fields the table and its search read.
+      expect(m).toMatchObject({
+        id: expect.any(String),
+        name: 'studio',
+        endpoint: node.url,
+        status: expect.stringMatching(/^(pending|online|offline|deleted)$/),
+        enabled: true,
+        busy: false,
+        serveNetwork: false,
+        models: expect.any(Array),
+        createdAt: expect.any(String),
+        health: { lastCheckedAt: expect.anything(), lastOnlineAt: expect.anything(), lastError: null },
+        usage: { requests: 0, totalTokens: 0 },
+        owner: { id: owner.account.id, email: owner.email, name: expect.any(String) },
+      });
+      for (const field of ['m.owner.email', 'm.owner.name', 'm.owner.id', 'm.usage.requests', 'm.usage.totalTokens', 'h.lastOnlineAt', 'h.lastError', 'm.deletedAt']) {
+        expect(script, field).toContain(field);
+      }
+
+      // Anyone else: the page says it is for administrators.
+      const refused = await other.call('GET', '/v1/admin/machines?includeRemoved=true', { token: owner.token });
+      expect(refused.status).toBe(403);
+      expect(script).toContain('if (r.status === 403)');
+      expect(tag('admin', 'denied')).toContain('hidden');
+      expect(html.admin).toContain('This page is for the administrators of n-dexed cloud.');
+    } finally {
+      await node.close();
+      await other.close();
+    }
+  });
+
+  it('filters by every status the API has, and sorts by the columns it marks', () => {
+    const options = [...html.admin.matchAll(/<option value="([\w]*)">/g)].map((m) => m[1]);
+    expect(options).toEqual(['', 'online', 'offline', 'pending', 'paused', 'network', 'removed', 'all']);
+    for (const value of options) expect(PAGE_SCRIPTS.admin).toMatch(new RegExp(`\\n    ${value ? `${value}[,:]` : '"":'}`));
+    const sorts = [...html.admin.matchAll(/data-sort="(\w+)"/g)].map((m) => m[1]!);
+    expect(sorts).toEqual(['name', 'owner', 'status', 'requests', 'tokens', 'added']);
+    for (const key of sorts) expect(PAGE_SCRIPTS.admin).toContain(`    ${key}: (a, b) =>`);
+    expect(tag('admin', 'search')).toContain('type="search"');
   });
 });

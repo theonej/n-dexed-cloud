@@ -45,9 +45,24 @@ const COMMON = `
     clear() {
       try {
         sessionStorage.removeItem(SESSION_KEY);
+        sessionStorage.removeItem(SESSION_KEY + "-admin");
       } catch {
         // Nothing was stored.
       }
+    },
+    /**
+     * Whether the account signed in on this tab administers the service, as
+     * last seen. It only shows the Admin tab: the server decides who gets in.
+     */
+    admin(on) {
+      try {
+        if (on === undefined) return sessionStorage.getItem(SESSION_KEY + "-admin") === "1";
+        if (on) sessionStorage.setItem(SESSION_KEY + "-admin", "1");
+        else sessionStorage.removeItem(SESSION_KEY + "-admin");
+      } catch {
+        // Without storage there is no session either.
+      }
+      return Boolean(on);
     },
   };
 
@@ -177,6 +192,8 @@ const COMMON = `
   function forgetLinkToken() {
     history.replaceState(null, "", location.pathname + location.search);
   }
+  // The Admin tab, for administrators; logging in and the account page note who is one.
+  if (session.admin()) document.querySelector('.nav a[href="/admin"]')?.removeAttribute("hidden");
   // Where the bar's tabs do not all fit, they scroll: bring this page's into view.
   document.querySelector(".nav [aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 
@@ -232,7 +249,7 @@ const LOGIN = `
   const next = new URLSearchParams(location.search).get("next");
   // The billing page, back from a checkout, keeps the payment it is waiting for.
   const back = /^\\/billing(\\?payment=pay_[0-9a-f]{20}(&cancelled=1)?)?$/;
-  const destination = next === "/downloads" || next === "/earnings" || back.test(next || "") ? next : "/account";
+  const destination = next === "/downloads" || next === "/earnings" || next === "/admin" || back.test(next || "") ? next : "/account";
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -245,6 +262,7 @@ const LOGIN = `
     busy(submit, "Logging in…");
     const r = await api("POST", "/v1/auth/login", { email: email.value, password: password.value });
     if (r.ok && r.body && r.body.session && session.set(r.body.session.token)) {
+      session.admin(r.body.account && r.body.account.admin === true);
       location.assign(destination);
       return;
     }
@@ -290,6 +308,11 @@ const ACCOUNT = `
       if (r.status === 401) return signOut();
       if (r.ok && r.body) {
         account = r.body;
+        if (session.admin() !== (account.admin === true)) {
+          session.admin(account.admin === true);
+          const tab = document.querySelector('.nav a[href="/admin"]');
+          if (tab) tab.hidden = account.admin !== true;
+        }
         return render();
       }
       // A failed refresh keeps showing what was loaded before.
@@ -2524,6 +2547,216 @@ const API_KEYS = `
   load();
 `;
 
+const ADMIN = `
+  const token = session.get();
+  if (!token) {
+    location.replace("/login?next=/admin");
+    return;
+  }
+  function signOut() {
+    session.clear();
+    location.replace("/login");
+  }
+  $("logout").addEventListener("click", signOut);
+
+  const rows = $("rows");
+  const search = $("search");
+  const status = $("status");
+  const listStatus = $("list-status");
+  /** Every machine, removed ones included, each with the text search looks in. */
+  let machines = [];
+  let loadedAt = 0;
+  let loading = null;
+  /** The column the table is sorted by: newest first until a header is chosen. */
+  let sort = { key: "added", descending: true };
+
+  const removed = (m) => m.status === "deleted";
+  /** Which machines each choice of the status filter shows. */
+  const FILTERS = {
+    "": (m) => !removed(m),
+    online: (m) => m.status === "online",
+    offline: (m) => m.status === "offline",
+    pending: (m) => m.status === "pending",
+    paused: (m) => !removed(m) && !m.enabled,
+    network: (m) => !removed(m) && m.serveNetwork,
+    removed,
+    all: () => true,
+  };
+  const RANK = { online: 0, pending: 1, offline: 2, deleted: 3 };
+  const text = (a, b) => a.localeCompare(b, "en", { sensitivity: "base" });
+  const SORTS = {
+    name: (a, b) => text(a.name, b.name),
+    owner: (a, b) => text(a.owner.email || "~", b.owner.email || "~"),
+    status: (a, b) => RANK[a.status] - RANK[b.status] || Number(b.enabled) - Number(a.enabled),
+    requests: (a, b) => a.usage.requests - b.usage.requests,
+    tokens: (a, b) => a.usage.totalTokens - b.usage.totalTokens,
+    added: (a, b) => a.createdAt.localeCompare(b.createdAt),
+  };
+  /** Columns of words start A to Z; columns of numbers and dates, largest or newest first. */
+  const FIRST_DESCENDING = new Set(["requests", "tokens", "added"]);
+
+  const plural = (n, one, many) => count(n) + " " + (n === 1 ? one : many);
+
+  /** Fetches every machine and shows them; one fetch at a time. */
+  function load() {
+    loading ??= (async () => {
+      const r = await api("GET", "/v1/admin/machines?includeRemoved=true", undefined, token);
+      loading = null;
+      if (r.status === 401) return signOut();
+      $("loading").hidden = true;
+      if (r.status === 403) {
+        session.admin(false);
+        $("main").hidden = true;
+        $("denied").hidden = false;
+        return;
+      }
+      if (!r.ok || !r.body) {
+        // A failed refresh keeps showing what was loaded before.
+        if (loadedAt) return void (listStatus.textContent = trouble(r, "Could not refresh"));
+        $("load-error").textContent = trouble(r, "Could not load the machines");
+        return;
+      }
+      session.admin(true);
+      machines = r.body.data.map((m) => ({
+        ...m,
+        haystack: [m.name, m.id, m.endpoint, m.owner.email || "", m.owner.name || "", m.owner.id, ...m.models].join(" ").toLowerCase(),
+      }));
+      loadedAt = Date.now();
+      $("load-error").textContent = "";
+      $("main").hidden = false;
+      tiles();
+      counts();
+      render();
+      stamp();
+    })();
+    return loading;
+  }
+
+  function tiles() {
+    const live = machines.filter(FILTERS[""]);
+    const n = (keep) => live.filter(keep).length;
+    $("t-machines").textContent = count(live.length);
+    $("t-accounts").textContent = "from " + plural(new Set(live.map((m) => m.owner.id)).size, "account", "accounts") + ", " + count(n(FILTERS.paused)) + " paused";
+    $("t-online").textContent = count(n(FILTERS.online));
+    $("t-busy").textContent = count(n((m) => m.busy)) + " serving a request now";
+    $("t-offline").textContent = count(n(FILTERS.offline));
+    $("t-pending").textContent = count(n(FILTERS.pending)) + " not checked yet";
+    $("t-network").textContent = count(n(FILTERS.network));
+    $("t-network-online").textContent = count(n((m) => FILTERS.network(m) && m.enabled && m.status === "online")) + " of them online and not paused";
+  }
+
+  /** Each choice of the status filter says how many machines it has. */
+  function counts() {
+    for (const option of status.options) {
+      option.dataset.label ??= option.textContent;
+      option.textContent = option.dataset.label + " (" + count(machines.filter(FILTERS[option.value]).length) + ")";
+    }
+  }
+
+  function render() {
+    const query = search.value.trim().toLowerCase();
+    const keep = FILTERS[status.value] || FILTERS[""];
+    const shown = machines.filter((m) => keep(m) && (!query || m.haystack.includes(query)));
+    const compare = SORTS[sort.key];
+    const direction = sort.descending ? -1 : 1;
+    shown.sort((a, b) => direction * compare(a, b) || b.createdAt.localeCompare(a.createdAt));
+    rows.replaceChildren(...shown.map(row));
+
+    const none = $("none");
+    none.hidden = shown.length > 0;
+    none.textContent = machines.length === 0 ? "No machines are enrolled yet." : "No machine matches.";
+    const total = machines.filter(keep).length;
+    $("shown").textContent = shown.length === total ? plural(total, "machine", "machines") : count(shown.length) + " of " + count(total) + " shown";
+    for (const th of document.querySelectorAll("th[data-sort]")) {
+      if (th.dataset.sort === sort.key) th.setAttribute("aria-sort", sort.descending ? "descending" : "ascending");
+      else th.removeAttribute("aria-sort");
+    }
+  }
+
+  function state(label, kind) {
+    return make("span", "state " + kind, label);
+  }
+
+  function row(m) {
+    const tr = make("tr");
+    if (removed(m)) tr.className = "gone";
+
+    const machine = make("th");
+    machine.scope = "row";
+    machine.append(make("span", "cell-main", m.name), make("code", "cell-sub", m.endpoint));
+
+    const owner = make("td", "owner");
+    owner.append(make("span", "cell-main address", m.owner.email || "Account deleted"));
+    if (m.owner.name) owner.append(make("span", "cell-sub", m.owner.name));
+
+    const states = make("span", "states");
+    if (removed(m)) states.append(state("Removed", "off"));
+    else if (m.status === "online") states.append(state("Online", "ok"));
+    else if (m.status === "offline") states.append(state("Offline", "bad"));
+    else states.append(state("Not checked yet", "wait"));
+    if (!removed(m) && !m.enabled) states.append(state("Paused", "off"));
+    if (m.busy) states.append(state("Busy", "busy"));
+    if (!removed(m) && m.serveNetwork) states.append(state("Network", "net"));
+    // When it was last seen working, unless that is now.
+    const h = m.health;
+    const health = make("td");
+    health.append(states);
+    const when = make("span", "cell-sub");
+    if (removed(m)) {
+      if (m.deletedAt) when.append("removed ", time(m.deletedAt, ago(m.deletedAt)));
+    } else if (m.status !== "online") {
+      if (h.lastOnlineAt) when.append("last online ", time(h.lastOnlineAt, ago(h.lastOnlineAt)));
+      else when.append("never online");
+    }
+    if (when.childNodes.length) health.append(when);
+    if (!removed(m) && m.status !== "online" && h.lastError) health.title = h.lastError;
+
+    const models = make("td", "models", m.models.length ? m.models.join(", ") : "None yet");
+    if (!m.models.length) models.classList.add("quiet");
+
+    const added = make("td", "opt when");
+    added.append(time(m.createdAt, day(m.createdAt)));
+
+    tr.append(
+      machine,
+      owner,
+      health,
+      models,
+      make("td", "num opt", count(m.usage.requests)),
+      make("td", "num", count(m.usage.totalTokens)),
+      added,
+    );
+    return tr;
+  }
+
+  /** How long ago the list was loaded, kept current while the page is open. */
+  function stamp() {
+    if (loadedAt) $("updated").textContent = "Updated " + ago(new Date(loadedAt).toISOString());
+  }
+  setInterval(stamp, 30_000);
+
+  search.addEventListener("input", render);
+  status.addEventListener("change", render);
+  for (const th of document.querySelectorAll("th[data-sort]")) {
+    th.querySelector("button").addEventListener("click", () => {
+      const key = th.dataset.sort;
+      sort = key === sort.key ? { key, descending: !sort.descending } : { key, descending: FIRST_DESCENDING.has(key) };
+      render();
+    });
+  }
+  $("refresh").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    busy(button, "Refreshing…");
+    listStatus.textContent = "";
+    await load();
+    idle(button);
+    if (!listStatus.textContent) listStatus.textContent = "Refreshed: " + plural(machines.filter(FILTERS[""]).length, "machine", "machines") + ".";
+  });
+
+  load();
+`;
+
 const BODY: Record<PageName, string> = {
   signup: SIGNUP,
   login: LOGIN,
@@ -2533,14 +2766,15 @@ const BODY: Record<PageName, string> = {
   'api-keys': API_KEYS,
   earnings: EARNINGS,
   billing: BILLING,
+  admin: ADMIN,
   'verify-email': VERIFY_EMAIL,
   'reset-password': RESET_PASSWORD,
 };
 
 /**
  * Code some pages need besides the shared code: the account page offers
- * n-dexed for download, and the machines, playground, API keys and billing
- * pages build lists.
+ * n-dexed for download, and the machines, playground, API keys, billing and
+ * admin pages build lists.
  */
 const EXTRA: Partial<Record<PageName, string>> = {
   account: DOWNLOAD_HELPERS,
@@ -2548,6 +2782,7 @@ const EXTRA: Partial<Record<PageName, string>> = {
   playground: MANAGE_HELPERS,
   'api-keys': MANAGE_HELPERS,
   billing: MANAGE_HELPERS,
+  admin: MANAGE_HELPERS,
 };
 
 /** The parts each script is made of, for the tests that check them against the pages. */
