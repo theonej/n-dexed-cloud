@@ -17,6 +17,7 @@ import type { Email } from '../email/mailer.js';
 import { emailChangedEmail, passwordChangedEmail, passwordResetEmail, verificationEmail } from '../email/messages.js';
 import { badRequest, conflict, forbidden, notFound, parse, unauthorized } from '../errors.js';
 import type { Services } from '../services.js';
+import { isAdmin } from './admin.js';
 
 // Also used by the account pages (web/account/), which check them before sending.
 export const EMAIL_MAX_LENGTH = 254;
@@ -59,7 +60,7 @@ export const PasswordResetConfirmInput = z.object({
 });
 export const CreateKeyInput = z.object({ name: Name.describe('A label to tell keys apart, such as the program that uses it.') });
 
-export function accountView(a: Account): AccountView {
+export function accountView(a: Account, admin: boolean): AccountView {
   return {
     id: a.accountId,
     object: 'account',
@@ -67,6 +68,7 @@ export function accountView(a: Account): AccountView {
     emailVerified: Boolean(a.emailVerifiedAt),
     pendingEmail: a.pendingEmail ?? null,
     name: a.name,
+    admin,
     createdAt: a.createdAt,
     updatedAt: a.updatedAt,
   };
@@ -90,6 +92,7 @@ function apiKeyView(k: ApiKey): ApiKeyView {
 
 export function accountRoutes(app: FastifyInstance, s: Services) {
   const session = { onRequest: async (req: Parameters<Services['authenticate']>[0]) => void (await s.authenticate(req, false)) };
+  const view = (a: Account) => accountView(a, isAdmin(s.config, a));
   const verifyMinutes = s.config.emailVerificationTtlHours * 60;
   const resetMinutes = s.config.passwordResetTtlMinutes;
 
@@ -113,7 +116,7 @@ export function accountRoutes(app: FastifyInstance, s: Services) {
     s.outbox.later(() => verification(account, account.email));
     s.traffic.signup();
     const token = await s.sessions.issue(account);
-    return reply.code(201).send({ account: accountView(account), session: token });
+    return reply.code(201).send({ account: view(account), session: token });
   });
 
   app.post('/v1/auth/verify-email', async (req) => {
@@ -125,14 +128,14 @@ export function accountRoutes(app: FastifyInstance, s: Services) {
     if (used.email === account.email) {
       const verified = await s.accounts.markEmailVerified(account.accountId, used.email);
       if (!verified) throw invalidLink();
-      return { account: accountView(verified) };
+      return { account: view(verified) };
     }
     if (used.email === account.pendingEmail) {
       const moved = await s.accounts.confirmEmailChange(account, used.email);
       if (!moved) throw invalidLink();
       s.outbox.later(async () => emailChangedEmail({ to: account.email, newEmail: moved.email }));
       req.log.info({ accountId: account.accountId }, 'email changed');
-      return { account: accountView(moved) };
+      return { account: view(moved) };
     }
     // The account has moved on from this address since the link was sent.
     throw invalidLink();
@@ -167,7 +170,7 @@ export function accountRoutes(app: FastifyInstance, s: Services) {
     if (!updated.emailVerifiedAt) updated = (await s.accounts.markEmailVerified(updated.accountId, used.email)) ?? updated;
     s.outbox.later(passwordChanged(updated));
     req.log.info({ accountId: account.accountId }, 'password reset');
-    return { account: accountView(updated), session: await s.sessions.issue(updated) };
+    return { account: view(updated), session: await s.sessions.issue(updated) };
   });
 
   app.post('/v1/auth/login', async (req) => {
@@ -178,10 +181,10 @@ export function accountRoutes(app: FastifyInstance, s: Services) {
     // Verify even when there is no account, so timing does not reveal which emails exist.
     const ok = await verifyPassword(input.password, account?.passwordHash ?? (await dummyPasswordHash()));
     if (!account || !ok) throw unauthorized('wrong email or password');
-    return { account: accountView(account), session: await s.sessions.issue(account) };
+    return { account: view(account), session: await s.sessions.issue(account) };
   });
 
-  app.get('/v1/account', session, async (req) => accountView(sessionAccount(req)));
+  app.get('/v1/account', session, async (req) => view(sessionAccount(req)));
 
   app.patch('/v1/account', session, async (req) => {
     const input = parse(UpdateAccountInput, req.body);
@@ -202,7 +205,7 @@ export function accountRoutes(app: FastifyInstance, s: Services) {
       // Asking for the current address cancels a change in progress.
       account = await s.accounts.setPendingEmail(account.accountId, null);
     }
-    return accountView(account);
+    return view(account);
   });
 
   app.post('/v1/account/verification-email', session, async (req, reply) => {
@@ -222,7 +225,7 @@ export function accountRoutes(app: FastifyInstance, s: Services) {
     if (!updated) throw notFound('account not found');
     s.outbox.later(passwordChanged(updated));
     // Other sessions end; this one continues with a fresh token.
-    return { account: accountView(updated), session: await s.sessions.issue(updated) };
+    return { account: view(updated), session: await s.sessions.issue(updated) };
   });
 
   app.delete('/v1/account', session, async (req, reply) => {

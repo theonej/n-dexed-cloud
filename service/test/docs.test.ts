@@ -16,10 +16,11 @@ let h: Harness;
 let node: FakeNode;
 let pay: FakePayments;
 let operations: Map<string, Operation>;
+const ADMIN = 'docs-admin@example.com';
 
 beforeAll(async () => {
   pay = await FakePayments.start();
-  h = await startHarness(pay.config);
+  h = await startHarness({ ...pay.config, adminEmails: [ADMIN] });
   node = await FakeNode.start({ apiKey: 'node-secret-key-0123456789' });
   operations = new Map(buildOperations(h.config).map((op) => [`${op.method.toUpperCase()} ${op.path}`, op]));
 });
@@ -378,6 +379,14 @@ describe('responses match the documentation', () => {
     const credited = check('GET /v1/billing', await call('GET', '/v1/billing', { token }));
     expect(credited.body.balance).toBe('75.000000');
 
+    // admin: every machine, for the administrators only
+    const admin = await h.signup(ADMIN);
+    const fleet = check('GET /v1/admin/machines', await call('GET', '/v1/admin/machines', { token: admin.token }));
+    expect(fleet.body.data.map((m: { id: string }) => m.id)).toContain(machineId);
+    check('GET /v1/admin/machines', await call('GET', '/v1/admin/machines?includeRemoved=yes', { token: admin.token }));
+    check('GET /v1/admin/machines', await call('GET', '/v1/admin/machines', { token })); // not an administrator
+    check('GET /v1/admin/machines', await call('GET', '/v1/admin/machines'));
+
     // password reset, to the password set by the change above
     check('POST /v1/auth/password-reset', await call('POST', '/v1/auth/password-reset', { body: { email } }));
     check('POST /v1/auth/password-reset', await call('POST', '/v1/auth/password-reset', { body: { email: 'not an address' } }));
@@ -454,6 +463,9 @@ describe('responses match the documentation', () => {
       'GET /v1/billing/payments/{id} 404',
       'POST /v1/billing/webhooks/stripe 400',
       'POST /v1/billing/webhooks/btcpay 400',
+      'GET /v1/admin/machines 400',
+      'GET /v1/admin/machines 401',
+      'GET /v1/admin/machines 403',
     ]) {
       expect(seen, expected).toContain(expected);
     }

@@ -116,7 +116,10 @@ People use the account pages ([service/src/web/account/](service/src/web/account
 - **`/api-keys`**: the account's API keys, by name and the start of the key, with when each was created and last used. A new key is shown once; revoking one asks first. An unverified account can see its keys but not create any.
 - **`/playground`**: pick an online machine (paused ones included), optionally set a system prompt, max tokens and temperature, and chat with it. Text files (code, notes, CSV, JSON and so on) can be attached with a button, dropped on the conversation or pasted, and go with the message; PDFs, images, Word files and files over 1 MB are refused with the reason. Answers stream in as plain text, with the tokens in and out, the time taken and tokens per second under each, and Stop ends one early. The requests show in the machine's usage as non-billable, and earn nothing. Each online machine's card on `/machines` links here with that machine picked, and shows how many of its tokens were not billable.
 - **`/earnings`**: what the account's machines earned, month by month: this month so far, last month and the past 12 months, a chart of the 12 months, and each machine's requests, tokens and earnings in the month chosen. 
-- **`/billing`**: the credit balance, what went to the network in the past 30 days, and adding credit: a suggested amount or another, then Pay by card or Pay with Bitcoin, whichever the server has set up. Below are the payments and their status, spending by day, and the prices by size, with a warning that network machines see the prompts sent to them. Back from a checkout, the page asks after the payment every 3 seconds for 2 minutes, and says when the credit arrives. Only a verified address can add credit. These six signed-in pages share a bar across the top with links between them.
+- **`/billing`**: the credit balance, what went to the network in the past 30 days, and adding credit: a suggested amount or another, then Pay by card or Pay with Bitcoin, whichever the server has set up. Below are the payments and their status, spending by day, and the prices by size, with a warning that network machines see the prompts sent to them. Back from a checkout, the page asks after the payment every 3 seconds for 2 minutes, and says when the credit arrives. Only a verified address can add credit.
+- **`/admin`**: for the administrators of the service, the accounts whose verified address is in `ADMIN_EMAILS`: every machine enrolled in the network, from every account. Tiles count the machines, the accounts they belong to, and how many are online, offline, not checked yet, paused and serving the network. A table lists each machine with its owner, status, models, requests, tokens and when it was added, newest first; it can be searched (name, owner, model, address or id), filtered by status, removed machines included, and sorted by its columns. The page only reads: owners change their own machines. It loads the list when opened and on Refresh. Its tab appears only once an administrator has logged in or opened `/account` in that browser tab; anyone else who opens it is told it is for administrators, and the API refuses them.
+
+These signed-in pages share a bar across the top with links between them.
 - **`/verify-email`**: where the emailed link leads.
 - **`/downloads`**, styled like the website: the latest n-dexed for each platform (the install command for macOS and Linux, a Download button for Windows), how to run its installer, and every earlier version with its `SHA256SUMS`. Signed-out visitors are asked to sign up or log in first.
 
@@ -140,7 +143,7 @@ Send a session token or an API key as `Authorization: Bearer <token>`. Errors us
 | `POST /v1/auth/password-reset` | none | `{email}` → `202`, whether or not an account uses it. Emails a reset link. |
 | `POST /v1/auth/password-reset/confirm` | none | `{token, password}` → `{account, session}`. Ends every other session. |
 | `POST /v1/contact` | none | `{name, email, company, machines?, message?}` → `{status: "sent"}` once the message is emailed to the sales team, with replies going to `email`. `503` if it could not be sent. |
-| `GET /v1/account` | session | The account, with `emailVerified` and `pendingEmail`. |
+| `GET /v1/account` | session | The account, with `emailVerified`, `pendingEmail` and `admin`. |
 | `PATCH /v1/account` | session | `{name?, email?, currentPassword?}`. A new email needs `currentPassword` and takes effect when its link is opened. |
 | `POST /v1/account/verification-email` | session | Sends the link again, to the new address if a change is pending. `409` if there is nothing to verify. |
 | `POST /v1/account/password` | session | `{currentPassword, newPassword}`. Ends other sessions; returns a new token. |
@@ -165,6 +168,7 @@ Send a session token or an API key as `Authorization: Bearer <token>`. Errors us
 | `POST /v1/billing/checkout` | session | `{method: "card" \| "bitcoin", amount}`, in whole dollars → `201 {payment, url}`; send the payer to `url`. Needs a verified address. `503 payments_unavailable` if the method isn't set up or the provider fails. 20 an hour per account, per task. |
 | `GET /v1/billing/payments?limit=&cursor=`, `GET /v1/billing/payments/:id` | either | Payments, newest first, or one, checked with its provider first while it waits. |
 | `POST /v1/billing/webhooks/stripe`, `POST /v1/billing/webhooks/btcpay` | signature | Payment events from Stripe and from BTCPay Server. |
+| `GET /v1/admin/machines?includeRemoved=true\|false` | session, administrators only | Every machine of every account, newest first, each with its `owner` (`id`, `email`, `name`); removed ones only with `includeRemoved=true`. Anyone but an administrator gets `403 admin_only`, and an API key never works. |
 | `POST /v1/playground/chat/completions` | session | For `/playground`: `{machine, messages, max_tokens?, temperature?}`, with text files as `file` content parts, streamed back from that machine (paused or not) as server-sent events. Recorded as usage with `billable: false`; left out of earnings. 20 a minute. |
 | `GET /v1/downloads` | either | Every published version of n-dexed, newest first, with each file's platform, size and (for the latest) SHA-256, and which version is latest. `503` if the server has no binaries bucket. |
 | `GET /v1/downloads/link?platform=darwin-arm64[&version=]` or `?path=` | either | A short-lived download link for one binary (the latest version unless `version` is given), or for any listed file by its `path`. `404` if there is no such release or file. |
@@ -173,7 +177,7 @@ Send a session token or an API key as `Authorization: Bearer <token>`. Errors us
 | `GET /` | none | The website for a browser; otherwise the service's name and its main links, as JSON. |
 | `GET /healthz` | none | Load balancer check. Does not touch DynamoDB. |
 | `GET /docs`, `GET /docs/json`, `GET /docs/yaml` | none | API reference page and the OpenAPI 3.1 document. |
-| `GET /signup`, `/login`, `/account`, `/machines`, `/playground`, `/api-keys`, `/earnings`, `/billing`, `/verify-email`, `/reset-password` | none | Account pages. |
+| `GET /signup`, `/login`, `/account`, `/machines`, `/playground`, `/api-keys`, `/earnings`, `/billing`, `/admin`, `/verify-email`, `/reset-password` | none | Account pages. |
 | `GET /downloads` | none | Download page. The downloads themselves need a sign-in. |
 | `GET /install.sh` | none | The install script for macOS and Linux, as plain text. Downloading with it needs a download code. |
 | `GET /pricing` | none | Pricing page. |
@@ -233,6 +237,7 @@ The sender's domain must be verified in SES. While the SES account is in the san
 | `sesConfigurationSet` | none | SES configuration set to send with, for bounce and complaint events. |
 | `reportEmailTo` | none | Addresses, separated by commas, that get the daily report of page views and sign-ups. Without it, no report is sent. |
 | `reportHourUtc` | 13 | The hour (UTC, 0–23) after which the previous day's report is sent. |
+| `adminEmails` | none | Addresses, separated by commas, of the accounts that administer the service: signed in with one, once it is verified, `/admin` lists every machine. Without it, nobody can open it. |
 | `certificateArn` | none | An existing ACM certificate for HTTPS, instead of the one `domainName` creates. Without either, the API is plain HTTP (testing only). |
 | `binariesBucket` | `n-dexed-binaries` | The S3 bucket of n-dexed binaries offered for download. The task may only list it and read from it. `none` turns downloads off. |
 | `binariesRegion` | the stack's region | Region of that bucket. |
@@ -279,6 +284,7 @@ The workflow stores no AWS keys. Its deploy job swaps a GitHub OIDC token for an
 | `EMAIL_FROM` | required | As the `emailFrom` context. |
 | `DOMAIN_NAME` | recommended | As `domainName`: HTTPS and the DNS record. The deploy warns without it (or `CERTIFICATE_ARN`). |
 | `SITE_DOMAIN_NAME`, `HOSTED_ZONE_NAME`, `CERTIFICATE_ARN`, `PUBLIC_URL`, `SES_REGION`, `SES_CONFIGURATION_SET`, `REPORT_EMAIL_TO`, `REPORT_HOUR_UTC`, `BINARIES_BUCKET`, `BINARIES_REGION`, `PAYMENTS_SECRET_NAME`, `BTCPAY_URL`, `BTCPAY_STORE_ID`, `NAT_GATEWAYS`, `MIN_TASKS`, `MAX_TASKS`, `STACK_PREFIX` | optional | As the context options above. |
+| `ADMIN_EMAILS` (a secret, not a variable) | optional | As the `adminEmails` context. Set it as an environment secret of `production`: run logs show variables' values, and a public repository's logs are public, while secrets are masked. |
 | `DEPLOY_RUNNER` | `ubuntu-24.04` | Runner for the deploy job. An x64 runner builds the arm64 image under emulation, which is slower; `ubuntu-24.04-arm` builds natively, if the repository can use it. |
 
 If a required variable is missing, the deploy stops with an error that names it. Actions are pinned to commit SHAs, with the version in a comment beside each.
@@ -312,6 +318,7 @@ The service reads its configuration from the environment ([service/src/config.ts
 | `SES_REGION`, `SES_CONFIGURATION_SET` | `AWS_REGION`, none | |
 | `REPORT_EMAIL_TO` | none | Addresses, separated by commas, that get the daily report. Without it, no report is sent. |
 | `REPORT_HOUR_UTC` | 13 | The hour (UTC, 0–23) after which the previous day's report is sent. |
+| `ADMIN_EMAILS` | none | Addresses, separated by commas, of the administrators. An account is one when its address is in the list (in any case) and verified; signing up with such an address without confirming it gives nothing. Without it, `/admin` and its endpoint refuse everyone. |
 | `SALES_EMAIL_TO` | sales@n-dexed.com | Where messages from the contact form on `/private-ai` are sent. |
 | `BINARIES_BUCKET`, `BINARIES_REGION` | none, `AWS_REGION` | The bucket of n-dexed binaries. Without it, downloads are off and their endpoints return `503`. |
 | `DOWNLOAD_LINK_TTL_SECONDS` | 300 | How long a download link works. |
@@ -349,5 +356,6 @@ The service reads its configuration from the environment ([service/src/config.ts
 - **Logging out forgets the session in that browser tab only.** Sessions are signed tokens that expire on their own; changing the password ends all of them.
 - **Long non-streaming requests.** A non-streaming request sends nothing until generation ends, so it must finish within the ALB idle timeout (900 s, configurable up to 4000 s). Streams have no such limit.
 - **Waiting requests are not served in order.** They poll with backoff, plus an instant wake-up when a lease is released on the same task, so there is no strict first-in-first-out order across tasks.
+- **The admin page reads the whole fleet.** `GET /v1/admin/machines` scans GSI1 (every machine and API key) and then reads each owner, on every load. That is fine for thousands of machines; past that it wants paging, or a summary kept up to date as machines change. The page only reads: an administrator cannot pause or remove someone else's machine yet.
 - **Very large fleets.** The health-check index (GSI2) uses one partition key. For tens of thousands of machines, shard it (`HEALTH#0`…`HEALTH#9`). At that size the `/models` page, which reads every enabled machine once a minute per task, should read totals kept up to date by the health checks instead.
 - **Usage on disconnect.** When the client disconnects, prompt tokens are unknown until someone reports them with `POST /v1/requests/:id/usage`. n-dexed logs them, but does not report them itself yet; a small change there, or a sidecar reading its log, could call the endpoint with the `x-request-id` it receives.

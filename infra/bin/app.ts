@@ -18,6 +18,8 @@
 //   reportEmailTo   addresses, separated by commas, that get a daily email of page views and
 //                   sign-ups (default none: no report)
 //   reportHourUtc   the hour (UTC, 0-23) after which the previous day's report is sent (default 13)
+//   adminEmails     addresses, separated by commas, of the accounts that administer the service:
+//                   signed in with one, verified, the /admin page lists every machine (default none)
 //   certificateArn  an existing ACM certificate for HTTPS, instead of the one domainName creates
 //   binariesBucket  S3 bucket of n-dexed binaries that people download, laid out as
 //                   n-dexed's scripts/publish.sh uploads them (default n-dexed-binaries;
@@ -85,6 +87,7 @@ new ServiceStack(app, `${prefix}Service`, {
     to: (ctx('reportEmailTo') ?? '').split(','),
     hourUtc: ctx('reportHourUtc') === undefined ? undefined : num('reportHourUtc', 13),
   },
+  adminEmails: (ctx('adminEmails') ?? '').split(','),
   binaries: binariesBucket === 'none' ? undefined : { bucket: binariesBucket, region: ctx('binariesRegion') },
   payments: { secretName: ctx('paymentsSecretName'), btcpayUrl: ctx('btcpayUrl'), btcpayStoreId: ctx('btcpayStoreId') },
   natGateways,

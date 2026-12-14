@@ -107,6 +107,11 @@ export interface Config {
 
   /** Who gets the daily report of page views and sign-ups; none turns it off. */
   reportEmailTo: string[];
+  /**
+   * The administrators: accounts whose verified address is one of these
+   * (lowercase) can see every machine on /admin. None turns the page off.
+   */
+  adminEmails: string[];
   /** Where messages from the form on the page for companies (/private-ai) are sent. */
   salesEmailTo: string;
   /** The hour (UTC, 0-23) after which the previous day's report is sent. */
@@ -187,6 +192,7 @@ export function loadConfig(env: Env = process.env): Config {
     pricePerTokenUsd: price(env, 'PRICE_PER_TOKEN_USD', '0.0001'),
     networkStatsCacheSeconds: int(env, 'NETWORK_STATS_CACHE_SECONDS', 60),
     reportEmailTo: emails(env, 'REPORT_EMAIL_TO'),
+    adminEmails: emails(env, 'ADMIN_EMAILS').map((a) => a.toLowerCase()),
     reportHourUtc: hour(env, 'REPORT_HOUR_UTC', 13),
     salesEmailTo: email(env, 'SALES_EMAIL_TO', 'sales@n-dexed.com'),
     stripe: stripeConfig(env),

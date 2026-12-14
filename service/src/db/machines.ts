@@ -1,6 +1,6 @@
 import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { nowIso } from '../util.js';
-import { type Db, batchDelete, batchGet, isConditionFailed, queryAll } from './client.js';
+import { type Db, batchDelete, batchGet, isConditionFailed, queryAll, scanAll } from './client.js';
 import { GSI1, GSI2, HEALTH_PARTITION, key, pk } from './table.js';
 import { buildUpdate, withCondition } from './update.js';
 
@@ -176,6 +176,20 @@ export class MachineRepo {
     });
     const machines = items.map(toMachine);
     return opts.includeDeleted ? machines : machines.filter((m) => m.status !== 'deleted');
+  }
+
+  /**
+   * Every machine of every account, removed ones included: a scan of GSI1,
+   * which holds only machines and API keys (eventually consistent). For the
+   * admin page; it reads the whole fleet.
+   */
+  async listAll(): Promise<Machine[]> {
+    const items = await scanAll<Record<string, unknown>>(this.db, {
+      IndexName: GSI1,
+      FilterExpression: 'begins_with(GSI1SK, :prefix)',
+      ExpressionAttributeValues: { ':prefix': 'MACHINE#' },
+    });
+    return items.map(toMachine);
   }
 
   /**
