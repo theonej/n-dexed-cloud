@@ -362,21 +362,17 @@ export const AccountUsage = z.strictObject({
 // ---- earnings ----
 
 const month = z.string().meta({ examples: ['2026-12'] });
-const dollars = z
-  .string()
-  .regex(/^\d+\.\d{2,12}$/)
-  .meta({
-    description:
-      'US dollars, as a decimal string: the tokens times the price per token, exactly. It has as many decimals as the price, and at least 2.',
-    examples: ['12.3456'],
-  });
-const price = z.string().regex(/^\d+(\.\d+)?$/).meta({ description: 'US dollars per token, as a decimal string.', examples: ['0.0001'] });
+const microDollars = z.string().regex(/^\d+\.\d{6}$/).meta({ description: 'US dollars, exactly, with six decimals.', examples: ['12.345678'] });
+const micros = count.meta({ description: 'The same, in micros (millionths of a dollar).' });
 const earned = {
-  requests: count,
-  promptTokens: count,
-  completionTokens: count,
-  totalTokens: count.meta({ description: 'Billable prompt and completion tokens: every one earns the price. Playground requests are left out.' }),
-  earnings: dollars,
+  requests: count.meta({ description: 'Requests your machines served for other accounts, over the network.' }),
+  tokens: count.meta({ description: 'Their prompt and completion tokens.' }),
+  charged: microDollars.meta({ description: 'What the accounts that sent them paid, in dollars.' }),
+  chargedMicros: micros,
+  earnings: microDollars.meta({
+    description: "Your share of that: each machine's day, times the owner's share, rounded down to a millionth of a dollar, then added up.",
+  }),
+  earningsMicros: micros,
 };
 
 export const MachineEarnings = z.strictObject({
@@ -388,22 +384,91 @@ export const MachineEarnings = z.strictObject({
 
 export const MonthEarnings = z.strictObject({
   month,
-  pricePerToken: price.meta({ description: "The price this month's tokens are counted at." }),
   ...earned,
   machines: z.array(MachineEarnings).meta({
     description:
-      'Highest earnings first: each machine that served requests in the month, and each other machine that existed then and is not deleted.',
+      'Highest earnings first: each machine that served requests for others in the month, and each other machine that existed then and is not deleted.',
   }),
 });
 
 export const Earnings = z.strictObject({
   object: z.literal('earnings'),
   currency: z.literal('usd'),
-  pricePerToken: price.meta({ description: 'The price per token now.' }),
+  ownerSharePercent: count.meta({ description: "A machine owner's share of what is paid for the requests their machines serve, in percent.", examples: [95] }),
   from: month,
   to: month,
   totals: z.strictObject(earned),
   months: z.array(MonthEarnings).meta({ description: 'Every month of the range, oldest first, including those without requests.' }),
+});
+
+// ---- payouts ----
+
+export const PayoutStatus = z.enum(['pending', 'paid', 'failed']).meta({
+  description:
+    "pending: being transferred now. paid: transferred to your Stripe account, which pays it into your bank on Stripe's schedule. " +
+    "failed: Stripe refused the transfer; its amount is owed again and paid with a later month's payout.",
+});
+
+export const Payout = z.strictObject({
+  id: z.string().meta({ description: '`po_` and the month it was paid in.', examples: ['po_202612'] }),
+  object: z.literal('payout'),
+  amount: z.string().regex(/^\d+\.\d{2}$/).meta({ examples: ['31.40'] }),
+  amountMicros: count,
+  currency: z.literal('usd'),
+  status: PayoutStatus,
+  through: day.meta({ description: 'It pays earnings up to and including this day (UTC), less what earlier payouts paid.' }),
+  failureCode: z.string().nullable().meta({ description: "When it failed: Stripe's error code, such as `balance_insufficient`." }),
+  createdAt: timestamp,
+  paidAt: timestamp.nullable(),
+});
+
+export const PayoutSetupStatus = z.enum(['not_started', 'needs_information', 'pending', 'active', 'restricted', 'unknown']).meta({
+  description:
+    'not_started: payouts are not set up. needs_information: Stripe needs more details from you. pending: Stripe is checking them. ' +
+    "active: ready to be paid. restricted: Stripe doesn't let your account receive payouts now; its pages say why. unknown: Stripe could not be asked just now.",
+});
+
+const balanceAmount = (description: string) => microDollars.meta({ description });
+export const Payouts = z.strictObject({
+  object: z.literal('payouts'),
+  enabled: z.boolean().meta({ description: 'Whether this server makes payouts. When false, the other fields are null and payouts is what was paid before.' }),
+  currency: z.literal('usd'),
+  setup: z
+    .strictObject({
+      status: PayoutSetupStatus,
+      actionRequired: z.boolean().meta({ description: "You have something to do on Stripe's pages: `POST /v1/payouts/onboarding` leads there." }),
+    })
+    .nullable(),
+  schedule: z
+    .strictObject({
+      day: count.meta({ description: 'The day of each month (UTC) payouts are made.', examples: [1] }),
+      nextDate: day.meta({ description: 'The next payout day.' }),
+      minimum: z.string().meta({ description: 'The least a payout can be, in dollars. Less waits for a later month.', examples: ['25.00'] }),
+      minimumMicros: count,
+      holdDays: count.meta({ description: 'Days earnings wait before they can be paid out.', examples: [30] }),
+    })
+    .nullable(),
+  balance: z
+    .strictObject({
+      earned: balanceAmount('Everything your machines have earned.'),
+      earnedMicros: micros,
+      held: balanceAmount('Earned in the last holdDays days (and today): not payable yet.'),
+      heldMicros: micros,
+      available: balanceAmount('Past the hold and not paid out yet. The next payout pays it, rounded down to the cent, if it is at least the minimum.'),
+      availableMicros: micros,
+      inProgress: balanceAmount('In payouts being made now.'),
+      inProgressMicros: micros,
+      paidOut: balanceAmount('Paid out so far.'),
+      paidOutMicros: micros,
+    })
+    .nullable(),
+  payouts: z.array(Payout).meta({ description: 'Every payout, newest first: at most one a month.' }),
+});
+
+export const PayoutLink = z.strictObject({
+  object: z.literal('payout_link'),
+  url: z.string().meta({ description: "A Stripe page. It works once, for a few minutes: send the person there at once.", examples: ['https://connect.stripe.com/…'] }),
+  expiresAt: timestamp.nullable(),
 });
 
 // ---- inference ----
@@ -835,3 +900,4 @@ export type MachineView = z.infer<typeof Machine>;
 export type ModelListView = z.infer<typeof ModelList>;
 export type PaymentView = z.infer<typeof Payment>;
 export type BillingView = z.infer<typeof Billing>;
+export type PayoutsView = z.infer<typeof Payouts>;

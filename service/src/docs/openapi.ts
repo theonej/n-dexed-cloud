@@ -48,11 +48,12 @@ import { CONTACTS_PER_HOUR_PER_IP, ContactInput } from '../routes/contact.js';
 import { DownloadFileQuery, DownloadLinkQuery } from '../routes/downloads.js';
 import { AccountUsageQuery, ReportUsageInput, RequestsQuery, UsageQuery } from '../routes/machines.js';
 import { EarningsQuery, MAX_EARNINGS_MONTHS } from '../routes/earnings.js';
-import { TIERS, dollars as usd } from '../pricing/rates.js';
+import { NETWORK_FEE_PERCENT, OWNER_SHARE_PERCENT, TIERS, dollars as usd } from '../pricing/rates.js';
 import { RouterReportInput } from '../routes/routerReports.js';
 import {
   CHECKOUTS_PER_ACCOUNT,
   LOGIN_ATTEMPTS_PER_EMAIL,
+  PAYOUT_LINKS_PER_ACCOUNT,
   PASSWORD_RESETS_PER_EMAIL,
   ROUTER_REPORTS_PER_HOUR,
   VERIFICATION_EMAILS_PER_ACCOUNT,
@@ -152,6 +153,11 @@ const RESPONSE_SCHEMAS = {
   PaymentList: S.PaymentList,
   Checkout: S.Checkout,
   WebhookReceived: S.WebhookReceived,
+  PayoutStatus: S.PayoutStatus,
+  Payout: S.Payout,
+  PayoutSetupStatus: S.PayoutSetupStatus,
+  Payouts: S.Payouts,
+  PayoutLink: S.PayoutLink,
   AdminMachine: S.AdminMachine,
   AdminMachineList: S.AdminMachineList,
 } satisfies Record<string, z.ZodType>;
@@ -198,6 +204,12 @@ const TAGS = [
     description:
       "Prepaid credit, which pays for requests other accounts' machines serve over the network. Add to it by card (Stripe) or with Bitcoin (BTCPay Server). " +
       'Checkouts need a session token; the balance and payments can also be read with an API key. The webhooks are called by the payment providers.',
+  },
+  {
+    name: 'Payouts',
+    description:
+      'What your machines earn, paid out once a month through Stripe, where this server makes payouts. ' +
+      "Setting them up, and Stripe's dashboard, need a session token: they lead to Stripe's pages, which are for people. What is owed can also be read with an API key.",
   },
   {
     name: 'Contact',
@@ -871,8 +883,9 @@ export function buildOperations(config: Config): Operation[] {
       tag: 'Usage',
       summary: 'Earnings by month',
       description:
-        'What your machines earned in each calendar month (UTC), machine by machine. Every token a machine serves earns ' +
-        `$${config.pricePerTokenUsd}, prompt and completion alike. Deleted machines are listed in the months they served requests.`,
+        `What your machines earned in each calendar month (UTC), machine by machine: ${OWNER_SHARE_PERCENT}% of what other accounts paid for the requests ` +
+        `your machines served them over the network. n-dexed keeps the other ${NETWORK_FEE_PERCENT}%. Requests your own account sends cost nothing and earn nothing. ` +
+        'Deleted machines are listed in the months they served requests.',
       auth: 'any',
       query: queryParams(EarningsQuery, {
         from: 'First month, inclusive. Default: 11 months before `to`.',
@@ -1452,6 +1465,59 @@ export function buildOperations(config: Config): Operation[] {
       },
     },
 
+    // ---- payouts ----
+    {
+      method: 'get',
+      path: '/v1/payouts',
+      operationId: 'getPayouts',
+      tag: 'Payouts',
+      summary: 'Your payouts',
+      description: config.payouts
+        ? 'Where your payout setup stands with Stripe, what you have earned, what is held and what can be paid out, and the payouts made. ' +
+          `Payouts are made on day ${config.payouts.day} of each month (UTC), to Stripe accounts in the United States, of earnings at least ` +
+          `${config.payouts.holdDays} days old, once they reach $${config.payouts.minimumUsd}.`
+        : 'This server does not make payouts: `enabled` is false.',
+      auth: 'any',
+      responses: { '200': { description: 'Your payouts.', schema: S.Payouts }, '401': unauthenticated },
+    },
+    {
+      method: 'post',
+      path: '/v1/payouts/onboarding',
+      operationId: 'startPayoutOnboarding',
+      tag: 'Payouts',
+      summary: 'Set up payouts',
+      description:
+        "A link to Stripe's pages, where you give Stripe your identity, tax and bank details; n-dexed never sees them. " +
+        'The first call makes your Stripe account. When you are done, Stripe sends you back to the [earnings page](/earnings). ' +
+        `Needs a verified email address. ${PAYOUT_LINKS_PER_ACCOUNT.limit} links an hour.`,
+      auth: 'session',
+      responses: {
+        '200': { description: "Where to send you: Stripe's onboarding.", schema: S.PayoutLink },
+        '401': unauthenticated,
+        '403': error('An API key was sent, or the email address is not verified yet (`email_not_verified`).'),
+        '409': error('Stripe refused to set up payouts for the account (`stripe_refused`).'),
+        '429': rateLimited,
+        '503': error('This server does not make payouts, or Stripe could not be reached (`payouts_unavailable`).', { 'Retry-After': retryAfter }),
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/payouts/dashboard',
+      operationId: 'openPayoutDashboard',
+      tag: 'Payouts',
+      summary: 'Open the Stripe dashboard',
+      description: `A link into your Stripe Express dashboard: your payouts into your bank, and your bank and tax details. ${PAYOUT_LINKS_PER_ACCOUNT.limit} links an hour, with the onboarding links.`,
+      auth: 'session',
+      responses: {
+        '200': { description: 'Where to send you.', schema: S.PayoutLink },
+        '401': unauthenticated,
+        '403': error('An API key was sent.'),
+        '409': error('Payouts are not set up yet (`payouts_not_set_up`), or Stripe refused (`stripe_refused`).'),
+        '429': rateLimited,
+        '503': error('This server does not make payouts, or Stripe could not be reached (`payouts_unavailable`).', { 'Retry-After': retryAfter }),
+      },
+    },
+
     // ---- admin ----
     {
       method: 'get',
@@ -1589,8 +1655,8 @@ you would not share with them.
 counts with \`POST /v1/requests/{requestId}/usage\`.
 - Request records are kept ${config.usageRecordTtlDays} days, hourly totals ${config.usageRecordTtlDays * 4} days and \
 daily totals indefinitely. Times are UTC.
-- Machines earn $${config.pricePerTokenUsd} for every token they serve, prompt and completion alike. \
-\`GET /v1/earnings\` adds it up by month.
+- Machines earn ${OWNER_SHARE_PERCENT}% of what other accounts pay for the requests they serve them. \
+\`GET /v1/earnings\` adds it up by month${config.payouts ? ', and `GET /v1/payouts` shows what is owed and paid out' : ''}.
 
 ## Errors
 

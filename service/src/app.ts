@@ -13,6 +13,7 @@ import { docsRoutes } from './routes/docs.js';
 import { contactRoutes } from './routes/contact.js';
 import { downloadRoutes } from './routes/downloads.js';
 import { earningsRoutes } from './routes/earnings.js';
+import { payoutRoutes } from './routes/payouts.js';
 import { inferenceRoutes } from './routes/inference.js';
 import { machineRoutes } from './routes/machines.js';
 import { playgroundRoutes } from './routes/playground.js';
@@ -124,6 +125,7 @@ export function buildApp(opts: BuildOptions) {
       playground: ['POST /v1/playground/chat/completions'],
       downloads: ['GET /v1/downloads', 'GET /v1/downloads/link', 'GET /v1/downloads/file', 'POST /v1/downloads/code'],
       billing: ['GET /v1/billing', 'POST /v1/billing/checkout', 'GET /v1/billing/payments', 'GET /v1/billing/payments/:id'],
+      payouts: ['GET /v1/payouts', 'POST /v1/payouts/onboarding', 'POST /v1/payouts/dashboard'],
       routers: ['POST /v1/router/report'],
     },
   }, services.networkModels);
@@ -146,6 +148,7 @@ export function buildApp(opts: BuildOptions) {
   downloadRoutes(app, services);
   contactRoutes(app, services);
   billingRoutes(app, services);
+  payoutRoutes(app, services);
   routerReportRoutes(app, services);
   adminRoutes(app, services);
 

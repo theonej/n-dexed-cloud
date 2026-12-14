@@ -2,7 +2,7 @@ import { DeleteCommand, GetCommand, TransactWriteCommand, UpdateCommand } from '
 import { conflict, notFound } from '../errors.js';
 import { newId, nowIso } from '../util.js';
 import { type Db, batchDelete, batchGet, failedConditions, isConditionFailed, isTransactionConditionFailed, queryAll } from './client.js';
-import { key, pk } from './table.js';
+import { GSI1, PAYEES_PARTITION, key, pk } from './table.js';
 
 export interface Account {
   accountId: string;
@@ -22,6 +22,12 @@ export interface Account {
    * take it a little below zero.
    */
   balanceMicros?: number;
+  /**
+   * The Stripe connected account that receives the account's payouts, once
+   * payouts are set up (payouts/service.ts). The account item then also
+   * carries GSI1 keys under PAYEES, so the monthly payout run finds it.
+   */
+  stripeAccountId?: string | undefined;
   createdAt: string;
   updatedAt: string;
 }
@@ -233,7 +239,43 @@ export class AccountRepo {
     }
   }
 
-  /** Deletes the account item, its usage rollups and its email claim. */
+  /**
+   * Records the Stripe account that receives the account's payouts, and lists
+   * the account among the payees. Returns the account as it is now: if it had
+   * one already, that one stays.
+   */
+  async setStripeAccount(accountId: string, stripeAccountId: string): Promise<Account> {
+    try {
+      const out = await this.db.doc.send(
+        new UpdateCommand({
+          TableName: this.db.table,
+          Key: key.account(accountId),
+          UpdateExpression: 'SET stripeAccountId = :s, GSI1PK = :payees, GSI1SK = :sk, updatedAt = :now',
+          ConditionExpression: 'attribute_exists(PK) AND attribute_not_exists(stripeAccountId)',
+          ExpressionAttributeValues: { ':s': stripeAccountId, ':payees': PAYEES_PARTITION, ':sk': pk.account(accountId), ':now': nowIso() },
+          ReturnValues: 'ALL_NEW',
+        }),
+      );
+      return toAccount(out.Attributes!);
+    } catch (err) {
+      if (!isConditionFailed(err)) throw err;
+      const current = await this.get(accountId);
+      if (!current) throw notFound('account not found');
+      return current;
+    }
+  }
+
+  /** Every account that has set up payouts. */
+  async listPayees(): Promise<Account[]> {
+    const items = await queryAll<Record<string, unknown>>(this.db, {
+      IndexName: GSI1,
+      KeyConditionExpression: 'GSI1PK = :pk',
+      ExpressionAttributeValues: { ':pk': PAYEES_PARTITION },
+    });
+    return items.map(toAccount);
+  }
+
+  /** Deletes the account item, its usage rollups, payments, payouts and email claim. */
   async purge(account: Account): Promise<void> {
     const keys = await queryAll<{ PK: string; SK: string }>(this.db, {
       KeyConditionExpression: 'PK = :pk',
@@ -266,6 +308,7 @@ function toAccount(item: Record<string, unknown>): Account {
     emailVerifiedAt: item.emailVerifiedAt as string | undefined,
     pendingEmail: item.pendingEmail as string | undefined,
     balanceMicros: (item.balanceMicros as number | undefined) ?? 0,
+    stripeAccountId: item.stripeAccountId as string | undefined,
     createdAt: item.createdAt as string,
     updatedAt: item.updatedAt as string,
   };

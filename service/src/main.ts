@@ -30,6 +30,7 @@ await app.listen({ port: config.port, host: config.host });
 if (config.healthCheckEnabled) services.health.start();
 services.traffic.start();
 services.report.start();
+services.payoutJob.start();
 
 let shuttingDown = false;
 async function shutdown(signal: string) {
@@ -46,6 +47,7 @@ async function shutdown(signal: string) {
   try {
     await services.health.stop();
     await services.report.stop();
+    await services.payoutJob.stop();
     await app.close(); // waits for requests in flight, streams included
     await services.traffic.stop(); // the last page views
     await services.scheduler.releaseAll();

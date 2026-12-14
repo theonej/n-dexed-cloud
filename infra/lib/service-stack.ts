@@ -99,6 +99,19 @@ export interface ServiceStackProps extends StackProps {
     readonly btcpayUrl?: string;
     readonly btcpayStoreId?: string;
   };
+  /**
+   * Monthly payouts of machine owners' earnings, through Stripe Connect,
+   * with the Stripe key in the payments secret: on `day` of each month
+   * (UTC, 1-28, default 1), of earnings at least `holdDays` old (default 30),
+   * once they reach `minimumUsd` whole dollars (default 25). Off unless
+   * enabled.
+   */
+  readonly payouts?: {
+    readonly enabled: boolean;
+    readonly day?: number;
+    readonly minimumUsd?: number;
+    readonly holdDays?: number;
+  };
   /** NAT gateways, one per AZ used; 2 survives an AZ outage. */
   readonly natGateways: number;
   readonly minTasks: number;
@@ -142,6 +155,30 @@ function adminEnvironment(adminEmails: string[] | undefined): Record<string, str
     if (!/^[^\s@<>,]+@[^\s@<>,]+\.[^\s@<>,]+$/.test(a)) throw new Error(`adminEmails must be addresses separated by commas; got ${JSON.stringify(a)}`);
   }
   return list.length ? { ADMIN_EMAILS: list.join(',') } : {};
+}
+
+/** The payout settings' container environment; checked here so a bad value fails the synth, not the tasks. */
+function payoutsEnvironment(payouts: ServiceStackProps['payouts'], payments: ServiceStackProps['payments']): Record<string, string> {
+  if (!payouts?.enabled) {
+    if (payouts && (payouts.day !== undefined || payouts.minimumUsd !== undefined || payouts.holdDays !== undefined)) {
+      throw new Error('payoutDay, payoutMinimumUsd and payoutHoldDays need payoutsEnabled=true');
+    }
+    return {};
+  }
+  if (!payments?.secretName) throw new Error('Payouts need paymentsSecretName: a secret holding STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET');
+  const whole = (name: string, v: number | undefined, min: number, max: number) => {
+    if (v !== undefined && !(Number.isInteger(v) && v >= min && v <= max)) throw new Error(`${name} must be a whole number from ${min} to ${max}; got ${v}`);
+    return v === undefined ? undefined : String(v);
+  };
+  const day = whole('payoutDay', payouts.day, 1, 28);
+  const minimum = whole('payoutMinimumUsd', payouts.minimumUsd, 1, 1_000_000);
+  const hold = whole('payoutHoldDays', payouts.holdDays, 0, 365);
+  return {
+    PAYOUTS_ENABLED: 'true',
+    ...(day ? { PAYOUT_DAY: day } : {}),
+    ...(minimum ? { PAYOUT_MINIMUM_USD: minimum } : {}),
+    ...(hold ? { PAYOUT_HOLD_DAYS: hold } : {}),
+  };
 }
 
 /** The payment settings' container environment; checked here so a bad value fails the synth, not the tasks. */
@@ -290,6 +327,7 @@ export class ServiceStack extends Stack {
           ...(props.binaries ? { BINARIES_BUCKET: props.binaries.bucket } : {}),
           ...(props.binaries?.region ? { BINARIES_REGION: props.binaries.region } : {}),
           ...paymentsEnvironment(props.payments),
+          ...payoutsEnvironment(props.payouts, props.payments),
         },
         secrets: {
           JWT_SECRET: ecs.Secret.fromSecretsManager(props.sessionSecret),

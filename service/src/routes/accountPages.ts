@@ -22,7 +22,6 @@ export function accountPageRoutes(app: FastifyInstance, config: Config) {
         js: js.href,
         verifyHours: config.emailVerificationTtlHours,
         resetMinutes: config.passwordResetTtlMinutes,
-        pricePerToken: config.pricePerTokenUsd,
         maxApiKeys: config.maxApiKeysPerAccount,
       }),
     );

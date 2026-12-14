@@ -13,7 +13,9 @@
 // The illustrations show token counts, never money. The FAQ states the
 // owner's share of what customers pay, from pricing/rates.ts.
 
+import type { PayoutConfig } from '../../config.js';
 import { NETWORK_FEE_PERCENT, OWNER_SHARE_PERCENT } from '../../pricing/rates.js';
+import { ordinal } from '../shared.js';
 import { FAVICON, MARK, esc, keepName } from '../shared.js';
 
 export interface SiteOptions {
@@ -22,6 +24,17 @@ export interface SiteOptions {
   /** The API's base URL for the code sample, such as https://api.example.com/v1. */
   apiBase: string;
   year: number;
+  /** The payout schedule (config.payouts), for the FAQ; null when the deployment makes no payouts. */
+  payouts: PayoutConfig | null;
+}
+
+/** The FAQ's answer on payouts: the schedule, or that it will be published. */
+function payoutAnswer(payouts: PayoutConfig | null): string {
+  if (!payouts) return 'n-dexed is in early access: when and how payouts are made will be published before they begin.';
+  return (
+    `Once a month, on the ${ordinal(payouts.day)} (UTC), n-dexed pays what you've earned through Stripe, once it comes to at least $${payouts.minimumUsd}. ` +
+    `Earnings are paid once they're ${payouts.holdDays} ${payouts.holdDays === 1 ? 'day' : 'days'} old. Set up payouts from your Earnings page; for now, they're for Stripe accounts in the United States.`
+  );
 }
 
 const DESCRIPTION =
@@ -314,7 +327,7 @@ ${siteHeader(true)}
 <div class="faq">
 <details><summary>Can I still use my computer?</summary><p>Yes. Your machine serves one request at a time, and only when it's free. A request does use the GPU or CPU while it runs, so you may notice it during heavy work. Stop the server whenever you want the machine to yourself.</p></details>
 <details><summary>How are tokens counted?</summary><p>From the usage each response reports: prompt tokens, which the request sent, and completion tokens, which your machine generated. If a client disconnects partway through a stream, the completion is estimated from what was already streamed, and the record is marked as estimated.</p></details>
-<details><summary>How and when do I get paid?</summary>${keepName(`<p>Earnings follow the tokens your machines serve: you get ${OWNER_SHARE_PERCENT}% of what customers pay for each request your machines serve, and n-dexed keeps ${NETWORK_FEE_PERCENT}% as its fee, as the <a href="/terms#fee">terms of service</a> set out. n-dexed is in early access: when and how payouts are made will be published before they begin.</p>`)}</details>
+<details><summary>How and when do I get paid?</summary>${keepName(`<p>Earnings follow the tokens your machines serve: you get ${OWNER_SHARE_PERCENT}% of what customers pay for each request your machines serve, and n-dexed keeps ${NETWORK_FEE_PERCENT}% as its fee, as the <a href="/terms#fee">terms of service</a> set out. ${payoutAnswer(o.payouts)}</p>`)}</details>
 <details><summary>Can n-dexed see my files?</summary>${keepName('<p>Not on macOS or Linux. There the n-dexed server runs in a sandbox that your operating system enforces: it can read and write its own folder, <code>~/.n-dexed</code>, and no other file, and it can\'t start other programs. It checks that the sandbox is in place before it serves, and won\'t serve without it. Windows has no sandbox for it yet: there the server says so, and serves without one.</p>')}</details>
 <details><summary>Is it safe to open a port on my network?</summary><p>Your server accepts only connections that present a certificate it issued, so nobody else can use it. You can also limit the port to the network's fixed addresses. The installer never takes over a port that another device already forwards.</p></details>
 <details><summary>Which models can my machine serve?</summary><p>Open-weight models in GGUF format, including Llama 3.2, Qwen 2.5, Qwen 3, SmolLM2 and TinyLlama. The installer measures your hardware and recommends one.</p></details>

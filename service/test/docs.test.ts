@@ -20,7 +20,7 @@ const ADMIN = 'docs-admin@example.com';
 
 beforeAll(async () => {
   pay = await FakePayments.start();
-  h = await startHarness({ ...pay.config, adminEmails: [ADMIN] });
+  h = await startHarness({ ...pay.config, adminEmails: [ADMIN], payouts: { day: 1, minimumUsd: 25, holdDays: 30 } });
   node = await FakeNode.start({ apiKey: 'node-secret-key-0123456789' });
   operations = new Map(buildOperations(h.config).map((op) => [`${op.method.toUpperCase()} ${op.path}`, op]));
 });
@@ -347,8 +347,8 @@ describe('responses match the documentation', () => {
     check('GET /v1/usage', await call('GET', '/v1/usage?from=2026-12-12&to=2026-01-01', { token }));
     const earnings = check('GET /v1/earnings', await call('GET', '/v1/earnings', { token: apiKey }));
     expect(earnings.body.months).toHaveLength(12);
-    expect(earnings.body.totals.requests).toBe(4);
-    expect(earnings.body.totals.requests).toBe(4);
+    // Those requests went to the account's own machine: they earn nothing.
+    expect(earnings.body.totals.requests).toBe(0);
     check('GET /v1/earnings', await call('GET', '/v1/earnings?from=2026-13', { token }));
 
     // billing
@@ -378,6 +378,18 @@ describe('responses match the documentation', () => {
     check('POST /v1/billing/webhooks/btcpay', await btcpayHook('sha256=00'));
     const credited = check('GET /v1/billing', await call('GET', '/v1/billing', { token }));
     expect(credited.body.balance).toBe('75.000000');
+
+    // payouts: set up with Stripe, then its dashboard
+    check('GET /v1/payouts', await call('GET', '/v1/payouts', { token: apiKey }));
+    check('GET /v1/payouts', await call('GET', '/v1/payouts'));
+    check('POST /v1/payouts/dashboard', await call('POST', '/v1/payouts/dashboard', { token })); // 409: not set up
+    check('POST /v1/payouts/onboarding', await call('POST', '/v1/payouts/onboarding', { token: apiKey }));
+    const onboarding = check('POST /v1/payouts/onboarding', await call('POST', '/v1/payouts/onboarding', { token }));
+    expect(onboarding.body.url).toMatch(/^https:\/\//);
+    check('POST /v1/payouts/dashboard', await call('POST', '/v1/payouts/dashboard', { token: apiKey }));
+    check('POST /v1/payouts/dashboard', await call('POST', '/v1/payouts/dashboard', { token }));
+    const payouts = check('GET /v1/payouts', await call('GET', '/v1/payouts', { token }));
+    expect(payouts.body.setup.status).toBe('needs_information');
 
     // admin: every machine, for the administrators only
     const admin = await h.signup(ADMIN);
@@ -487,6 +499,10 @@ describe('responses match the documentation', () => {
       'POST /v1/billing/checkout 403',
       'GET /v1/billing/payments 400',
       'GET /v1/billing/payments/{id} 404',
+      'GET /v1/payouts 401',
+      'POST /v1/payouts/onboarding 403',
+      'POST /v1/payouts/dashboard 403',
+      'POST /v1/payouts/dashboard 409',
       'POST /v1/billing/webhooks/stripe 400',
       'POST /v1/billing/webhooks/btcpay 400',
       'GET /v1/admin/machines 400',

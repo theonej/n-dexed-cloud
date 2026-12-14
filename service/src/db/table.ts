@@ -1,9 +1,11 @@
 // Single-table layout. Every entity lives in one DynamoDB table:
 //
 //   Entity               PK                    SK                         GSI1PK / GSI1SK               GSI2PK / GSI2SK
-//   Account              ACCOUNT#<id>          ACCOUNT
+//   Account              ACCOUNT#<id>          ACCOUNT                    PAYEES / ACCOUNT#<id> (once payouts are set up)
 //   Account usage/day    ACCOUNT#<id>          USAGE#D#<yyyy-mm-dd>
 //   Payment (credit)     ACCOUNT#<id>          PAYMENT#<paymentId>        (ids sort by time: db/payments.ts)
+//   Payout (earnings)    ACCOUNT#<id>          PAYOUT#<payoutId>          (one a month: db/payouts.ts)
+//   Payout run           PAYOUTS               RUN#<yyyy-mm>              (claimed by one task a month)
 //   Email (unique)       EMAIL#<email>         EMAIL
 //   API key              APIKEY#<sha256>       APIKEY                     ACCOUNT#<id> / APIKEY#<keyId>
 //   Machine              MACHINE#<id>          MACHINE                    ACCOUNT#<id> / MACHINE#<id>   HEALTH / <due ISO time>
@@ -22,7 +24,8 @@
 // Customers are companies that run the n-dexed router (private AI): see
 // db/customers.ts.
 //
-// GSI1 lists an account's machines and API keys, and all customers. GSI2 is
+// GSI1 lists an account's machines and API keys, all customers, and the
+// accounts that have set up payouts (payees). GSI2 is
 // sparse (only enabled machines carry it) and keys-only: it finds machines
 // whose health check is due.
 // "expiresAt" is the TTL attribute (epoch seconds).
@@ -48,6 +51,8 @@ export const key = {
   customerRouter: (customerId: string, routerId: string) => ({ PK: `CUSTOMER#${customerId}`, SK: `ROUTER#${routerId}` }),
   customerDay: (customerId: string, day: string) => ({ PK: `CUSTOMER#${customerId}`, SK: `REPORT#D#${day}` }),
   license: (hash: string) => ({ PK: `LICENSE#${hash}`, SK: 'LICENSE' }),
+  payout: (accountId: string, payoutId: string) => ({ PK: `ACCOUNT#${accountId}`, SK: `PAYOUT#${payoutId}` }),
+  payoutRun: (month: string) => ({ PK: 'PAYOUTS', SK: `RUN#${month}` }),
 };
 
 export const pk = {
@@ -58,6 +63,8 @@ export const pk = {
 
 /** The GSI1 partition that lists every customer. */
 export const CUSTOMERS_PARTITION = 'CUSTOMERS';
+/** The GSI1 partition that lists every account that has set up payouts. */
+export const PAYEES_PARTITION = 'PAYEES';
 
 /** CreateTable input matching the production table, for local development and tests. */
 export function createTableInput(tableName: string): CreateTableCommandInput {

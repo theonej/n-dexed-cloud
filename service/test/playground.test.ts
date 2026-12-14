@@ -7,7 +7,7 @@ import { PutCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { type UsageBucket, requestView } from '../src/db/usage.js';
 import { ChatCompletionChunk } from '../src/docs/schemas.js';
-import { TokenPrice, buildEarnings } from '../src/earnings/earnings.js';
+import { buildEarnings } from '../src/earnings/earnings.js';
 import { PLAYGROUND_DEFAULT_MAX_TOKENS, PLAYGROUND_REQUESTS_PER_MINUTE } from '../src/playground/playground.js';
 import { FakeNode } from './support/fakeNode.js';
 import { type Harness, startHarness } from './support/harness.js';
@@ -101,11 +101,11 @@ describe('the playground', () => {
     const m = await h.registerMachine(u.token, n);
     const apiKey = await apiKeyFor(u.token);
 
-    // A request from a program first: billable, and earning.
+    // A request from a program first: billable, but served by the account's own machine, so it earns nothing either.
     expect((await h.call('POST', '/v1/chat/completions', { token: apiKey, body: { messages } })).status).toBe(200);
     const before = await figures(u.token, m.id);
     expect(before.daily.totals).toMatchObject({ requests: 1, totalTokens: 15, ...NONE });
-    expect(before.earnings.totals).toMatchObject({ requests: 1, totalTokens: 15 });
+    expect(before.earnings.totals).toMatchObject({ requests: 0, tokens: 0, earnings: '0.000000' });
 
     const res = await playground(u.token, { machine: m.id, messages });
     expect(res.status).toBe(200);
@@ -401,7 +401,7 @@ describe('the playground', () => {
     expect(text(res.body)).toBe('Hello, world!');
     const after = await figures(u.token, m.id);
     expect(after.daily.totals).toMatchObject({ requests: 1, nonBillableRequests: 1, nonBillableTokens: 15 });
-    expect(after.earnings.totals).toMatchObject({ requests: 0, totalTokens: 0, earnings: '0.0000' });
+    expect(after.earnings.totals).toMatchObject({ requests: 0, tokens: 0, earnings: '0.000000' });
 
     const real = await h.call('POST', '/v1/chat/completions', { token: u.token, body: { messages } });
     expect(real.status).toBe(503);
@@ -527,7 +527,7 @@ describe('the playground', () => {
       nonBillableTokens: 50,
     });
     expect(reported.lifetime).toMatchObject({ totalTokens: 50, nonBillableTokens: 50 });
-    expect(reported.earnings.totals).toMatchObject({ requests: 0, totalTokens: 0, earnings: '0.0000' });
+    expect(reported.earnings.totals).toMatchObject({ requests: 0, tokens: 0, earnings: '0.000000' });
 
     // The lease was given back: the machine takes the next request at once.
     n.opts.tokenDelayMs = 0;
@@ -564,15 +564,15 @@ describe('non-billable usage', () => {
     costMicros: 0,
   });
 
-  it('earns nothing: earnings count only the billable part of each day', () => {
-    const result = buildEarnings(TokenPrice.parse('0.0001'), '2026-12', '2026-12', [
+  it('earns nothing: only requests served for other accounts earn, and a playground request never is one', () => {
+    const result = buildEarnings('2026-12', '2026-12', [
       {
         machine: { machineId: 'm1', name: 'studio', status: 'online', createdAt: '2026-12-01T00:00:00.000Z' },
         days: [bucket('2026-12-03', [1_000, 500], [200, 300]), bucket('2026-12-04', [50, 50], [50, 50], 1, 1)],
       },
     ]);
-    expect(result.totals).toEqual({ requests: 1, promptTokens: 800, completionTokens: 200, totalTokens: 1_000, earnings: '0.1000' });
-    expect(result.months[0]!.machines[0]).toMatchObject({ requests: 1, totalTokens: 1_000, earnings: '0.1000' });
+    expect(result.totals).toMatchObject({ requests: 0, tokens: 0, earnings: '0.000000' });
+    expect(result.months[0]!.machines[0]).toMatchObject({ name: 'studio', requests: 0, earnings: '0.000000' });
   });
 
   it('reads records and rollups from before it existed as billable requests from programs', async () => {
