@@ -15,6 +15,7 @@ import { MODELS_CSS } from '../web/models/style.js';
 import { renderPricingPage } from '../web/pricing/page.js';
 import { PRICING_CSS } from '../web/pricing/style.js';
 import { renderPrivateAiPage } from '../web/private-ai/page.js';
+import { PRIVATE_AI_JS } from '../web/private-ai/scripts.js';
 import { PRIVATE_AI_CSS } from '../web/private-ai/style.js';
 import { DOWNLOADS_JS } from '../web/downloads/scripts.js';
 import { DOWNLOADS_CSS } from '../web/downloads/style.js';
@@ -34,6 +35,7 @@ export function siteRoutes(app: FastifyInstance, config: Config, info: object, n
   const modelsCss = asset('/static/models.css', MODELS_CSS);
   const termsCss = asset('/static/terms.css', TERMS_CSS);
   const privateAiCss = asset('/static/private-ai.css', PRIVATE_AI_CSS);
+  const privateAiJs = asset('/static/private-ai.js', PRIVATE_AI_JS);
   servePages(app, {
     '/static/site.css': css,
     '/static/downloads.css': downloadsCss,
@@ -42,6 +44,7 @@ export function siteRoutes(app: FastifyInstance, config: Config, info: object, n
     '/static/models.css': modelsCss,
     '/static/terms.css': termsCss,
     '/static/private-ai.css': privateAiCss,
+    '/static/private-ai.js': privateAiJs,
     '/downloads': html(renderDownloadsPage({ siteCss: css.href, css: downloadsCss.href, js: downloadsJs.href, year })),
     // Plain text, so that people can read it before they run it.
     '/install.sh': {
@@ -50,7 +53,7 @@ export function siteRoutes(app: FastifyInstance, config: Config, info: object, n
       cache: 'public, max-age=300',
     },
     '/pricing': html(renderPricingPage({ siteCss: css.href, css: pricingCss.href, year })),
-    '/private-ai': html(renderPrivateAiPage({ siteCss: css.href, css: privateAiCss.href, year })),
+    '/private-ai': html(renderPrivateAiPage({ siteCss: css.href, css: privateAiCss.href, js: privateAiJs.href, year })),
     '/terms': html(renderTermsPage({ siteCss: css.href, css: termsCss.href, year, recordDays: config.usageRecordTtlDays })),
   });
 

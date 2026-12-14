@@ -105,6 +105,8 @@ export interface Config {
 
   /** Who gets the daily report of page views and sign-ups; none turns it off. */
   reportEmailTo: string[];
+  /** Where messages from the form on the page for companies (/private-ai) are sent. */
+  salesEmailTo: string;
   /** The hour (UTC, 0-23) after which the previous day's report is sent. */
   reportHourUtc: number;
 }
@@ -171,6 +173,7 @@ export function loadConfig(env: Env = process.env): Config {
     networkStatsCacheSeconds: int(env, 'NETWORK_STATS_CACHE_SECONDS', 60),
     reportEmailTo: emails(env, 'REPORT_EMAIL_TO'),
     reportHourUtc: hour(env, 'REPORT_HOUR_UTC', 13),
+    salesEmailTo: email(env, 'SALES_EMAIL_TO', 'sales@n-dexed.com'),
   };
 }
 
@@ -199,6 +202,13 @@ function emails(env: Env, name: string): string[] {
     }
   }
   return list;
+}
+
+/** One email address. */
+function email(env: Env, name: string, fallback: string): string {
+  const list = emails(env, name);
+  if (list.length > 1) throw new Error(`${name} must be one email address, got ${list.length}`);
+  return list[0] ?? fallback;
 }
 
 /** An hour of the day, 0 to 23. */

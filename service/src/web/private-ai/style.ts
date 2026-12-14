@@ -1,6 +1,6 @@
 // The styles of the page for companies (page.ts). It also loads the website's
 // stylesheet, and uses its hero, sections, cards, buttons and the routing
-// diagram's nodes and machines.
+// diagram's nodes and machines. The contact form's are here too.
 
 export const PRIVATE_AI_CSS = `
 .pill .icon { width: 14px; height: 14px; margin: 0; padding: 0; color: var(--green); background: none; border-radius: 0; }
@@ -94,12 +94,61 @@ export const PRIVATE_AI_CSS = `
 .plan .btn { width: 100%; }
 .plan-note { margin: 12px 0 0; color: var(--faint); font-size: 13px; text-align: center; }
 
-.final .final-mail { margin: 24px 0 0; color: var(--faint); font-size: 15px; }
+/* Talk to us: the contact form, and what replaces it once the message is sent. */
+.contact-card { padding: 30px 28px; background: var(--surface); border: 1px solid var(--edge); border-radius: 22px; box-shadow: var(--shadow); }
+.contact-form { display: grid; gap: 16px; }
+.contact-form[hidden], .contact-done[hidden] { display: none; }
+.field { display: grid; gap: 6px; min-width: 0; }
+.field label { color: var(--text); font-size: 14px; font-weight: 600; }
+.optional { color: var(--faint); font-weight: 500; }
+.field input, .field textarea {
+  width: 100%;
+  padding: 11px 13px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.4;
+}
+.field textarea { min-height: 120px; resize: vertical; line-height: 1.5; }
+.field input:focus-visible, .field textarea:focus-visible { border-color: var(--accent); outline: 2px solid color-mix(in srgb, var(--accent) 35%, transparent); outline-offset: 0; border-radius: 10px; }
+.field input:user-invalid, .field textarea:user-invalid { border-color: var(--red); }
+.field-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; }
+/* Side by side, a label that wraps keeps its box level with its neighbour's. */
+.field-row .field { grid-template-rows: 1fr auto; }
+.field-row label { align-self: end; }
+.form-error { margin: 0; color: var(--red); font-size: 14.5px; }
+.form-error:empty { display: none; }
+.contact-form .btn { width: 100%; border: 0; font-family: inherit; cursor: pointer; }
+.contact-form .btn:disabled { cursor: progress; opacity: 0.65; transform: none; }
+.form-note { margin: 0; color: var(--faint); font-size: 13.5px; }
+.contact-done { padding: 8px 0; }
+.contact-done::before {
+  content: "✓";
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 18px;
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+  border-radius: 50%;
+  font-size: 18px;
+  font-weight: 700;
+}
+.contact-done h3 { font-size: 20px; }
+.contact-done h3:focus { outline: none; }
+.contact-done p:not([class]) { margin: 0; color: var(--muted); font-size: 15.5px; }
+.contact-done strong { color: var(--text); overflow-wrap: anywhere; }
 
 @media (max-width: 560px) {
   .estate-net { padding: 18px 14px 16px; }
   .estate-machines { grid-template-columns: minmax(0, 1fr); }
   .plan { padding: 26px 20px 20px; }
   .plan-price strong { font-size: 46px; }
+  .contact-card { padding: 24px 18px; }
+  .field-row { grid-template-columns: minmax(0, 1fr); }
 }
 `;

@@ -11,23 +11,30 @@
 // computer (the sandbox, mutual TLS, one request at a time while idle) is what
 // the server enforces today, as the home page says: keep the two in step.
 //
-// No script, like the rest of the website. Companies get in touch by email.
+// Companies get in touch through the form at the end of the page, which its
+// script (scripts.ts) sends to POST /v1/contact; every "Talk to us" leads
+// there. The page has no other script.
 
+import {
+  CONTACT_COMPANY_MAX_LENGTH,
+  CONTACT_MAX_MACHINES,
+  CONTACT_MESSAGE_MAX_LENGTH,
+  CONTACT_NAME_MAX_LENGTH,
+} from '../../routes/contact.js';
+import { EMAIL_MAX_LENGTH } from '../../routes/account.js';
 import { esc, keepName } from '../shared.js';
 import { ICONS, icon, siteFooter, siteHead, siteHeader } from '../site/page.js';
 
 export interface PrivateAiPageOptions {
-  /** URLs of the website's stylesheet and this page's own. */
+  /** URLs of the website's stylesheet, and this page's own stylesheet and script. */
   siteCss: string;
   css: string;
+  js: string;
   year: number;
 }
 
 /** The plan's lowest price: US dollars per enrolled machine, per month. */
 export const PRICE_PER_MACHINE = 100;
-
-/** Where companies write to. */
-export const SALES_EMAIL = 'sales@n-dexed.com';
 
 /** The office in the pricing example. */
 export const EXAMPLE_MACHINES = 25;
@@ -36,10 +43,8 @@ const usd = (n: number) => `$${n.toLocaleString('en-US')}`;
 
 const DESCRIPTION = `Run private AI for your company on the computers your employees already use. Prompts, answers and files never leave your company. From ${usd(PRICE_PER_MACHINE)} per machine per month.`;
 
-/** Where the sales address goes in the page's main part (see renderPrivateAiPage). */
-const EMAIL = '\u0000email\u0000';
-
-const CONTACT = `mailto:${SALES_EMAIL}?subject=${encodeURIComponent('Private AI for our company')}`;
+/** Where every "Talk to us" leads: the form. */
+const CONTACT = '#contact';
 
 const MORE_ICONS = {
   shield: icon('<path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.4-7.5 9.5-4.3-1.1-7.5-4.9-7.5-9.5V6z"/><path d="M9 12l2 2 4-4"/>'),
@@ -50,8 +55,6 @@ const MORE_ICONS = {
 
 export function renderPrivateAiPage(o: PrivateAiPageOptions): string {
   const price = usd(PRICE_PER_MACHINE);
-  // keepName keeps "n-dexed" on one line throughout; the sales address is put
-  // in after it (at EMAIL), so that the "n-dexed" in it isn't wrapped too.
   const main = `<section class="hero pa-hero">
 <div class="wrap hero-grid">
 <div class="hero-copy">
@@ -59,7 +62,7 @@ export function renderPrivateAiPage(o: PrivateAiPageOptions): string {
 <h1>Private AI,<br> <span class="grad">on your own machines.</span></h1>
 <p class="lede">Run AI for your whole company on the computers your employees already use. n-dexed pools their idle machines into one internal AI service, and every prompt, answer and file stays inside your company.</p>
 <div class="cta">
-<a class="btn btn-primary" href="${esc(CONTACT)}">Talk to us <span aria-hidden="true">→</span></a>
+<a class="btn btn-primary" href="${CONTACT}">Talk to us <span aria-hidden="true">→</span></a>
 <a class="btn btn-ghost" href="#privacy">How your data stays private</a>
 </div>
 <p class="fine">From ${price} per machine per month. For Mac, Linux and Windows computers.</p>
@@ -179,7 +182,7 @@ export function renderPrivateAiPage(o: PrivateAiPageOptions): string {
 <li>Open-weight models, picked for each computer</li>
 <li>No charge per token</li>
 </ul>
-<a class="btn btn-primary" href="${esc(CONTACT)}">Talk to us</a>
+<a class="btn btn-primary" href="${CONTACT}">Talk to us</a>
 <p class="plan-note">Prices are in US dollars.</p>
 </article>
 </div>
@@ -198,26 +201,55 @@ export function renderPrivateAiPage(o: PrivateAiPageOptions): string {
 <details><summary>Can the n-dexed server read an employee's files?</summary><p>No. It runs in a sandbox that the operating system enforces: it can read and write its own folder, <code>~/.n-dexed</code>, and no other file, and it can't start other programs. It checks that the sandbox is in place before it serves, and won't serve without it.</p></details>
 <details><summary>Which models can we run?</summary><p>Open-weight models in GGUF format, including Llama 3.2, Qwen 2.5, Qwen 3, SmolLM2 and TinyLlama. The installer measures each computer and recommends a model that fits it.</p></details>
 <details><summary>Do we need new hardware?</summary><p>No. Apple Silicon Macs (M1 or newer) run models on the GPU, and other Mac, Linux and Windows computers run them on the CPU. The router needs a server or cloud account of your own, but it doesn't run models.</p></details>
-<details><summary>What does it cost?</summary><p>From ${price} per machine per month, with no charge per token. <a href="${esc(CONTACT)}">Tell us about your team</a> and we'll send you a price.</p></details>
+<details><summary>What does it cost?</summary><p>From ${price} per machine per month, with no charge per token. <a href="${CONTACT}">Tell us about your team</a> and we'll send you a price.</p></details>
 </div>
 </div>
 </section>
 
-<section class="final">
-<div class="wrap">
-<div class="final-inner">
-<h2>Keep your company's AI inside your company.</h2>
-<p>Tell us about your team and its computers, and we'll help you set it up.</p>
-<div class="cta">
-<a class="btn btn-primary" href="${esc(CONTACT)}">Talk to us <span aria-hidden="true">→</span></a>
-<a class="btn btn-ghost" href="#how">See how it works</a>
+<section id="contact" class="section contact">
+<div class="wrap split top">
+<div>
+<p class="kicker">Talk to us</p>
+<h2>Keep your company's AI inside your company</h2>
+<p>Tell us about your company and its computers. Our sales team will write back with a price, and help you set it up.</p>
 </div>
-<p class="final-mail">Or write to <a href="${esc(CONTACT)}">${EMAIL}</a></p>
+<div class="contact-card">
+<form class="contact-form" id="contact-form" aria-label="Talk to us">
+<div class="field">
+<label for="contact-name">Your name</label>
+<input id="contact-name" name="name" type="text" autocomplete="name" required maxlength="${CONTACT_NAME_MAX_LENGTH}">
+</div>
+<div class="field">
+<label for="contact-email">Work email</label>
+<input id="contact-email" name="email" type="email" autocomplete="email" required maxlength="${EMAIL_MAX_LENGTH}">
+</div>
+<div class="field-row">
+<div class="field">
+<label for="contact-company">Company</label>
+<input id="contact-company" name="company" type="text" autocomplete="organization" required maxlength="${CONTACT_COMPANY_MAX_LENGTH}">
+</div>
+<div class="field">
+<label for="contact-machines">Number of computers <span class="optional">(optional)</span></label>
+<input id="contact-machines" name="machines" type="number" inputmode="numeric" min="1" max="${CONTACT_MAX_MACHINES}" step="1">
+</div>
+</div>
+<div class="field">
+<label for="contact-message">What would you use it for? <span class="optional">(optional)</span></label>
+<textarea id="contact-message" name="message" rows="5" maxlength="${CONTACT_MESSAGE_MAX_LENGTH}"></textarea>
+</div>
+<p class="form-error" id="contact-error" role="alert"></p>
+<button class="btn btn-primary" type="submit" id="contact-send">Send message</button>
+<noscript><p class="form-note">This form needs JavaScript. Turn it on to send your message.</p></noscript>
+</form>
+<div class="contact-done" id="contact-done" hidden>
+<h3 id="contact-done-title" tabindex="-1">Thanks. Your message is on its way.</h3>
+<p>Our sales team will write back to you at <strong id="contact-done-email"></strong>.</p>
+</div>
 </div>
 </div>
 </section>`;
 
-  return `${siteHead({ title: 'Private AI for companies · n-dexed', description: DESCRIPTION, css: [o.siteCss, o.css] })}
+  return `${siteHead({ title: 'Private AI for companies · n-dexed', description: DESCRIPTION, css: [o.siteCss, o.css], js: o.js })}
 <meta property="og:type" content="website">
 <meta property="og:title" content="n-dexed: private AI on your own machines">
 <meta property="og:description" content="${esc(DESCRIPTION)}">
@@ -226,7 +258,7 @@ export function renderPrivateAiPage(o: PrivateAiPageOptions): string {
 ${siteHeader(false)}
 
 <main id="main">
-${keepName(main).replace(EMAIL, esc(SALES_EMAIL))}
+${keepName(main)}
 </main>
 
 ${siteFooter(o.year)}
