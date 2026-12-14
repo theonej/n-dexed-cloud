@@ -8,7 +8,7 @@
 // This offers a plan that the service doesn't run yet: here, the router is
 // n-dexed's own cloud, which relays each request. Keep the page to what the
 // in-house router will do. What it says about the n-dexed server on each
-// computer (the sandbox, mutual TLS, one request at a time while idle) is what
+// computer (the sandbox on macOS and Linux, mutual TLS, one request at a time while idle) is what
 // the server enforces today, as the home page says: keep the two in step.
 //
 // Companies get in touch through the form at the end of the page, which its
@@ -157,7 +157,7 @@ export function renderPrivateAiPage(o: PrivateAiPageOptions): string {
 <div class="features">
 <article>${ICONS.idle}<h3>Idle time only</h3><p>The router gives a computer one request at a time, and only while it's free. If someone is using theirs, the request goes to another.</p></article>
 <article>${ICONS.pause}<h3>Pause any time</h3><p>Anyone can stop their computer serving when they need all of it. Requests route around it until it's back.</p></article>
-<article>${MORE_ICONS.shield}<h3>Sandboxed</h3><p>The n-dexed server reads and writes only its own folder. The operating system keeps it out of the employee's documents, email and browser data.</p></article>
+<article>${MORE_ICONS.shield}<h3>Sandboxed</h3><p>On macOS and Linux, the n-dexed server reads and writes only its own folder. The operating system keeps it out of the employee's documents, email and browser data.</p></article>
 <article>${ICONS.pulse}<h3>Health-checked</h3><p>The router checks every computer regularly, and sends requests only to the ones that answer.</p></article>
 <article>${MORE_ICONS.chip}<h3>Sized to each computer</h3><p>Apple Silicon Macs run models on the GPU, and other computers on the CPU. The installer picks a model each one can run.</p></article>
 <article>${MORE_ICONS.remove}<h3>Removed in one command</h3><p>When someone leaves or a laptop is replaced, one command removes the machine and revokes its certificate at once.</p></article>
@@ -198,7 +198,7 @@ export function renderPrivateAiPage(o: PrivateAiPageOptions): string {
 <details><summary>Does any of our data leave the company?</summary><p>No. Prompts, answers and attached files travel only between your apps, your router and your employees' computers. The router sends n-dexed one thing: how many machines are enrolled, so we can bill you.</p></details>
 <details><summary>Can n-dexed see our prompts?</summary><p>No. n-dexed runs no part of the system that handles them, so it never receives them. It can't read them, keep them or train on them.</p></details>
 <details><summary>Will employees notice it running?</summary><p>A computer serves one request at a time, and only when it's free. A request does use the GPU or CPU while it runs, so it may be noticeable during heavy work. Anyone can pause serving whenever they want their whole machine.</p></details>
-<details><summary>Can the n-dexed server read an employee's files?</summary><p>No. It runs in a sandbox that the operating system enforces: it can read and write its own folder, <code>~/.n-dexed</code>, and no other file, and it can't start other programs. It checks that the sandbox is in place before it serves, and won't serve without it.</p></details>
+<details><summary>Can the n-dexed server read an employee's files?</summary><p>Not on macOS or Linux. There it runs in a sandbox that the operating system enforces: it can read and write its own folder, <code>~/.n-dexed</code>, and no other file, and it can't start other programs. It checks that the sandbox is in place before it serves, and won't serve without it. Windows has no sandbox for it yet: there the server says so, and serves without one. The router's console shows which machines are sandboxed.</p></details>
 <details><summary>Which models can we run?</summary><p>Open-weight models in GGUF format, including Llama 3.2, Qwen 2.5, Qwen 3, SmolLM2 and TinyLlama. The installer measures each computer and recommends a model that fits it.</p></details>
 <details><summary>Do we need new hardware?</summary><p>No. Apple Silicon Macs (M1 or newer) run models on the GPU, and other Mac, Linux and Windows computers run them on the CPU. The router needs a server or cloud account of your own, but it doesn't run models.</p></details>
 <details><summary>What does it cost?</summary><p>From ${price} per machine per month, with no charge per token. <a href="${CONTACT}">Tell us about your team</a> and we'll send you a price.</p></details>
