@@ -258,7 +258,7 @@ ${formEnd('Log in')}
 <p class="alert" id="load-error" role="alert"></p>
 <section id="main" hidden>
 <div class="page-head"><h1 id="title" tabindex="-1">Chat</h1><a class="credit" id="credit" href="/billing" title="Your credit: add more on the Billing page"></a></div>
-<p class="lead">Ask the models that members' machines run on the n-dexed network. Each answer is paid from your credit, at the <a href="/pricing">price for its model's size</a>.</p>
+<p class="lead">Ask the models that members' machines run on the n-dexed network. Each answer from another member's machine is paid from your credit, at the <a href="/pricing">price for its model's size</a>. Your own machines answer at no charge.</p>
 <div class="notice" id="no-credit" hidden>
 <p><strong>Add credit to ask the network.</strong> Answers are paid from it, so you need some before you send a message.</p>
 <p><a class="primary" href="/billing">Add credit</a></p>

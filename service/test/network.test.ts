@@ -329,7 +329,26 @@ describe('what the chat page relies on', () => {
     expect(res.status).toBe(402);
     expect(res.body.error.code).toBe('insufficient_credit');
     expect(script).toContain('if (status === 402) return "Your credit has run out.');
-    // The page offers no way to send without credit.
-    expect(script).toContain('const ready = balance > 0 && Boolean(chosen());');
+    // The page offers no way to send without credit, but to the account's own machine.
+    expect(script).toContain('const ready = Boolean(x) && (balance > 0 || free);');
+  });
+
+  it("answers from the account's own machine without credit, which the page allows", async () => {
+    const owner = await host();
+    expect(await balance(owner.u.token)).toBe(0);
+    const res = await fetch(`${h.base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${owner.u.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(chat('llama3.3-70b', { stream: true, stream_options: { include_usage: true } })),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('x-ndexed-network')).toBeNull();
+    const events = await readEvents(res);
+    const text = events.filter((e) => e !== '[DONE]').map((e) => JSON.parse(e).choices?.[0]?.delta?.content ?? '').join('');
+    expect(text).toBe('Hello, world!');
+    await h.services.recorder.drain();
+    expect(await balance(owner.u.token)).toBe(0);
+    expect(script).toContain('const free = Boolean(x && x.machines > 0);');
+    expect(script).toContain('$("no-credit").hidden = balance > 0 || free;');
   });
 });
