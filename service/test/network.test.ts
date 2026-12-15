@@ -279,6 +279,23 @@ describe('what the chat page relies on', () => {
     for (const t of TIERS) expect(script).toContain(`"${t.id}":{"name":"${t.name}","input":"${dollars(t.input)}","output":"${dollars(t.output)}"}`);
   });
 
+  it("lists the account's own models too, which the network's count leaves out", async () => {
+    // The only machine online is the account's own: the network has none for it.
+    const owner = await host();
+    const own = await h.call('GET', '/v1/models', { token: owner.u.token });
+    expect(own.body.data).toEqual([expect.objectContaining({ id: 'llama3.3-70b', tier: 'large', machines: 1, networkMachines: 0 })]);
+    // A model of its own with no size published, kept off the network, is listed without a size.
+    const other = await host({ model: 'mistral', parameters: null, serveNetwork: false });
+    const unsized = await h.call('GET', '/v1/models', { token: other.u.token });
+    expect(unsized.body.data).toContainEqual(expect.objectContaining({ id: 'mistral', tier: null, machines: 1, networkMachines: 0 }));
+    // The page keeps both, and asks the machine for them.
+    expect(script).toContain('.filter((x) => x.machines > 0 || (x.networkMachines > 0 && SIZES[x.tier]))');
+    expect(script).toContain('(SIZES[x.tier] ? SIZES[x.tier].name : "your machine")');
+    const res = await h.call('POST', '/v1/chat/completions', { token: owner.u.token, body: chat('llama3.3-70b') });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('x-ndexed-network')).toBeNull();
+  });
+
   it('streams an answer for the session, and finds what it cost by the request id', async () => {
     await host();
     const c = await consumer();
