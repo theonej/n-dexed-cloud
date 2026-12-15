@@ -1919,6 +1919,12 @@ const PLAYGROUND = `
         answer.meta.before(...made(f));
         if (follow) answer.el.scrollIntoView({ block: "end" });
       },
+      // The web pages the machine read for the answer, which it cites by number.
+      sources(list) {
+        const follow = atEnd();
+        answer.meta.before(cited(list));
+        if (follow) answer.el.scrollIntoView({ block: "end" });
+      },
     };
     const body = { machine: m.id, messages, ...options };
     if (noDocuments.has(m.id)) body.documents = false;
@@ -2010,6 +2016,37 @@ const PLAYGROUND = `
     }
     for (const note of f.notes || []) out.push(make("p", "meta", note));
     return out;
+  }
+
+  /**
+   * The web pages a machine read for an answer, numbered as the answer
+   * cites them ([1]), each a link that opens in a new tab.
+   */
+  function cited(list) {
+    const box = make("div", "sources");
+    const ol = make("ol");
+    ol.setAttribute("aria-label", "Web pages the answer used");
+    list.forEach((s, i) => {
+      let url;
+      try {
+        url = new URL(String(s && s.url));
+      } catch {
+        return;
+      }
+      if (url.protocol !== "https:" && url.protocol !== "http:") return;
+      const li = make("li");
+      li.value = i + 1;
+      const title = String((s && s.title) || "").trim();
+      const a = make("a", "", title || url.hostname);
+      a.href = url.href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer nofollow";
+      li.append(a);
+      if (title) li.append(make("span", "host", url.hostname));
+      ol.append(li);
+    });
+    box.append(make("p", "sources-head", "Sources"), ol);
+    return box;
   }
 
   const seconds = (ms) => (ms < 10000 ? (ms / 1000).toFixed(1) : String(Math.round(ms / 1000))) + " s";
@@ -2285,13 +2322,14 @@ const PLAYGROUND = `
   /**
    * Sends the conversation and reads the answer as it streams, handing each
    * piece of text to on.text, how far a file it is writing has got to
-   * on.progress, and the file to on.file. Resolves, never rejects, to what
-   * came back: { text, usage, finish, stopped, error, reload, file,
-   * noDocuments }: file is a document the machine made, and noDocuments says
-   * the machine refused to be asked for one.
+   * on.progress, the file to on.file, and the web pages it read to
+   * on.sources. Resolves, never rejects, to what came back: { text, usage,
+   * finish, stopped, error, reload, file, sources, noDocuments }: file is a
+   * document the machine made, sources the web pages the answer cites, and
+   * noDocuments says the machine refused to be asked for one.
    */
   async function stream(body, signal, on) {
-    const out = { text: "", usage: null, finish: "", stopped: false, error: "", reload: false, file: null, noDocuments: false };
+    const out = { text: "", usage: null, finish: "", stopped: false, error: "", reload: false, file: null, sources: [], noDocuments: false };
     let res;
     try {
       res = await fetch("/v1/playground/chat/completions", {
@@ -2347,6 +2385,10 @@ const PLAYGROUND = `
       if (delta.file) {
         out.file = delta.file;
         on.file(delta.file);
+      }
+      if (Array.isArray(delta.sources) && delta.sources.length) {
+        out.sources = delta.sources;
+        on.sources(delta.sources);
       }
       if (choice.finish_reason) out.finish = choice.finish_reason;
     };

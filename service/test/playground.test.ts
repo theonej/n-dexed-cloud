@@ -147,6 +147,7 @@ describe('the playground', () => {
     // The machine got the playground's fixed shape, with the request id it can report usage under.
     const sent = n.requests.filter((r) => r.path === '/v1/chat/completions').at(-1)!;
     expect(sent.headers['x-request-id']).toBe(requestId);
+    expect(sent.headers['x-n-dexed-web']).toBe('1');
     expect(sent.body).toEqual({
       model: n.opts.model,
       messages,

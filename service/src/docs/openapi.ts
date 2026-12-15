@@ -1557,6 +1557,9 @@ which any model of that size answers. \`"auto"\`, or no \`model\`, means any of 
 - If a machine fails before answering, the request moves to another, up to ${config.maxUpstreamAttempts} in all.
 - A request can run for up to ${duration(config.upstreamTimeoutMs)}.
 - Responses name the machine and the request: \`x-ndexed-machine-id\` and \`x-request-id\`.
+- Your own machines, with a recent n-dexed, let the model read the web for your requests: the pages a message links \
+to, or a web search when it asks about something current. The reply lists the pages in \`message.sources\`. \
+\`"web": false\` answers without it. Requests that go to the network never read the web.
 
 ## The network
 

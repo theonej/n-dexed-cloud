@@ -82,6 +82,8 @@ describe('routing over the network', () => {
     // The machine was asked for its own model, not for "large".
     const sent = owner.n.requests.find((r) => r.method === 'POST')!;
     expect(sent.body?.model).toBe('llama3.3-70b');
+    // Another account's request never has the model read the web.
+    expect(sent.headers['x-n-dexed-web']).toBeUndefined();
 
     await h.services.recorder.drain();
     const cost = Math.round(requestCost(LARGE, 11, 4));

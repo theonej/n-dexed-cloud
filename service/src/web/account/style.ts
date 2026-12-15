@@ -452,6 +452,11 @@ textarea[aria-invalid="true"] { border-color: var(--red); }
 .file .link { flex: none; font-size: 12.5px; }
 #files-error p { margin: 0; }
 .turn .files { justify-self: start; max-width: 100%; }
+.turn .sources { font-size: 13px; }
+.turn .sources-head { margin: 0 0 0.15rem; color: var(--muted); font-size: 12.5px; font-weight: 600; }
+.turn .sources ol { display: grid; gap: 0.15rem; margin: 0; padding-left: 1.4rem; }
+.turn .sources a { overflow-wrap: anywhere; }
+.turn .sources .host { margin-left: 0.4rem; color: var(--faint); font-size: 12px; }
 .chat.dropping { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
 /* A machine's network switch: a track whose knob slides over when it is on, then what that means. */
 .serve { display: flex; flex-wrap: wrap; gap: 0.35rem 0.85rem; align-items: center; margin: 0.95rem 0 0; padding: 0.85rem 0 0; border-top: 1px solid var(--line); }
