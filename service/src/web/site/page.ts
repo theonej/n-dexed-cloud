@@ -169,10 +169,10 @@ ${siteHeader(true)}
 <ul class="checks">
 <li><strong>Its own folder, and no other.</strong> It reads and writes <code>~/.n-dexed</code>, where its model, certificates and settings live. It can't open, read, list or change any other file: not your documents, photos, email or browser data.</li>
 <li><strong>Enforced by the operating system.</strong> The macOS sandbox or Linux's Landlock blocks everything else for the whole server and anything it starts. Nothing inside the sandbox can lift it.</li>
-<li><strong>No other programs.</strong> It can't start programs, or reach your keychain or keyring, SSH agents or the system's message bus. One helper, which it starts before it enters the sandbox, loads public web pages for your own requests. Requests from other people over the network never use it.</li>
+<li><strong>No other programs.</strong> It can't start programs, or reach your keychain or keyring, SSH agents or the system's message bus. One helper, which it starts before it enters the sandbox, loads public web pages for the requests it answers, yours and the network's.</li>
 <li><strong>Checked before it serves.</strong> The server first makes sure it can't see your home folder. If the sandbox isn't in place, it doesn't serve.</li>
 <li><strong>Not on Windows yet.</strong> Windows has no sandbox for the server yet. There it says so, and serves without one: it can reach what your account can.</li>
-<li><strong>Requests carry only text.</strong> A request asks the model to write. There is no way to ask for a file, and for other people's requests the model has no tools and doesn't read the web.</li>
+<li><strong>Requests carry only text.</strong> A request asks the model to write, and can have it read public web pages. There is no way to ask for a file on your computer.</li>
 </ul>
 </div>
 <figure class="vault" aria-labelledby="vault-caption">
