@@ -519,7 +519,7 @@ const WebSources = z
   .meta({
     description:
       'An n-dexed extension: the web pages the model read for the reply, which it cites by number: [1] is the first. ' +
-      'Only from your own machines, when the model read the web.',
+      'Only when the model read the web.',
   });
 
 export const ChatCompletion = z.looseObject({
@@ -695,9 +695,9 @@ export const ChatCompletionRequest = z.looseObject({
   output_file: OutputFileRequest.optional(),
   web: z.boolean().optional().meta({
     description:
-      'An n-dexed extension: false answers without the web. Otherwise your own machines, with a recent n-dexed, read the web for the model: ' +
+      'An n-dexed extension: false answers without the web. Otherwise machines with a recent n-dexed, yours and those on the network, read the web for the model: ' +
       'the pages the last user message links to, or what a web search finds when the message asks about something current. ' +
-      'The reply lists them in message.sources. Requests that go to the network never read the web.',
+      'The reply lists them in message.sources.',
   }),
 });
 

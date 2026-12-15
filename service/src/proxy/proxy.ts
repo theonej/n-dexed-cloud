@@ -55,8 +55,9 @@ export interface ProxyDeps {
 /** Why none of the caller's own machines could take a request, when the network may. */
 const FALLS_TO_NETWORK = new Set(['no_machines', 'model_not_found', 'no_machine_online']);
 /**
- * Set to "1" on the requests that a machine's own account sends it, so that
- * n-dexed lets the model read the web for them. Older machines ignore it.
+ * Set to "1" on the requests the cloud sends machines, from every account,
+ * so that n-dexed lets the model read the web for them. Older machines
+ * ignore it.
  */
 export const WEB_HEADER = 'x-n-dexed-web';
 /** For a network request the machine sent no usage for: its prompt counted as one token per this many bytes. */
@@ -314,9 +315,8 @@ async function forward(ctx: RequestContext, lease: Lease): Promise<Attempt> {
       body: ctx.upstreamBody,
       signal,
       // So software on the machine can report usage for it: POST /v1/requests/:id/usage.
-      // The machine's own account (its apps and the playground) may have the
-      // model read the web; other accounts' requests over the network never.
-      headers: { 'x-request-id': ctx.req.id, ...(!network && machine.accountId === ctx.base.accountId ? { [WEB_HEADER]: '1' } : {}) },
+      // Any account's request may have the model read the web.
+      headers: { 'x-request-id': ctx.req.id, [WEB_HEADER]: '1' },
     });
   } catch (err) {
     await lease.release();
