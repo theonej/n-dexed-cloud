@@ -2608,7 +2608,10 @@ const CHAT = `
   const chatStatus = $("chat-status");
   clearOnInput([message]);
 
-  /** The network's models, smallest size first. */
+  /**
+   * The models the account's own online machines and the network serve,
+   * smallest size first; a model of its own with no size published, last.
+   */
   let models = [];
   /** The account's credit, in micros. */
   let balance = 0;
@@ -2631,7 +2634,7 @@ const CHAT = `
   const seconds = (ms) => (ms < 10000 ? (ms / 1000).toFixed(1) : String(Math.round(ms / 1000))) + " s";
   const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
-  /** Fetches the network's models and the credit; one fetch at a time. */
+  /** Fetches the models and the credit; one fetch at a time. */
   function load() {
     loading ??= (async () => {
       const [m, b] = await Promise.all([api("GET", "/v1/models", undefined, token), api("GET", "/v1/billing", undefined, token)]);
@@ -2645,9 +2648,12 @@ const CHAT = `
       }
       loaded = true;
       loadedAt = Date.now();
+      // networkMachines leaves out the account's own machines, which the API
+      // asks first: a model only they serve can still be asked.
+      const rank = (x) => (SIZES[x.tier] ? ORDER.indexOf(x.tier) : ORDER.length);
       models = m.body.data
-        .filter((x) => x.networkMachines > 0 && SIZES[x.tier])
-        .sort((x, y) => ORDER.indexOf(x.tier) - ORDER.indexOf(y.tier) || x.id.localeCompare(y.id));
+        .filter((x) => x.machines > 0 || (x.networkMachines > 0 && SIZES[x.tier]))
+        .sort((x, y) => rank(x) - rank(y) || x.id.localeCompare(y.id));
       balance = b.body.balanceMicros;
       $("loading").hidden = true;
       $("load-error").textContent = "";
@@ -2684,7 +2690,7 @@ const CHAT = `
       ...models.map((x) => {
         const option = document.createElement("option");
         option.value = x.id;
-        option.textContent = x.id + " · " + SIZES[x.tier].name;
+        option.textContent = x.id + " · " + (SIZES[x.tier] ? SIZES[x.tier].name : "your machine");
         return option;
       }),
     );
@@ -2702,10 +2708,15 @@ const CHAT = `
       hint.textContent = "No models to ask.";
     } else {
       const size = SIZES[x.tier];
-      const notes = [size.name + " model: " + size.input + " per million tokens in, " + size.output + " out"];
-      notes.push(x.networkMachines === 1 ? "1 machine serves it" : count(x.networkMachines) + " machines serve it");
-      // The API tries the account's own machines first, and they cost nothing.
-      if (x.machines > 0) notes.push("Your own machine answers first, at no charge, while it's online");
+      const notes = [];
+      if (x.networkMachines > 0 && size) {
+        notes.push(size.name + " model: " + size.input + " per million tokens in, " + size.output + " out");
+        notes.push(x.networkMachines === 1 ? "1 machine on the network serves it" : count(x.networkMachines) + " machines on the network serve it");
+        // The API tries the account's own machines first, and they cost nothing.
+        if (x.machines > 0) notes.push("Your own machine answers first, at no charge, while it's online");
+      } else {
+        notes.push("Only your own machine serves it, at no charge");
+      }
       hint.textContent = notes.join(". ") + ".";
     }
     setRunning(running !== null);
@@ -2765,7 +2776,7 @@ const CHAT = `
     const controller = new AbortController();
     running = controller;
     setRunning(true);
-    chatStatus.textContent = "Sent to the network.";
+    chatStatus.textContent = model.machines > 0 ? "Sent to your machine." : "Sent to the network.";
 
     const started = performance.now();
     let saying = false;
@@ -2855,6 +2866,7 @@ const CHAT = `
     if (error.code === "machines_busy") return "Every machine serving this model is busy. Try again in a moment.";
     if (error.code === "machine_failed") return "No machine could answer. Try again, or pick another model.";
     if (status === 404 || error.code === "no_network_machine") return "No machine on the network serves this model now. Pick another.";
+    if (error.code === "no_machine_online") return "Your machine that serves this model is offline now. Pick another, or try again when it's back.";
     if (status === 413) return "This conversation is too long to send. Start a new chat.";
     const said = error.message || "";
     if (said) return said.charAt(0).toUpperCase() + said.slice(1) + (/[.!?]$/.test(said) ? "" : ".");
@@ -2892,8 +2904,8 @@ const CHAT = `
       const data = await res.json().catch(() => null);
       const error = (data && data.error) || {};
       out.error = problem(res.status, error, Number(res.headers.get("retry-after")) || 0);
-      // The credit ran out, or the model left the network: show what is true now.
-      out.reload = res.status === 402 || res.status === 404 || error.code === "no_network_machine";
+      // The credit ran out, or the model's machines left: show what is true now.
+      out.reload = res.status === 402 || res.status === 404 || error.code === "no_network_machine" || error.code === "no_machine_online";
       return out;
     }
     const reader = res.body.getReader();
