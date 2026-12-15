@@ -2678,12 +2678,14 @@ const CHAT = `
     const credit = $("credit");
     credit.textContent = money(balance) + " credit";
     credit.classList.toggle("out", balance <= 0);
-    $("no-credit").hidden = balance > 0;
     $("no-models").hidden = models.length > 0;
     fillPicker();
   }
 
-  /** Lists the models, keeping the one picked: the model in the address, or the first. */
+  /**
+   * Lists the models, keeping the one picked: the model in the address, or
+   * the first the account's own machine serves, at no charge, or the first.
+   */
   function fillPicker() {
     const wanted = picker.value || new URLSearchParams(location.search).get("model") || "";
     picker.replaceChildren(
@@ -2694,7 +2696,7 @@ const CHAT = `
         return option;
       }),
     );
-    const pick = models.find((x) => x.id === wanted) || models[0];
+    const pick = models.find((x) => x.id === wanted) || models.find((x) => x.machines > 0) || models[0];
     if (pick) picker.value = pick.id;
     else picker.selectedIndex = -1;
     describe();
@@ -2724,7 +2726,12 @@ const CHAT = `
   picker.addEventListener("change", describe);
 
   function setRunning(on) {
-    const ready = balance > 0 && Boolean(chosen());
+    const x = chosen();
+    // The account's own machine answers first, at no charge: only the
+    // network's answers need credit, and the API checks it for those.
+    const free = Boolean(x && x.machines > 0);
+    const ready = Boolean(x) && (balance > 0 || free);
+    $("no-credit").hidden = balance > 0 || free;
     send.disabled = on || !ready;
     send.hidden = on;
     stop.hidden = !on;
