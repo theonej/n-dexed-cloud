@@ -30,6 +30,11 @@
 //                   BTCPAY_WEBHOOK_SECRET); without it, payments are off
 //   btcpayUrl       the BTCPay Server's address, for Bitcoin payments
 //   btcpayStoreId   the BTCPay store's id, for Bitcoin payments
+//   payoutsEnabled  "true" to pay machine owners their earnings once a month through Stripe
+//                   Connect, with the Stripe key in paymentsSecretName (default off)
+//   payoutDay       the day of the month (UTC, 1-28) payouts are made (default 1)
+//   payoutMinimumUsd  the least a payout can be, in whole dollars (default 25)
+//   payoutHoldDays  days earnings wait before they can be paid out (default 30)
 //   natGateways     NAT gateways / fixed egress IPs, default 1 (2 for AZ redundancy)
 //   minTasks        default 2
 //   maxTasks        default 10
@@ -90,6 +95,17 @@ new ServiceStack(app, `${prefix}Service`, {
   adminEmails: (ctx('adminEmails') ?? '').split(','),
   binaries: binariesBucket === 'none' ? undefined : { bucket: binariesBucket, region: ctx('binariesRegion') },
   payments: { secretName: ctx('paymentsSecretName'), btcpayUrl: ctx('btcpayUrl'), btcpayStoreId: ctx('btcpayStoreId') },
+  payouts: {
+    enabled: (() => {
+      const v = ctx('payoutsEnabled');
+      if (v === undefined || v === 'false') return false;
+      if (v === 'true') return true;
+      throw new Error(`context payoutsEnabled must be true or false; got ${JSON.stringify(v)}`);
+    })(),
+    day: ctx('payoutDay') === undefined ? undefined : num('payoutDay', 1),
+    minimumUsd: ctx('payoutMinimumUsd') === undefined ? undefined : num('payoutMinimumUsd', 25),
+    holdDays: ctx('payoutHoldDays') === undefined ? undefined : num('payoutHoldDays', 30),
+  },
   natGateways,
   minTasks: num('minTasks', 2),
   maxTasks: num('maxTasks', 10),

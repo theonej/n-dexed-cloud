@@ -6,7 +6,7 @@
 //   /machines        the machines registered to the account: rename, pause, check, remove
 //   /playground      send a machine messages and watch it answer; none of it counts as usage
 //   /api-keys        the account's API keys: create one, revoke one
-//   /earnings        what each machine earned, month by month
+//   /earnings        what each machine earned, month by month, and payouts: set them up, see them
 //   /billing         prepaid credit for requests to the network: add some, see payments and spending
 //   /admin           for the administrators: every machine enrolled in the network, whoever owns it
 //   /customers       for the administrators: private AI customers, their license keys and machines
@@ -28,7 +28,7 @@ import {
   PLAYGROUND_REQUESTS_PER_MINUTE,
 } from '../../playground/playground.js';
 import { CREDIT_MAX_USD, CREDIT_MIN_USD, CREDIT_SUGGESTED_USD } from '../../billing/service.js';
-import { TIERS, dollars } from '../../pricing/rates.js';
+import { NETWORK_FEE_PERCENT, OWNER_SHARE_PERCENT, TIERS, dollars } from '../../pricing/rates.js';
 import { CONTACT_EMAIL_MAX_LENGTH, CUSTOMER_DAYS, CUSTOMER_NAME_MAX_LENGTH, NOTES_MAX_LENGTH } from '../../routes/admin.js';
 import { FAVICON, MARK, esc } from '../shared.js';
 
@@ -63,8 +63,6 @@ export interface PageOptions {
   js: string;
   verifyHours: number;
   resetMinutes: number;
-  /** What a machine earns per token, in dollars: "0.0001". */
-  pricePerToken: string;
   /** Most API keys an account can have. */
   maxApiKeys: number;
 }
@@ -369,16 +367,41 @@ ${formEnd('Log in')}
 <div class="actions end"><button type="button" id="revoke-cancel" class="secondary">Cancel</button><button type="button" id="revoke-confirm" class="danger">Revoke key</button></div>
 </dialog>`,
 
-  earnings: (o) => `<p class="lead" id="loading">Loading your earnings…</p>
+  earnings: () => `<p class="lead" id="loading">Loading your earnings…</p>
 <p class="alert" id="load-error" role="alert"></p>
 <section id="main" hidden>
-<h1>Earnings</h1>
-<p class="lead">Your machines earn <strong>$${esc(o.pricePerToken)}</strong> for every token they serve, prompt and completion alike.</p>
+<h1 id="title" tabindex="-1">Earnings</h1>
+<p class="lead">Your machines earn <strong>${OWNER_SHARE_PERCENT}%</strong> of what other members pay for the requests they serve, and n-dexed keeps ${NETWORK_FEE_PERCENT}% as its fee. Your own requests to your machines cost nothing, and earn nothing.</p>
+<div class="notice" id="return" role="status" hidden><p id="return-text"></p></div>
 <div class="tiles">
 <div class="tile"><p class="tile-label">This month so far</p><p class="tile-value" id="this-month"></p><p class="tile-sub" id="this-month-tokens"></p></div>
 <div class="tile"><p class="tile-label">Last month</p><p class="tile-value" id="last-month"></p><p class="tile-sub" id="last-month-tokens"></p></div>
 <div class="tile"><p class="tile-label">Past 12 months</p><p class="tile-value" id="year"></p><p class="tile-sub" id="year-tokens"></p></div>
 </div>
+<section class="card" aria-labelledby="payouts-title">
+<div class="card-head"><h2 id="payouts-title">Payouts</h2><span class="state" id="payout-state" hidden></span></div>
+<div id="payouts-on" hidden>
+<p class="payout-text" id="payout-text"></p>
+<dl class="facts payout-facts">
+<div><dt>Available</dt><dd id="available"></dd></div>
+<div><dt id="held-label">Held</dt><dd id="held"></dd></div>
+<div><dt>Paid out</dt><dd id="paid-out"></dd></div>
+<div><dt>Next payout day</dt><dd id="next-payout"></dd></div>
+</dl>
+<p class="alert" id="payout-error" role="alert"></p>
+<div class="actions"><button type="button" id="payout-setup" class="primary" hidden>Set up payouts</button><button type="button" id="payout-dashboard" class="secondary" hidden>Open Stripe dashboard</button></div>
+<p class="hint" id="payout-locked" hidden>To set up payouts, first verify your email address on your <a href="/account">account page</a>.</p>
+<p class="hint" id="payout-rules"></p>
+</div>
+<p id="payouts-off" hidden>n-dexed doesn't make payouts yet. The <a href="/terms#machines">terms of service</a> will say when and how they're made before they begin.</p>
+<p id="payouts-paused" hidden>Payouts are paused. Your payouts so far are listed here.</p>
+<div class="table-wrap" id="payouts-table" hidden>
+<table>
+<thead><tr><th scope="col">Date</th><th scope="col" class="opt">Pays earnings through</th><th scope="col">Status</th><th scope="col" class="num">Amount</th></tr></thead>
+<tbody id="payout-rows"></tbody>
+</table>
+</div>
+</section>
 <section class="card" aria-labelledby="chart-title">
 <div class="card-head"><h2 id="chart-title">By month</h2><p class="hint">Choose a month to see each machine's share.</p></div>
 <div class="chart" id="chart">
@@ -391,14 +414,14 @@ ${formEnd('Log in')}
 <div class="card-head"><h2 id="month-title"></h2><p class="hint" id="month-note"></p></div>
 <div class="table-wrap" id="month-table">
 <table>
-<thead><tr><th scope="col">Machine</th><th scope="col" class="num opt">Requests</th><th scope="col" class="num">Tokens</th><th scope="col" class="num">Earned</th></tr></thead>
+<thead><tr><th scope="col">Machine</th><th scope="col" class="num opt">Requests</th><th scope="col" class="num opt">Tokens</th><th scope="col" class="num opt">Members paid</th><th scope="col" class="num">Earned</th></tr></thead>
 <tbody id="rows"></tbody>
-<tfoot><tr><th scope="row">Total</th><td class="num opt" id="total-requests"></td><td class="num" id="total-tokens"></td><td class="num" id="total-earned"></td></tr></tfoot>
+<tfoot><tr><th scope="row">Total</th><td class="num opt" id="total-requests"></td><td class="num opt" id="total-tokens"></td><td class="num opt" id="total-charged"></td><td class="num" id="total-earned"></td></tr></tfoot>
 </table>
 </div>
 <p class="empty" id="no-machines" hidden></p>
 </section>
-<p class="foot">Months are calendar months in UTC. Requests from the <a href="/playground">playground</a> are not billable and earn nothing, so they are left out. The figures come from the API's <a href="/docs#getEarnings">earnings endpoint</a>.</p>
+<p class="foot">Months are calendar months in UTC. Only requests your machines serve for other members earn: they are the requests counted here. Requests from your own account, the <a href="/playground">playground</a>'s among them, are left out. The figures come from the API's <a href="/docs#getEarnings">earnings</a> and <a href="/docs#getPayouts">payouts</a> endpoints.</p>
 </section>`,
 
   billing: () => `<p class="lead" id="loading">Loading your balance…</p>

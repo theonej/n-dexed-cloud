@@ -28,7 +28,7 @@ import { asset, html, servePages, setPageHeaders } from './pages.js';
 export function siteRoutes(app: FastifyInstance, config: Config, info: object, networkModels: NetworkModels) {
   const year = new Date().getUTCFullYear();
   const css = asset('/static/site.css', SITE_CSS);
-  const page = html(renderSitePage({ css: css.href, apiBase: `${config.apiUrl ?? config.publicUrl ?? 'https://api.example.com'}/v1`, year }));
+  const page = html(renderSitePage({ css: css.href, apiBase: `${config.apiUrl ?? config.publicUrl ?? 'https://api.example.com'}/v1`, year, payouts: config.payouts }));
   const downloadsCss = asset('/static/downloads.css', DOWNLOADS_CSS);
   const downloadsJs = asset('/static/downloads.js', DOWNLOADS_JS);
   const pricingCss = asset('/static/pricing.css', PRICING_CSS);
@@ -54,7 +54,7 @@ export function siteRoutes(app: FastifyInstance, config: Config, info: object, n
     },
     '/pricing': html(renderPricingPage({ siteCss: css.href, css: pricingCss.href, year, payments: { card: config.stripe !== null, bitcoin: config.btcpay !== null } })),
     '/private-ai': html(renderPrivateAiPage({ siteCss: css.href, css: privateAiCss.href, js: privateAiJs.href, year })),
-    '/terms': html(renderTermsPage({ siteCss: css.href, css: termsCss.href, year, recordDays: config.usageRecordTtlDays })),
+    '/terms': html(renderTermsPage({ siteCss: css.href, css: termsCss.href, year, recordDays: config.usageRecordTtlDays, payouts: config.payouts })),
   });
 
   // Rendered for each request, from figures taken at most a few seconds or

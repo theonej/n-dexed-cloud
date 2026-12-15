@@ -2,7 +2,6 @@
 
 import type { BtcPayConfig } from './billing/btcpay.js';
 import type { StripeConfig } from './billing/stripe.js';
-import { TokenPrice } from './earnings/earnings.js';
 
 export interface Config {
   port: number;
@@ -99,9 +98,6 @@ export interface Config {
   /** How long the download code in the install command (install.sh) works. */
   downloadCodeTtlSeconds: number;
 
-  /** What machines earn per token they serve, prompt and completion alike: US dollars as a decimal string, such as "0.0001". */
-  pricePerTokenUsd: string;
-
   /** How long each task keeps the network figures of the public /models page before taking them again. */
   networkStatsCacheSeconds: number;
 
@@ -121,6 +117,20 @@ export interface Config {
   stripe: StripeConfig | null;
   /** Bitcoin payments for prepaid credit, through a BTCPay Server store; null when not set up. */
   btcpay: BtcPayConfig | null;
+  /**
+   * Monthly payouts of machine owners' earnings, through Stripe Connect;
+   * null when off. They need Stripe (card payments) set up.
+   */
+  payouts: PayoutConfig | null;
+}
+
+export interface PayoutConfig {
+  /** The day of each month (UTC, 1-28) payouts are made. */
+  day: number;
+  /** The least a payout can be, in whole dollars: smaller amounts wait for the next month. */
+  minimumUsd: number;
+  /** Days earnings wait before they can be paid out, so refunds and disputes can show up first. */
+  holdDays: number;
 }
 
 type Env = Record<string, string | undefined>;
@@ -146,6 +156,7 @@ export function loadConfig(env: Env = process.env): Config {
   }
   if (!kmsKeyId && !localSecretsKey) throw new Error('set SECRETS_KMS_KEY_ID (or LOCAL_SECRETS_KEY for local development)');
 
+  const stripe = stripeConfig(env);
   return {
     port: int(env, 'PORT', 8080),
     host: env.HOST ?? '0.0.0.0',
@@ -189,14 +200,14 @@ export function loadConfig(env: Env = process.env): Config {
     binariesRegion: optional(env, 'BINARIES_REGION'),
     downloadLinkTtlSeconds: int(env, 'DOWNLOAD_LINK_TTL_SECONDS', 300),
     downloadCodeTtlSeconds: int(env, 'DOWNLOAD_CODE_TTL_SECONDS', 3600),
-    pricePerTokenUsd: price(env, 'PRICE_PER_TOKEN_USD', '0.0001'),
     networkStatsCacheSeconds: int(env, 'NETWORK_STATS_CACHE_SECONDS', 60),
     reportEmailTo: emails(env, 'REPORT_EMAIL_TO'),
     adminEmails: emails(env, 'ADMIN_EMAILS').map((a) => a.toLowerCase()),
     reportHourUtc: hour(env, 'REPORT_HOUR_UTC', 13),
     salesEmailTo: email(env, 'SALES_EMAIL_TO', 'sales@n-dexed.com'),
-    stripe: stripeConfig(env),
+    stripe,
     btcpay: btcpayConfig(env),
+    payouts: payoutConfig(env, stripe),
   };
 }
 
@@ -253,6 +264,22 @@ function btcpayConfig(env: Env): BtcPayConfig | null {
     apiKey: v.BTCPAY_API_KEY!,
     webhookSecret: v.BTCPAY_WEBHOOK_SECRET!,
   };
+}
+
+function payoutConfig(env: Env, stripe: StripeConfig | null): PayoutConfig | null {
+  if (!bool(env, 'PAYOUTS_ENABLED', false)) {
+    const stray = ['PAYOUT_DAY', 'PAYOUT_MINIMUM_USD', 'PAYOUT_HOLD_DAYS'].filter((n) => optional(env, n) !== undefined);
+    if (stray.length) throw new Error(`${stray.join(', ')} set, but payouts are off: set PAYOUTS_ENABLED=true, or remove them`);
+    return null;
+  }
+  if (!stripe) throw new Error('Payouts are made through Stripe: set STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET, or PAYOUTS_ENABLED=false');
+  const day = int(env, 'PAYOUT_DAY', 1);
+  if (day < 1 || day > 28) throw new Error(`PAYOUT_DAY must be a day of the month from 1 to 28, got ${day}`);
+  const minimumUsd = int(env, 'PAYOUT_MINIMUM_USD', 25);
+  if (minimumUsd < 1) throw new Error('PAYOUT_MINIMUM_USD must be at least 1 (dollar)');
+  const holdDays = int(env, 'PAYOUT_HOLD_DAYS', 30);
+  if (holdDays > 365) throw new Error(`PAYOUT_HOLD_DAYS must be at most 365, got ${holdDays}`);
+  return { day, minimumUsd, holdDays };
 }
 
 /** An http(s) origin, with any trailing slash removed. */
@@ -313,16 +340,6 @@ function int(env: Env, name: string, fallback: number): number {
   const n = Number(v);
   if (!Number.isInteger(n) || n < 0) throw new Error(`${name} must be a non-negative integer, got ${JSON.stringify(v)}`);
   return n;
-}
-
-/** A price in dollars, as TokenPrice reads it. */
-function price(env: Env, name: string, fallback: string): string {
-  const v = optional(env, name) ?? fallback;
-  try {
-    return TokenPrice.parse(v).text;
-  } catch (err) {
-    throw new Error(`${name}: ${(err as Error).message}`);
-  }
 }
 
 function bool(env: Env, name: string, fallback: boolean): boolean {

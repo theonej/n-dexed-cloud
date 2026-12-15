@@ -486,6 +486,8 @@ const EARNINGS = `
   $("logout").addEventListener("click", signOut);
 
   let data = null;
+  let payouts = null;
+  let verified = true;
   let selected = "";
   let loadedAt = 0;
 
@@ -507,11 +509,28 @@ const EARNINGS = `
     const options = style ? { month: style, timeZone: "UTC" } : { month: "long", year: "numeric", timeZone: "UTC" };
     return date.toLocaleDateString("en-US", options);
   }
+  /** "January 1, 2027" for a UTC day, "2027-01-01". */
+  const longDay = (period) => new Date(period + "T00:00:00Z").toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
+  /** "Dec 12, 2026" for a moment, in the reader's time zone. */
+  const shortDay = (iso) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  /** "1st", "2nd", "23rd". */
+  const ordinal = (n) => n + (n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th");
   const thisMonth = () => new Date().toISOString().slice(0, 7);
+  const safeUrl = (url) => typeof url === "string" && /^https:\\/\\//.test(url);
+  function make(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
 
   async function load() {
-    const r = await api("GET", "/v1/earnings", undefined, token);
-    if (r.status === 401) return signOut();
+    const [r, p, a] = await Promise.all([
+      api("GET", "/v1/earnings", undefined, token),
+      api("GET", "/v1/payouts", undefined, token),
+      api("GET", "/v1/account", undefined, token),
+    ]);
+    if (r.status === 401 || p.status === 401) return signOut();
     if (!r.ok || !r.body) {
       // A failed refresh keeps showing what was loaded before.
       if (data) return;
@@ -520,6 +539,7 @@ const EARNINGS = `
       return;
     }
     data = r.body;
+    if (a.ok && a.body) verified = a.body.emailVerified;
     loadedAt = Date.now();
     const months = data.months.map((m) => m.month);
     if (!months.includes(selected)) selected = months[months.length - 1];
@@ -527,6 +547,14 @@ const EARNINGS = `
     $("load-error").textContent = "";
     $("main").hidden = false;
     render();
+    if (p.ok && p.body) {
+      payouts = p.body;
+      $("payout-error").textContent = "";
+      renderPayouts();
+    } else if (!payouts) {
+      $("payouts-on").hidden = false;
+      $("payout-error").textContent = trouble(p, "Could not load your payouts");
+    }
   }
 
   function render() {
@@ -534,14 +562,125 @@ const EARNINGS = `
     const last = months[months.length - 1];
     const before = months[months.length - 2];
     $("this-month").textContent = money(last.earnings);
-    $("this-month-tokens").textContent = tokens(last.totalTokens);
+    $("this-month-tokens").textContent = served(last);
     $("last-month").textContent = before ? money(before.earnings) : "–";
-    $("last-month-tokens").textContent = before ? tokens(before.totalTokens) : "";
+    $("last-month-tokens").textContent = before ? served(before) : "";
     $("year").textContent = money(data.totals.earnings);
-    $("year-tokens").textContent = tokens(data.totals.totalTokens);
+    $("year-tokens").textContent = served(data.totals);
     renderChart();
     renderMonth();
   }
+  const served = (x) => count(x.requests) + (x.requests === 1 ? " request" : " requests") + " served";
+
+  // ---- payouts ----
+
+  /** The setup's state, as a word and the class of its dot, and what it means. */
+  const SETUP = {
+    not_started: ["Not set up", "off", "Set up payouts with Stripe to be paid what your machines earn. Stripe asks for your identity, tax and bank details; n-dexed never sees them. Payouts are for people and businesses in the United States."],
+    needs_information: ["Needs information", "wait", "Stripe needs more information before it can pay you."],
+    pending: ["Checking", "busy", "Stripe is checking your details. Come back later to see whether it's done."],
+    active: ["Ready", "ok", "Payouts are set up. Stripe pays what you're paid into your bank account."],
+    restricted: ["Restricted", "bad", "Stripe isn't letting your account receive payouts right now. Continue on Stripe to see why."],
+    unknown: ["Unknown", "off", "Stripe couldn't be reached just now, so where your setup stands isn't known. Try again in a minute."],
+  };
+  const PAYOUT_STATUSES = { pending: ["On its way", "busy"], paid: ["Paid", "ok"], failed: ["Failed", "bad"] };
+
+  function renderPayouts() {
+    const p = payouts;
+    renderPayoutRows(p.payouts);
+    // Turned off after payouts were made: they aren't "not yet".
+    $("payouts-off").hidden = p.enabled || p.payouts.length > 0;
+    $("payouts-paused").hidden = p.enabled || p.payouts.length === 0;
+    $("payouts-on").hidden = !p.enabled;
+    $("payout-state").hidden = !p.enabled;
+    if (!p.enabled) return;
+    const status = p.setup.status;
+    const [label, kind, text] = SETUP[status] || [status, "off", ""];
+    $("payout-state").className = "state " + kind;
+    $("payout-state").textContent = label;
+    $("payout-text").textContent =
+      status === "active" && p.setup.actionRequired ? "Payouts are set up, but Stripe asks for more information. Give it soon, so payouts don't stop." : text;
+
+    const b = p.balance;
+    const s = p.schedule;
+    $("available").textContent = money(b.available);
+    $("held-label").textContent = "Held, under " + s.holdDays + (s.holdDays === 1 ? " day old" : " days old");
+    $("held").textContent = money(b.held);
+    $("paid-out").textContent = money(b.paidOut) + (b.inProgressMicros > 0 ? " (" + money(b.inProgress) + " on its way)" : "");
+    $("next-payout").textContent = longDay(s.nextDate);
+    $("payout-rules").textContent =
+      "Payouts are made on the " + ordinal(s.day) + " of each month (UTC), of earnings at least " + s.holdDays +
+      (s.holdDays === 1 ? " day" : " days") + " old, once they add up to " + money(s.minimum) +
+      ". Less waits for a later month. Payouts are rounded down to the cent; the rest waits too.";
+
+    const setup = $("payout-setup");
+    const needsStripe = status !== "active" && status !== "unknown" && status !== "pending";
+    setup.textContent = status === "not_started" ? "Set up payouts" : "Continue on Stripe";
+    setup.hidden = !(needsStripe || p.setup.actionRequired) || !verified;
+    $("payout-locked").hidden = verified || !(needsStripe || p.setup.actionRequired);
+    $("payout-dashboard").hidden = !["active", "pending", "restricted"].includes(status);
+  }
+
+  function renderPayoutRows(list) {
+    const rows = list.map((p) => {
+      const row = make("tr");
+      const when = make("th", "", shortDay(p.paidAt || p.createdAt));
+      when.scope = "row";
+      const [label, kind] = PAYOUT_STATUSES[p.status] || [p.status, "off"];
+      const status = make("td");
+      status.append(make("span", "state " + kind, label));
+      if (p.status === "failed") status.append(" ", make("span", "cell-sub", payouts.enabled ? "Paid with a later payout" : "Still owed"));
+      row.append(when, make("td", "opt", longDay(p.through)), status, make("td", "num", money(p.amount)));
+      return row;
+    });
+    $("payout-rows").replaceChildren(...rows);
+    $("payouts-table").hidden = rows.length === 0;
+  }
+
+  /** Asks for a link to Stripe's pages and goes there: null when leaving, or else what went wrong ("" when the page shows it). */
+  async function toStripe(which, button) {
+    $("payout-error").textContent = "";
+    if (button) busy(button, "Opening Stripe…");
+    const r = await api("POST", "/v1/payouts/" + which, undefined, token);
+    if (r.ok && r.body && safeUrl(r.body.url)) {
+      location.assign(r.body.url);
+      return null;
+    }
+    if (button) idle(button);
+    if (r.status === 401) {
+      signOut();
+      return null;
+    }
+    if (r.error.code === "email_not_verified") {
+      verified = false;
+      if (payouts) renderPayouts();
+      return "";
+    }
+    if (r.error.code === "payouts_unavailable" && payouts && payouts.enabled) return "Stripe couldn't be reached. Try again in a minute.";
+    if (r.error.code === "stripe_refused" || r.error.code === "payouts_not_set_up") return r.error.message;
+    return trouble(r, "Could not open Stripe");
+  }
+  for (const [id, which] of [["payout-setup", "onboarding"], ["payout-dashboard", "dashboard"]]) {
+    $(id).addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      if (button.disabled) return;
+      const problem = await toStripe(which, button);
+      if (problem) $("payout-error").textContent = problem;
+    });
+  }
+
+  /** Says how a visit to Stripe went, above the figures. */
+  function notice(text) {
+    $("return-text").textContent = text;
+    $("return").hidden = !text;
+  }
+
+  // Back from Stripe: ?payouts=return after onboarding; refresh or dashboard
+  // when a link had expired, which asks for a new one and goes back.
+  const back = new URLSearchParams(location.search).get("payouts");
+  if (back) history.replaceState(null, "", location.pathname);
+
+  // ---- chart ----
 
   /** A round step for about four gridlines up to max dollars. */
   function niceStep(max) {
@@ -582,7 +721,7 @@ const EARNINGS = `
       col.type = "button";
       col.className = "col";
       col.dataset.month = m.month;
-      col.setAttribute("aria-label", monthName(m.month) + ": " + money(m.earnings) + ", " + tokens(m.totalTokens));
+      col.setAttribute("aria-label", monthName(m.month) + ": " + money(m.earnings) + ", " + served(m));
       // The selected month's amount, over its bar.
       const cap = document.createElement("span");
       cap.className = "cap";
@@ -642,7 +781,7 @@ const EARNINGS = `
     const value = document.createElement("strong");
     value.textContent = money(m.earnings);
     const detail = document.createElement("span");
-    detail.textContent = monthName(m.month) + " · " + tokens(m.totalTokens);
+    detail.textContent = monthName(m.month) + " · " + served(m);
     tip.replaceChildren(value, detail);
     tip.hidden = false;
     const chart = $("chart");
@@ -662,8 +801,9 @@ const EARNINGS = `
     $("month-note").textContent = m.month === thisMonth() ? "So far this month" : "";
     const rows = $("rows");
     rows.replaceChildren();
-    // One number of decimals for the whole column, so the amounts line up.
-    const decimals = Math.max(places(m.earnings), ...m.machines.map((x) => places(x.earnings)));
+    // One number of decimals for each column, so the amounts line up.
+    const earned = Math.max(places(m.earnings), ...m.machines.map((x) => places(x.earnings)));
+    const charged = Math.max(places(m.charged), ...m.machines.map((x) => places(x.charged)));
     for (const machine of m.machines) {
       const row = document.createElement("tr");
       const name = document.createElement("th");
@@ -675,12 +815,19 @@ const EARNINGS = `
         tag.textContent = "deleted";
         name.append(" ", tag);
       }
-      row.append(name, cell(count(machine.requests), "num opt"), cell(count(machine.totalTokens), "num"), cell(money(machine.earnings, decimals), "num"));
+      row.append(
+        name,
+        cell(count(machine.requests), "num opt"),
+        cell(count(machine.tokens), "num opt"),
+        cell(money(machine.charged, charged), "num opt"),
+        cell(money(machine.earnings, earned), "num"),
+      );
       rows.append(row);
     }
     $("total-requests").textContent = count(m.requests);
-    $("total-tokens").textContent = count(m.totalTokens);
-    $("total-earned").textContent = money(m.earnings, decimals);
+    $("total-tokens").textContent = count(m.tokens);
+    $("total-charged").textContent = money(m.charged, charged);
+    $("total-earned").textContent = money(m.earnings, earned);
 
     const empty = m.machines.length === 0;
     $("month-table").hidden = empty;
@@ -689,7 +836,7 @@ const EARNINGS = `
       const ever = data.months.some((x) => x.machines.length > 0);
       $("no-machines").textContent = ever
         ? "No machines were connected this month."
-        : "No machines yet. Connect one from your account page to start earning.";
+        : "No machines yet. Connect one from your account page, and turn on its switch on the Machines page to serve other members.";
     }
   }
 
@@ -705,7 +852,18 @@ const EARNINGS = `
     if (document.visibilityState === "visible" && data && Date.now() - loadedAt > 60000) load();
   });
 
-  load();
+  if (back === "refresh" || back === "dashboard") {
+    // A Stripe link expired: make a new one and go back to Stripe.
+    notice("Taking you back to Stripe…");
+    toStripe(back === "refresh" ? "onboarding" : "dashboard").then((problem) => {
+      if (problem === null) return;
+      notice(problem ? "Stripe couldn't be opened again. " + problem : "");
+      load();
+    });
+  } else {
+    if (back === "return") notice("Welcome back. If Stripe is still checking your details, this page shows it.");
+    load();
+  }
 `;
 
 const BILLING = `

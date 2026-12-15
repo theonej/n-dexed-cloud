@@ -1,44 +1,34 @@
-// What machines earned: exact amounts at the price per token, months that add
-// up their machines' days, GET /v1/earnings, and the /earnings page.
+// What machines earned: the owner's share of what other accounts paid for the
+// requests the machines served them, months that add up their machines' days,
+// GET /v1/earnings, and the /earnings page.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { loadConfig } from '../src/config.js';
 import type { UsageEvent } from '../src/db/usage.js';
-import { TokenPrice, addMonths, buildEarnings, monthOf, monthsBetween } from '../src/earnings/earnings.js';
+import { addMonths, buildEarnings, microDollars, monthOf, monthsBetween, ownerShare } from '../src/earnings/earnings.js';
+import { OWNER_SHARE_PERCENT } from '../src/pricing/rates.js';
 import { newId } from '../src/util.js';
 import { SCRIPT_PARTS } from '../src/web/account/scripts.js';
 import { FakeNode } from './support/fakeNode.js';
 import { type Harness, startHarness } from './support/harness.js';
+import { usageDay as day } from './support/usage.js';
 
-describe('a price per token', () => {
-  it('prices tokens exactly, to the price\'s own decimals and at least cents', () => {
-    const p = TokenPrice.parse('0.0001');
-    expect(p.text).toBe('0.0001');
-    expect(p.format(p.units(12_345))).toBe('1.2345');
-    expect(p.format(p.units(0))).toBe('0.0000');
-    expect(p.format(p.units(1))).toBe('0.0001');
-    // Where floats go wrong: 3 × 0.0001 is 0.00030000000000000003 in JavaScript.
-    expect(p.format(p.units(3))).toBe('0.0003');
-    expect(p.format(p.units(Number.MAX_SAFE_INTEGER))).toBe('900719925474.0991');
-
-    const cents = TokenPrice.parse('2');
-    expect(cents.format(cents.units(3))).toBe('6.00');
-    const fine = TokenPrice.parse('0.0000025');
-    expect(fine.format(fine.units(1_000_000))).toBe('2.5000000');
-    expect(TokenPrice.parse('00.50').text).toBe('0.50');
+describe("an owner's share", () => {
+  it('is 95% of what was paid, rounded down to a whole micro', () => {
+    expect(OWNER_SHARE_PERCENT).toBe(95);
+    expect(ownerShare(1_000_000)).toBe(950_000);
+    expect(ownerShare(333)).toBe(316); // 316.35
+    expect(ownerShare(19)).toBe(18); // 18.05
+    expect(ownerShare(1)).toBe(0);
+    expect(ownerShare(0)).toBe(0);
   });
 
-  it('refuses anything but a plain decimal number of dollars', () => {
-    for (const bad of ['', '-0.1', '1e-4', '.0001', '0.', '$0.0001', '0,0001', '0.0000000000001', ' 1']) {
-      expect(() => TokenPrice.parse(bad), bad).toThrow(/decimal number/);
-    }
-  });
-
-  it('is read from PRICE_PER_TOKEN_USD, and is 0.0001 without it', () => {
-    const base = { JWT_SECRET: 'x'.repeat(32), LOCAL_SECRETS_KEY: Buffer.alloc(32).toString('base64'), TABLE_NAME: 't' };
-    expect(loadConfig(base).pricePerTokenUsd).toBe('0.0001');
-    expect(loadConfig({ ...base, PRICE_PER_TOKEN_USD: '0.00002' }).pricePerTokenUsd).toBe('0.00002');
-    expect(() => loadConfig({ ...base, PRICE_PER_TOKEN_USD: '1/10000' })).toThrow(/PRICE_PER_TOKEN_USD/);
+  it('is written as dollars with six decimals, exactly', () => {
+    expect(microDollars(0)).toBe('0.000000');
+    expect(microDollars(316)).toBe('0.000316');
+    expect(microDollars(12_345_678)).toBe('12.345678');
+    expect(microDollars(Number.MAX_SAFE_INTEGER)).toBe('9007199254.740991');
+    expect(() => microDollars(-1)).toThrow();
+    expect(() => microDollars(0.5)).toThrow();
   });
 });
 
@@ -54,23 +44,6 @@ describe('months', () => {
 });
 
 describe('earnings by month', () => {
-  const price = TokenPrice.parse('0.0001');
-  const day = (period: string, promptTokens: number, completionTokens: number, requests = 1) => ({
-    period,
-    requests,
-    errors: 0,
-    promptTokens,
-    completionTokens,
-    totalTokens: promptTokens + completionTokens,
-    durationMs: 0,
-    nonBillableRequests: 0,
-    nonBillablePromptTokens: 0,
-    nonBillableCompletionTokens: 0,
-    nonBillableTokens: 0,
-    networkRequests: 0,
-    networkTokens: 0,
-    costMicros: 0,
-  });
   const machine = (machineId: string, status: 'online' | 'offline' | 'deleted', createdAt: string) => ({
     machineId,
     name: machineId,
@@ -78,40 +51,57 @@ describe('earnings by month', () => {
     createdAt: `${createdAt}T00:00:00.000Z`,
   });
 
-  const result = buildEarnings(price, '2026-09', '2026-11', [
-    { machine: machine('studio', 'online', '2026-09-20'), days: [day('2026-09-30', 1000, 234), day('2026-10-01', 10, 5), day('2026-10-31', 0, 1)] },
-    { machine: machine('laptop', 'offline', '2026-10-15'), days: [day('2026-10-20', 20_000, 5_000, 3)] },
-    { machine: machine('old', 'deleted', '2026-01-01'), days: [day('2026-09-02', 5, 5)] },
+  const result = buildEarnings('2026-09', '2026-11', [
+    {
+      machine: machine('studio', 'online', '2026-09-20'),
+      days: [
+        day('2026-09-30', { requests: 2, tokens: 1234, costMicros: 1_000_000 }, { requests: 50, tokens: 99_999 }),
+        day('2026-10-01', { requests: 1, tokens: 15, costMicros: 333 }),
+        day('2026-10-31', { requests: 1, tokens: 1, costMicros: 19 }),
+      ],
+    },
+    { machine: machine('laptop', 'offline', '2026-10-15'), days: [day('2026-10-20', { requests: 3, tokens: 25_000, costMicros: 2_500_000 })] },
+    { machine: machine('old', 'deleted', '2026-01-01'), days: [day('2026-09-02', { requests: 1, tokens: 10, costMicros: 1_000 })] },
+    // Served only its owner's own requests: listed, earning nothing.
+    { machine: machine('own', 'online', '2026-09-01'), days: [day('2026-10-02', { requests: 0, tokens: 0, costMicros: 0 }, { requests: 9, tokens: 900 })] },
   ]);
 
-  it('lists every month of the range, oldest first, with the price it was counted at', () => {
-    expect(result).toMatchObject({ object: 'earnings', currency: 'usd', pricePerToken: '0.0001', from: '2026-09', to: '2026-11' });
+  it('lists every month of the range, oldest first, with the owner share', () => {
+    expect(result).toMatchObject({ object: 'earnings', currency: 'usd', ownerSharePercent: 95, from: '2026-09', to: '2026-11' });
     expect(result.months.map((m) => m.month)).toEqual(['2026-09', '2026-10', '2026-11']);
-    for (const m of result.months) expect(m.pricePerToken).toBe('0.0001');
   });
 
-  it("adds each machine's days into its months, and prices every token", () => {
+  it("adds up each machine's network days into its months, and the owner's share of each day", () => {
     const [sep, oct, nov] = result.months;
     expect(sep!.machines).toEqual([
-      { machineId: 'studio', name: 'studio', status: 'online', requests: 1, promptTokens: 1000, completionTokens: 234, totalTokens: 1234, earnings: '0.1234' },
-      { machineId: 'old', name: 'old', status: 'deleted', requests: 1, promptTokens: 5, completionTokens: 5, totalTokens: 10, earnings: '0.0010' },
+      { machineId: 'studio', name: 'studio', status: 'online', requests: 2, tokens: 1234, charged: '1.000000', chargedMicros: 1_000_000, earnings: '0.950000', earningsMicros: 950_000 },
+      { machineId: 'old', name: 'old', status: 'deleted', requests: 1, tokens: 10, charged: '0.001000', chargedMicros: 1_000, earnings: '0.000950', earningsMicros: 950 },
+      { machineId: 'own', name: 'own', status: 'online', requests: 0, tokens: 0, charged: '0.000000', chargedMicros: 0, earnings: '0.000000', earningsMicros: 0 },
     ]);
-    expect(sep).toMatchObject({ requests: 2, totalTokens: 1244, earnings: '0.1244' });
-    // Highest earnings first.
-    expect(oct!.machines.map((m) => [m.name, m.totalTokens, m.earnings])).toEqual([
-      ['laptop', 25_000, '2.5000'],
-      ['studio', 16, '0.0016'],
+    expect(sep).toMatchObject({ requests: 3, tokens: 1244, charged: '1.001000', earnings: '0.950950' });
+    // Highest earnings first. studio's days are rounded each: 316 + 18, not 334.4 rounded.
+    expect(oct!.machines.map((m) => [m.name, m.tokens, m.earnings])).toEqual([
+      ['laptop', 25_000, '2.375000'],
+      ['studio', 16, '0.000334'],
+      ['own', 0, '0.000000'],
     ]);
-    expect(oct).toMatchObject({ requests: 5, promptTokens: 20_010, completionTokens: 5_006, earnings: '2.5016' });
-    expect(nov).toMatchObject({ requests: 0, totalTokens: 0, earnings: '0.0000' });
-    expect(result.totals).toEqual({ requests: 7, promptTokens: 21_015, completionTokens: 5_245, totalTokens: 26_260, earnings: '2.6260' });
+    expect(oct).toMatchObject({ requests: 5, tokens: 25_016, chargedMicros: 2_500_352, earningsMicros: 2_375_334 });
+    expect(nov).toMatchObject({ requests: 0, tokens: 0, earnings: '0.000000' });
+    expect(result.totals).toEqual({
+      requests: 8,
+      tokens: 26_260,
+      charged: '3.501352',
+      chargedMicros: 3_501_352,
+      earnings: '3.326284',
+      earningsMicros: 3_326_284,
+    });
   });
 
-  it('lists machines in the months they existed, and deleted ones only where they served requests', () => {
+  it('lists machines in the months they existed, and deleted ones only where they served others', () => {
     const names = result.months.map((m) => m.machines.map((x) => x.name).sort());
-    // laptop was added in October; old was deleted, and served requests only in September.
-    expect(names).toEqual([['old', 'studio'], ['laptop', 'studio'], ['laptop', 'studio']]);
-    expect(result.months[2]!.machines.every((m) => m.earnings === '0.0000')).toBe(true);
+    // laptop was added in October; old was deleted, and served others only in September.
+    expect(names).toEqual([['old', 'own', 'studio'], ['laptop', 'own', 'studio'], ['laptop', 'own', 'studio']]);
+    expect(result.months[2]!.machines.every((m) => m.earnings === '0.000000')).toBe(true);
   });
 });
 
@@ -131,72 +121,97 @@ describe('GET /v1/earnings and the /earnings page', () => {
   /** Midday on the 10th of a month, so no time zone moves it into another. */
   const inMonth = (month: string) => Date.parse(`${month}-10T12:00:00Z`);
 
-  async function served(accountId: string, machineId: string, month: string, promptTokens: number, completionTokens: number) {
+  /** A request a machine served: for another account over the network when it cost something, or else for its owner. */
+  async function served(m: { accountId: string; machineId: string }, month: string, tokens: number, cost?: { caller: string; micros: number }) {
     const e: UsageEvent = {
       requestId: newId('req'),
-      accountId,
-      machineId,
+      accountId: cost?.caller ?? m.accountId,
+      machineId: m.machineId,
       route: 'chat.completions',
       stream: false,
       source: 'api',
       billable: true,
       outcome: 'completed',
       httpStatus: 200,
-      promptTokens,
-      completionTokens,
+      promptTokens: tokens,
+      completionTokens: 0,
       usageReported: true,
       startedAt: inMonth(month),
       durationMs: 100,
+      ...(cost ? { network: true as const, ownerAccountId: m.accountId, tier: 'small' as const, costMicros: cost.micros } : {}),
     };
     await h.services.usage.record(e);
   }
 
-  it('adds up what each machine served, month by month, for the last 12 months', async () => {
+  it('adds up what each machine served others, month by month, for the last 12 months', async () => {
     const { token, account } = await h.signup();
-    const studio = await h.registerMachine(token, node, { name: 'studio' });
-    const laptop = await h.registerMachine(token, node, { name: 'laptop' });
+    const caller = await h.signup();
+    const studio = { accountId: account.id, machineId: (await h.registerMachine(token, node, { name: 'studio' })).id };
+    const laptop = { accountId: account.id, machineId: (await h.registerMachine(token, node, { name: 'laptop' })).id };
     const twoAgo = addMonths(now, -2);
-    await served(account.id, studio.id, twoAgo, 900, 334);
-    await served(account.id, studio.id, now, 40_000, 10_000);
-    await served(account.id, laptop.id, now, 10, 2);
-    await served(account.id, laptop.id, addMonths(now, -12), 1_000_000, 0); // before the range
+    const paid = (micros: number) => ({ caller: caller.account.id as string, micros });
+    await served(studio, twoAgo, 1234, paid(1_000_000));
+    await served(studio, now, 50_000, paid(333));
+    await served(studio, now, 40_000); // its owner's own request: earns nothing
+    await served(laptop, now, 12, paid(10_000_001));
+    await served(laptop, addMonths(now, -12), 1_000, paid(100_000_000)); // before the range
 
     const res = await h.call('GET', '/v1/earnings', { token });
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ object: 'earnings', currency: 'usd', pricePerToken: '0.0001', from: addMonths(now, -11), to: now });
+    expect(res.body).toMatchObject({ object: 'earnings', currency: 'usd', ownerSharePercent: 95, from: addMonths(now, -11), to: now });
     expect(res.body.months.map((m: { month: string }) => m.month)).toEqual(monthsBetween(addMonths(now, -11), now));
 
     const month = (m: string) => res.body.months.find((x: { month: string }) => x.month === m);
-    // Two months ago only studio served requests, and both machines were added since.
+    // Two months ago only studio served others, and both machines were added since.
     expect(month(twoAgo).machines).toEqual([
-      { machineId: studio.id, name: 'studio', status: expect.stringMatching(/^(pending|online|offline)$/), requests: 1, promptTokens: 900, completionTokens: 334, totalTokens: 1234, earnings: '0.1234' },
+      {
+        machineId: studio.machineId,
+        name: 'studio',
+        status: expect.stringMatching(/^(pending|online|offline)$/),
+        requests: 1,
+        tokens: 1234,
+        charged: '1.000000',
+        chargedMicros: 1_000_000,
+        earnings: '0.950000',
+        earningsMicros: 950_000,
+      },
     ]);
-    expect(month(addMonths(now, -1))).toMatchObject({ requests: 0, earnings: '0.0000', machines: [] });
-    expect(month(now).machines.map((m: { name: string; earnings: string }) => [m.name, m.earnings])).toEqual([
-      ['studio', '5.0000'],
-      ['laptop', '0.0012'],
+    expect(month(addMonths(now, -1))).toMatchObject({ requests: 0, earnings: '0.000000', machines: [] });
+    expect(month(now).machines.map((m: { name: string; requests: number; earnings: string }) => [m.name, m.requests, m.earnings])).toEqual([
+      ['laptop', 1, '9.500000'],
+      ['studio', 1, '0.000316'],
     ]);
-    expect(res.body.totals).toEqual({ requests: 3, promptTokens: 40_910, completionTokens: 10_336, totalTokens: 51_246, earnings: '5.1246' });
+    expect(res.body.totals).toEqual({
+      requests: 3,
+      tokens: 51_246,
+      charged: '11.000334',
+      chargedMicros: 11_000_334,
+      earnings: '10.450316',
+      earningsMicros: 10_450_316,
+    });
 
     // A longer range takes in the earlier month; an API key works too.
     const key = (await h.call('POST', '/v1/account/api-keys', { token, body: { name: 'k' } })).body.key;
     const year = await h.call('GET', `/v1/earnings?from=${addMonths(now, -12)}&to=${now}`, { token: key });
     expect(year.status).toBe(200);
     expect(year.body.months).toHaveLength(13);
-    expect(year.body.totals.earnings).toBe('105.1246');
+    expect(year.body.totals.earnings).toBe('105.450316');
 
-    // A deleted machine keeps what it earned, in the months it served requests.
-    expect((await h.call('DELETE', `/v1/machines/${studio.id}`, { token })).status).toBe(204);
+    // A deleted machine keeps what it earned, in the months it served others.
+    expect((await h.call('DELETE', `/v1/machines/${studio.machineId}`, { token })).status).toBe(204);
     const after = (await h.call('GET', '/v1/earnings', { token })).body;
-    expect(after.totals.earnings).toBe('5.1246');
+    expect(after.totals.earnings).toBe('10.450316');
     expect(after.months.find((m: { month: string }) => m.month === twoAgo).machines[0]).toMatchObject({ name: 'studio', status: 'deleted' });
+
+    // The caller paid for those requests, and earned nothing by sending them.
+    expect((await h.call('GET', '/v1/earnings', { token: caller.token })).body.totals.earningsMicros).toBe(0);
   });
 
   it("shows only the account's own machines", async () => {
     const other = await h.signup();
     const res = await h.call('GET', '/v1/earnings', { token: other.token });
     expect(res.status).toBe(200);
-    expect(res.body.totals).toEqual({ requests: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, earnings: '0.0000' });
+    expect(res.body.totals).toEqual({ requests: 0, tokens: 0, charged: '0.000000', chargedMicros: 0, earnings: '0.000000', earningsMicros: 0 });
     expect(res.body.months.every((m: { machines: unknown[] }) => m.machines.length === 0)).toBe(true);
   });
 
@@ -212,20 +227,23 @@ describe('GET /v1/earnings and the /earnings page', () => {
     expect((await h.call('GET', '/v1/earnings?from=2025-01&to=2026-12', { token })).status).toBe(200);
   });
 
-  it('serves the page, with the price, and links to it from the account page', async () => {
+  it('serves the page, with the share, and links to it from the account page', async () => {
     const page = await (await fetch(`${h.base}/earnings`)).text();
     expect(page).toContain('<main class="wide">');
-    expect(page).toContain('<strong>$0.0001</strong> for every token');
+    expect(page).toContain('Your machines earn <strong>95%</strong> of what other members pay for the requests they serve, and n-dexed keeps 5% as its fee.');
+    expect(page).not.toContain('for every token');
     expect(page).toContain('<a href="/earnings" aria-current="page">Earnings</a>');
     expect(page).toContain('href="/docs#getEarnings"');
+    expect(page).toContain('href="/docs#getPayouts"');
     const account = await (await fetch(`${h.base}/account`)).text();
     expect(account).toContain('<a href="/earnings">Earnings</a>');
     expect(account).toContain('<a href="/account" aria-current="page">Account</a>');
     // Logging in from the page comes back to it.
     expect(SCRIPT_PARTS.pages.earnings).toContain('location.replace("/login?next=/earnings")');
     expect(SCRIPT_PARTS.pages.login).toContain('next === "/earnings"');
-    // The docs link points at an operation that exists.
+    // The docs links point at operations that exist.
     const doc = (await h.call('GET', '/docs/json')).body;
     expect(doc.paths['/v1/earnings'].get.operationId).toBe('getEarnings');
+    expect(doc.paths['/v1/payouts'].get.operationId).toBe('getPayouts');
   });
 });

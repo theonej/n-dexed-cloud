@@ -82,3 +82,9 @@ export function version(content: string): string {
   for (let i = 0; i < content.length; i++) h = (Math.imul(h, 31) + content.charCodeAt(i)) | 0;
   return (h >>> 0).toString(36);
 }
+
+/** A day of the month in words: "1st", "2nd", "23rd". */
+export function ordinal(n: number): string {
+  const suffix = n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th';
+  return `${n}${suffix}`;
+}

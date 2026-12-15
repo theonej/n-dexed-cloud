@@ -11,6 +11,7 @@ import type { Db } from './db/client.js';
 import { type Customer, CustomerRepo } from './db/customers.js';
 import { MachineRepo } from './db/machines.js';
 import { PaymentRepo } from './db/payments.js';
+import { PayoutRepo } from './db/payouts.js';
 import { StatsRepo } from './db/stats.js';
 import { TokenRepo } from './db/tokens.js';
 import { UsageRepo } from './db/usage.js';
@@ -19,6 +20,8 @@ import { HealthChecker } from './health/checker.js';
 import { MachineService } from './machines/service.js';
 import { NetworkModels } from './network/models.js';
 import { NetworkPool } from './network/pool.js';
+import { PayoutJob } from './payouts/job.js';
+import { PayoutService } from './payouts/service.js';
 import { PLAYGROUND_REQUESTS_PER_MINUTE } from './playground/playground.js';
 import { CONTACTS_PER_HOUR_PER_IP } from './routes/contact.js';
 import { UsageRecorder } from './proxy/recorder.js';
@@ -42,6 +45,8 @@ export const ROUTER_REPORTS_PER_HOUR = 600;
 export const VERIFICATION_EMAILS_PER_ACCOUNT = { limit: 5, windowMs: 60 * 60_000 };
 /** Checkouts one account can start, so nobody fills a provider with abandoned ones. */
 export const CHECKOUTS_PER_ACCOUNT = { limit: 20, windowMs: 60 * 60_000 };
+/** Links to Stripe's payout pages one account can ask for. */
+export const PAYOUT_LINKS_PER_ACCOUNT = { limit: 30, windowMs: 60 * 60_000 };
 
 /** Everything the routes need, wired once per process. */
 export interface Services {
@@ -57,6 +62,11 @@ export interface Services {
   payments: PaymentRepo;
   /** Prepaid credit: checkouts with Stripe and BTCPay Server, and their webhooks. */
   billing: BillingService;
+  payouts: PayoutRepo;
+  /** Machine owners' payouts, through Stripe Connect: setting them up, and what is owed. */
+  payoutService: PayoutService;
+  /** The monthly payout run. */
+  payoutJob: PayoutJob;
   /** Other accounts' machines that serve the network, for requests the caller's own machines cannot answer. */
   networkPool: NetworkPool;
   outbox: Outbox;
@@ -94,6 +104,8 @@ export interface Services {
     contact: RateLimiter;
     /** Checkouts for credit, per account. */
     checkout: RateLimiter;
+    /** Links to Stripe's payout onboarding and dashboard, per account. */
+    payoutLinks: RateLimiter;
     /** Reports from routers, per customer. */
     routerReports: RateLimiter;
   };
@@ -133,6 +145,15 @@ export function createServices(
     { payment: (id, cancelled) => `${publicUrl}/billing?payment=${id}${cancelled ? '&cancelled=1' : ''}` },
     log,
   );
+  const payouts = new PayoutRepo(db);
+  const payoutService = new PayoutService(
+    { accounts, payouts, machines, usage },
+    config.payouts,
+    config.stripe,
+    { earnings: (query) => `${publicUrl}/earnings?${query}` },
+    log,
+  );
+  const payoutJob = new PayoutJob(payoutService, { accounts, payouts }, log);
   const sessions = new SessionSigner(config.jwtSecret, config.sessionTtlSeconds);
   const authn = new Authenticator(accounts, apiKeys, customers, sessions, (err) => log.warn({ err }, 'api key touch failed'));
   const upstream = new UpstreamClient(cipher, {
@@ -163,6 +184,7 @@ export function createServices(
     playground: new RateLimiter(PLAYGROUND_REQUESTS_PER_MINUTE, 60_000),
     contact: new RateLimiter(CONTACTS_PER_HOUR_PER_IP, 60 * 60_000),
     checkout: new RateLimiter(CHECKOUTS_PER_ACCOUNT.limit, CHECKOUTS_PER_ACCOUNT.windowMs),
+    payoutLinks: new RateLimiter(PAYOUT_LINKS_PER_ACCOUNT.limit, PAYOUT_LINKS_PER_ACCOUNT.windowMs),
     routerReports: new RateLimiter(ROUTER_REPORTS_PER_HOUR, 60 * 60_000),
   };
   return {
@@ -176,6 +198,9 @@ export function createServices(
     tokens,
     payments,
     billing,
+    payouts,
+    payoutService,
+    payoutJob,
     networkPool: new NetworkPool(machines),
     outbox,
     links,

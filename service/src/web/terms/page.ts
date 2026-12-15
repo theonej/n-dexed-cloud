@@ -1,14 +1,17 @@
 // The terms of service at /terms, in the website's style: the agreement
 // between n-dexed and the people who use the network, as customers sending
 // requests and as owners of the machines that serve them. Its fee section
-// states n-dexed's share of every amount paid (pricing/rates.ts). It has no
-// script.
+// states n-dexed's share of every amount paid (pricing/rates.ts). Where the
+// deployment makes payouts, the machine owners' section says when and how,
+// from its settings (config.payouts); otherwise it says payouts aren't made
+// yet. It has no script.
 //
 // The terms name no legal entity, governing law or contact address yet: those
 // are to be decided before launch.
 
+import type { PayoutConfig } from '../../config.js';
 import { NETWORK_FEE_PERCENT, OWNER_SHARE_PERCENT, dollars } from '../../pricing/rates.js';
-import { keepName } from '../shared.js';
+import { keepName, ordinal } from '../shared.js';
 import { siteFooter, siteHead, siteHeader } from '../site/page.js';
 
 export interface TermsPageOptions {
@@ -18,10 +21,29 @@ export interface TermsPageOptions {
   year: number;
   /** How long request records are kept, in days (config.usageRecordTtlDays). */
   recordDays: number;
+  /** The deployment's payout schedule (config.payouts); null when it makes no payouts. */
+  payouts: PayoutConfig | null;
 }
 
-/** The day these terms last changed. Change it with the text. */
+/** The day these terms last changed, without payouts. Change it with the text. */
 export const TERMS_UPDATED = '2026-12-12';
+/** The day the terms with payouts last changed. Change it with their text. */
+export const PAYOUT_TERMS_UPDATED = '2026-12-14';
+
+/** The machine owners' section on being paid: the deployment's schedule, or that payouts aren't made yet. */
+export function payoutTerms(payouts: PayoutConfig | null): string {
+  if (!payouts) {
+    return "n-dexed doesn't make payouts yet. Before payouts begin, we'll publish when and how they're made, and any minimum amount. We may ask for information about your identity and taxes before paying you, and you're responsible for any taxes on what you earn.";
+  }
+  const days = `${payouts.holdDays} ${payouts.holdDays === 1 ? 'day' : 'days'}`;
+  return (
+    'n-dexed pays you through Stripe, to a Stripe account you set up from your Earnings page. You give Stripe your identity, tax and bank details there, and Stripe may ask for more before you can be paid. ' +
+    'For now, payouts are made only to Stripe accounts in the United States. ' +
+    `Payouts are made once a month, on the ${ordinal(payouts.day)} (UTC). A payout pays what you earned on days that ended at least ${days} before it, less what earlier payouts paid, once that comes to at least $${payouts.minimumUsd}; a smaller amount waits for a later payout. ` +
+    'Payouts are in US dollars, rounded down to the cent, and the rest waits for a later payout too. If a payout fails, its amount is paid with a later one. ' +
+    "Stripe pays what you receive into your bank account on its own schedule. You're responsible for any taxes on what you earn."
+  );
+}
 
 const DESCRIPTION = `The terms of service of the n-dexed network, including n-dexed's ${NETWORK_FEE_PERCENT}% fee on every amount paid for requests.`;
 
@@ -99,7 +121,7 @@ const sections = (o: TermsPageOptions): Section[] => [
 <li><strong>Keep requests private.</strong> Requests may contain personal or confidential information. Use each request and its response only to serve it. Don't keep, read, share or use them for anything else, including training models.</li>
 <li><strong>Report honestly.</strong> Don't change the software to alter token counts, pass one model off as another, or otherwise misrepresent the work your machine does.</li>
 </ul>
-<p>You earn ${OWNER_SHARE_PERCENT}% of what customers pay for the requests your machines serve, as described under <a href="#fee">n-dexed's fee</a>. n-dexed doesn't make payouts yet. Before payouts begin, we'll publish when and how they're made, and any minimum amount. We may ask for information about your identity and taxes before paying you, and you're responsible for any taxes on what you earn. We may hold back earnings from requests that we reasonably believe were fraudulent, misreported or served in breach of these terms.</p>
+<p>You earn ${OWNER_SHARE_PERCENT}% of what customers pay for the requests your machines serve, as described under <a href="#fee">n-dexed's fee</a>. ${payoutTerms(o.payouts)} We may hold back earnings from requests that we reasonably believe were fraudulent, misreported or served in breach of these terms.</p>
 <p>n-dexed doesn't promise any number of requests or any amount of earnings. You take part as an independent party, not as an employee, partner or agent of n-dexed.</p>
 <p>You can stop serving at any time. <code>n-dexed cloud deregister</code> removes a machine from the network and revokes the network's certificate for it.</p>`,
   },
@@ -173,13 +195,13 @@ const sections = (o: TermsPageOptions): Section[] => [
 
 export function renderTermsPage(o: TermsPageOptions): string {
   const list = sections(o);
-  const updated = longDate(TERMS_UPDATED);
+  const day = o.payouts ? PAYOUT_TERMS_UPDATED : TERMS_UPDATED;
   return `${siteHead({ title: 'Terms of Service · n-dexed', description: DESCRIPTION, css: [o.siteCss, o.css] })}
 </head>
 <body>
 ${siteHeader(false)}
 
-${keepName(main(list, updated))}
+${keepName(main(list, day, o.payouts))}
 
 ${siteFooter(o.year)}
 </body>
@@ -187,13 +209,13 @@ ${siteFooter(o.year)}
 `;
 }
 
-const main = (list: Section[], updated: string) => `<main id="main">
+const main = (list: Section[], day: string, payouts: PayoutConfig | null) => `<main id="main">
 <section class="hero terms-hero">
 <div class="wrap narrow">
 <p class="kicker">Legal</p>
 <h1>Terms of Service</h1>
 <p class="lede">The agreement between you and n-dexed for using the n-dexed network: as a customer sending requests, as the owner of a machine that serves them, or both.</p>
-<p class="updated">Last updated <time datetime="${TERMS_UPDATED}">${updated}</time></p>
+<p class="updated">Last updated <time datetime="${day}">${longDate(day)}</time></p>
 </div>
 </section>
 
@@ -213,7 +235,11 @@ ${list.map((s, i) => `<li><a href="#${s.id}">${i + 1}. ${s.title}</a></li>`).joi
 <li>Customers pay for each request by the tokens it uses, at the prices on the <a href="/pricing">Pricing</a> page.</li>
 <li><strong>n-dexed keeps ${NETWORK_FEE_PERCENT}% of every amount paid on the network.</strong> The owner of the machine that served the request gets the other ${OWNER_SHARE_PERCENT}%.</li>
 <li>Requests run on machines that other people own. They must keep requests private, but don't send anything you couldn't let them process.</li>
-<li>Machine owners serve only models they're allowed to, report tokens honestly, and can leave at any time.</li>
+<li>Machine owners serve only models they're allowed to, report tokens honestly, and can leave at any time.</li>${
+      payouts
+        ? `\n<li>Machine owners are paid once a month through Stripe, once they're owed at least $${payouts.minimumUsd}, for earnings at least ${payouts.holdDays} ${payouts.holdDays === 1 ? 'day' : 'days'} old.</li>`
+        : ''
+    }
 <li>n-dexed is in early access. It's provided as is, and its liability is limited.</li>
 </ul>
 </section>

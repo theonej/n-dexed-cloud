@@ -367,6 +367,13 @@ dialog .alert { margin: 0 0 1rem; color: var(--red); }
 .facts dt { color: var(--faint); font-size: 12.5px; }
 .facts dd { margin: 0; font-size: 14px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .facts .fact-models { grid-column: 1 / -1; }
+/* The payouts card on /earnings: where the setup stands, what is owed, and the payouts made. */
+.payout-text { margin: 0 0 1rem; }
+.payout-facts { margin: 0 0 1.1rem; }
+.payout-facts dd { font-size: 15px; font-weight: 600; }
+#payouts-on .actions + .hint, #payouts-on .alert + .actions { margin-top: 0.6rem; }
+#payout-rules { margin: 0.9rem 0 0; }
+#payouts-table { margin-top: 1.1rem; }
 .machine-error { margin: 0.9rem 0 0; color: var(--red); font-size: 13.5px; overflow-wrap: anywhere; }
 .machine-error:empty { display: none; }
 .machine .status { margin: 0.7rem 0 0; color: var(--muted); }

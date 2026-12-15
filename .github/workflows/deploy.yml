@@ -63,6 +63,10 @@ jobs:
       PAYMENTS_SECRET_NAME: ${{ vars.PAYMENTS_SECRET_NAME }}
       BTCPAY_URL: ${{ vars.BTCPAY_URL }}
       BTCPAY_STORE_ID: ${{ vars.BTCPAY_STORE_ID }}
+      PAYOUTS_ENABLED: ${{ vars.PAYOUTS_ENABLED }}
+      PAYOUT_DAY: ${{ vars.PAYOUT_DAY }}
+      PAYOUT_MINIMUM_USD: ${{ vars.PAYOUT_MINIMUM_USD }}
+      PAYOUT_HOLD_DAYS: ${{ vars.PAYOUT_HOLD_DAYS }}
       NAT_GATEWAYS: ${{ vars.NAT_GATEWAYS }}
       MIN_TASKS: ${{ vars.MIN_TASKS }}
       MAX_TASKS: ${{ vars.MAX_TASKS }}
@@ -133,6 +137,10 @@ jobs:
           context paymentsSecretName "$PAYMENTS_SECRET_NAME"
           context btcpayUrl "$BTCPAY_URL"
           context btcpayStoreId "$BTCPAY_STORE_ID"
+          context payoutsEnabled "$PAYOUTS_ENABLED"
+          context payoutDay "$PAYOUT_DAY"
+          context payoutMinimumUsd "$PAYOUT_MINIMUM_USD"
+          context payoutHoldDays "$PAYOUT_HOLD_DAYS"
           context natGateways "$NAT_GATEWAYS"
           context minTasks "$MIN_TASKS"
           context maxTasks "$MAX_TASKS"
