@@ -5,7 +5,8 @@
 import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { key as tableKey } from '../src/db/table.js';
-import { TIERS, requestCost } from '../src/pricing/rates.js';
+import { TIERS, dollars, requestCost } from '../src/pricing/rates.js';
+import { PAGE_SCRIPTS } from '../src/web/account/scripts.js';
 import { FakeNode } from './support/fakeNode.js';
 import { type Harness, eventually, readEvents, startHarness } from './support/harness.js';
 
@@ -257,5 +258,61 @@ describe('the machine switch', () => {
     expect(on.body.machine.serveNetwork).toBe(true);
     expect((await h.call('GET', `/v1/machines/${m.id}`, { token: u.token })).body.serveNetwork).toBe(true);
     expect((await h.call('PATCH', `/v1/machines/${m.id}`, { token: u.token, body: { serveNetwork: 'yes' } })).status).toBe(400);
+  });
+});
+
+// The chat page (web/account/pages.ts) asks the network as the signed-in
+// person, with the API's own endpoints and the session token.
+describe('what the chat page relies on', () => {
+  const script = PAGE_SCRIPTS.chat;
+
+  it('lists the network\'s models with their sizes, and the credit', async () => {
+    await host();
+    const c = await consumer();
+    expect(script).toContain('api("GET", "/v1/models", undefined, token)');
+    expect(script).toContain('api("GET", "/v1/billing", undefined, token)');
+    const models = await h.call('GET', '/v1/models', { token: c.u.token });
+    expect(models.status).toBe(200);
+    expect(models.body.data).toEqual([expect.objectContaining({ id: 'llama3.3-70b', tier: 'large', networkMachines: 1, machines: 0 })]);
+    expect((await h.call('GET', '/v1/billing', { token: c.u.token })).body.balanceMicros).toBe(5_000_000);
+    // The prices it shows are the tiers' own.
+    for (const t of TIERS) expect(script).toContain(`"${t.id}":{"name":"${t.name}","input":"${dollars(t.input)}","output":"${dollars(t.output)}"}`);
+  });
+
+  it('streams an answer for the session, and finds what it cost by the request id', async () => {
+    await host();
+    const c = await consumer();
+    expect(script).toContain('fetch("/v1/chat/completions"');
+    expect(script).toContain('stream_options: { include_usage: true }');
+    const res = await fetch(`${h.base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${c.u.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(chat('llama3.3-70b', { stream: true, stream_options: { include_usage: true } })),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toMatch(/^text\/event-stream/);
+    expect(res.headers.get('x-ndexed-network')).toBe('true');
+    const id = res.headers.get('x-request-id')!;
+    expect(id).toBeTruthy();
+    const events = await readEvents(res);
+    const chunks = events.filter((e) => e !== '[DONE]').map((e) => JSON.parse(e));
+    expect(chunks.map((ch) => ch.choices?.[0]?.delta?.content ?? '').join('')).toBe('Hello, world!');
+    expect(chunks.at(-1).usage).toMatchObject({ prompt_tokens: 11, completion_tokens: 4 });
+
+    const cost = Math.round(requestCost(LARGE, 11, 4));
+    await eventually(async () => (await h.call('GET', `/v1/requests/${id}`, { token: c.u.token })).status === 200);
+    expect((await h.call('GET', `/v1/requests/${id}`, { token: c.u.token })).body).toMatchObject({ network: true, costMicros: cost });
+    await eventually(async () => (await balance(c.u.token)) === 5_000_000 - cost);
+  });
+
+  it('is refused with 402 without credit, which the page explains', async () => {
+    await host();
+    const c = await consumer(0);
+    const res = await h.call('POST', '/v1/chat/completions', { token: c.u.token, body: chat('llama3.3-70b', { stream: true }) });
+    expect(res.status).toBe(402);
+    expect(res.body.error.code).toBe('insufficient_credit');
+    expect(script).toContain('if (status === 402) return "Your credit has run out.');
+    // The page offers no way to send without credit.
+    expect(script).toContain('const ready = balance > 0 && Boolean(chosen());');
   });
 });

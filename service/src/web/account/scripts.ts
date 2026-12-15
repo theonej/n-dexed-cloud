@@ -17,6 +17,7 @@ import {
   PLAYGROUND_MAX_MESSAGES,
   PLAYGROUND_MAX_TOKENS,
 } from '../../playground/playground.js';
+import { TIERS, dollars } from '../../pricing/rates.js';
 import { DOWNLOAD_HELPERS } from '../downloads/helpers.js';
 import type { PageName } from './pages.js';
 
@@ -2582,6 +2583,379 @@ const PLAYGROUND = `
   load();
 `;
 
+const CHAT = `
+  const token = session.get();
+  if (!token) {
+    location.replace("/login");
+    return;
+  }
+  function signOut() {
+    session.clear();
+    location.replace("/login");
+  }
+  $("logout").addEventListener("click", signOut);
+
+  /** Each size's name and prices per million tokens, as /pricing shows them, smallest first. */
+  const SIZES = ${JSON.stringify(Object.fromEntries(TIERS.map((t) => [t.id, { name: t.name, input: dollars(t.input), output: dollars(t.output) }])))};
+  const ORDER = ${JSON.stringify(TIERS.map((t) => t.id))};
+  const picker = $("model");
+  const transcript = $("transcript");
+  const message = $("message");
+  const send = $("send");
+  const stop = $("stop");
+  const clear = $("clear");
+  const askError = $("ask-error");
+  const chatStatus = $("chat-status");
+  clearOnInput([message]);
+
+  /** The network's models, smallest size first. */
+  let models = [];
+  /** The account's credit, in micros. */
+  let balance = 0;
+  let loaded = false;
+  let loadedAt = 0;
+  let loading = null;
+  /** The conversation as sent: exactly what the transcript shows. */
+  let history = [];
+  /** Aborts the request in progress, if there is one. */
+  let running = null;
+
+  // Amounts arrive in micros (millionths of a dollar), and are shown exactly.
+  const places = (micros) => Math.max(2, String(Math.abs(micros) % 1000000).padStart(6, "0").replace(/0+$/, "").length);
+  /** "$25.00", "$0.000112", "−$0.50". */
+  function money(micros) {
+    const abs = Math.abs(micros);
+    const fraction = String(abs % 1000000).padStart(6, "0").slice(0, places(micros));
+    return (micros < 0 ? "\\u2212" : "") + "$" + count(Math.floor(abs / 1000000)) + "." + fraction;
+  }
+  const seconds = (ms) => (ms < 10000 ? (ms / 1000).toFixed(1) : String(Math.round(ms / 1000))) + " s";
+  const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+  /** Fetches the network's models and the credit; one fetch at a time. */
+  function load() {
+    loading ??= (async () => {
+      const [m, b] = await Promise.all([api("GET", "/v1/models", undefined, token), api("GET", "/v1/billing", undefined, token)]);
+      loading = null;
+      if (m.status === 401 || b.status === 401) return signOut();
+      if (!m.ok || !m.body || !b.ok || !b.body) {
+        if (loaded) return;
+        $("loading").hidden = true;
+        $("load-error").textContent = trouble(m.ok ? b : m, "Could not load the network");
+        return;
+      }
+      loaded = true;
+      loadedAt = Date.now();
+      models = m.body.data
+        .filter((x) => x.networkMachines > 0 && SIZES[x.tier])
+        .sort((x, y) => ORDER.indexOf(x.tier) - ORDER.indexOf(y.tier) || x.id.localeCompare(y.id));
+      balance = b.body.balanceMicros;
+      $("loading").hidden = true;
+      $("load-error").textContent = "";
+      $("main").hidden = false;
+      render();
+    })();
+    return loading;
+  }
+
+  /** Asks for the credit again, after an answer was paid for. */
+  async function loadCredit() {
+    const r = await api("GET", "/v1/billing", undefined, token);
+    if (r.status === 401) return signOut();
+    if (!r.ok || !r.body) return;
+    balance = r.body.balanceMicros;
+    render();
+  }
+
+  const chosen = () => models.find((x) => x.id === picker.value);
+
+  function render() {
+    const credit = $("credit");
+    credit.textContent = money(balance) + " credit";
+    credit.classList.toggle("out", balance <= 0);
+    $("no-credit").hidden = balance > 0;
+    $("no-models").hidden = models.length > 0;
+    fillPicker();
+  }
+
+  /** Lists the models, keeping the one picked: the model in the address, or the first. */
+  function fillPicker() {
+    const wanted = picker.value || new URLSearchParams(location.search).get("model") || "";
+    picker.replaceChildren(
+      ...models.map((x) => {
+        const option = document.createElement("option");
+        option.value = x.id;
+        option.textContent = x.id + " · " + SIZES[x.tier].name;
+        return option;
+      }),
+    );
+    const pick = models.find((x) => x.id === wanted) || models[0];
+    if (pick) picker.value = pick.id;
+    else picker.selectedIndex = -1;
+    describe();
+  }
+
+  /** The picked model's size, its prices, and who serves it. */
+  function describe() {
+    const x = chosen();
+    const hint = $("model-hint");
+    if (!x) {
+      hint.textContent = "No models to ask.";
+    } else {
+      const size = SIZES[x.tier];
+      const notes = [size.name + " model: " + size.input + " per million tokens in, " + size.output + " out"];
+      notes.push(x.networkMachines === 1 ? "1 machine serves it" : count(x.networkMachines) + " machines serve it");
+      // The API tries the account's own machines first, and they cost nothing.
+      if (x.machines > 0) notes.push("Your own machine answers first, at no charge, while it's online");
+      hint.textContent = notes.join(". ") + ".";
+    }
+    setRunning(running !== null);
+  }
+  picker.addEventListener("change", describe);
+
+  function setRunning(on) {
+    const ready = balance > 0 && Boolean(chosen());
+    send.disabled = on || !ready;
+    send.hidden = on;
+    stop.hidden = !on;
+    message.disabled = !ready && !on;
+    picker.disabled = on || models.length === 0;
+    clear.disabled = on || history.length === 0;
+  }
+
+  /** Adds a turn to the transcript: who said it, what, and a line of figures under answers. */
+  function turn(role, who, text) {
+    const el = make("article", "turn " + role);
+    const said = make("div", "said", text);
+    const meta = make("p", "meta");
+    el.append(make("p", "who", who), said, meta);
+    transcript.append(el);
+    $("empty-chat").hidden = true;
+    return { el, said, meta };
+  }
+
+  /** True when the page is scrolled to (near) its end, where new text should stay in view. */
+  const atEnd = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 96;
+
+  $("ask").addEventListener("submit", (event) => {
+    event.preventDefault();
+    ask();
+  });
+  message.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      ask();
+    }
+  });
+
+  async function ask() {
+    if (running || send.disabled) return;
+    askError.textContent = "";
+    const text = message.value.trim();
+    if (!text) return fail(message, "Write a message first.");
+    setError(message, "");
+    const model = chosen();
+    const messages = history.concat([{ role: "user", content: text }]);
+
+    const asked = turn("user", "You", text);
+    const answer = turn("assistant", model.id, "");
+    answer.el.setAttribute("aria-busy", "true");
+    answer.meta.textContent = "Finding a machine…";
+    message.value = "";
+    asked.el.scrollIntoView({ block: "nearest" });
+    const controller = new AbortController();
+    running = controller;
+    setRunning(true);
+    chatStatus.textContent = "Sent to the network.";
+
+    const started = performance.now();
+    let saying = false;
+    const body = { model: model.id, messages, stream: true, stream_options: { include_usage: true } };
+    const result = await stream(body, controller.signal, (piece) => {
+      const follow = atEnd();
+      if (!saying) {
+        saying = true;
+        answer.meta.textContent = "";
+      }
+      answer.said.textContent += piece;
+      if (follow) answer.el.scrollIntoView({ block: "end" });
+    });
+    const ended = performance.now();
+    running = null;
+    answer.el.removeAttribute("aria-busy");
+
+    if (!result.text) {
+      // Nothing came back: take the exchange away and put the message back to send again.
+      asked.el.remove();
+      answer.el.remove();
+      $("empty-chat").hidden = history.length > 0;
+      if (!message.value) message.value = text;
+      setRunning(false);
+      if (result.stopped) {
+        chatStatus.textContent = "Stopped.";
+      } else {
+        askError.textContent = result.error || "The machine sent an empty answer.";
+        if (result.reload) load();
+      }
+      message.focus();
+      return;
+    }
+
+    history.push({ role: "user", content: text }, { role: "assistant", content: result.text });
+    setRunning(false);
+    const facts = [];
+    const u = result.usage;
+    if (u) facts.push(count(u.prompt_tokens) + " in, " + count(u.completion_tokens) + " out");
+    facts.push(seconds(ended - started));
+    if (result.stopped) facts.push("Stopped");
+    else if (result.error) facts.push(result.error);
+    else if (result.finish === "length") facts.push("Cut off at the model's limit");
+    if (!result.network) facts.push("Your own machine answered, at no charge");
+    answer.meta.textContent = facts.join(" · ");
+    answer.meta.classList.toggle("bad", Boolean(result.error) && !result.stopped);
+    chatStatus.textContent = result.stopped ? "Stopped." : result.error ? "The answer broke off." : model.id + " answered.";
+    message.focus();
+    if (result.network && result.requestId) priced(result.requestId, answer.meta, facts);
+  }
+
+  /**
+   * Adds what an answer cost to its line, once the server has recorded the
+   * request, which it does as the answer ends; then shows the credit left.
+   */
+  async function priced(id, meta, facts) {
+    for (let i = 1; i <= 5; i++) {
+      const r = await api("GET", "/v1/requests/" + encodeURIComponent(id), undefined, token);
+      if (r.ok && r.body && typeof r.body.costMicros === "number") {
+        meta.textContent = facts.concat(money(r.body.costMicros)).join(" · ");
+        break;
+      }
+      if (r.status !== 404) break;
+      await pause(300 * i);
+    }
+    await loadCredit();
+  }
+
+  stop.addEventListener("click", () => running && running.abort());
+
+  clear.addEventListener("click", () => {
+    if (running) return;
+    history = [];
+    transcript.replaceChildren();
+    $("empty-chat").hidden = false;
+    askError.textContent = "";
+    setRunning(false);
+    chatStatus.textContent = "New chat.";
+    message.focus();
+  });
+
+  /** Why a request failed, for the line under the form. */
+  function problem(status, error, retryAfter) {
+    if (status === 0) return "Could not reach the server. Check your connection and try again.";
+    if (status === 402) return "Your credit has run out. Add credit on the Billing page to keep asking.";
+    if (status === 429) return "That's a lot of messages at once. Try again in " + wait({ retryAfter }) + ".";
+    if (error.code === "machines_busy") return "Every machine serving this model is busy. Try again in a moment.";
+    if (error.code === "machine_failed") return "No machine could answer. Try again, or pick another model.";
+    if (status === 404 || error.code === "no_network_machine") return "No machine on the network serves this model now. Pick another.";
+    if (status === 413) return "This conversation is too long to send. Start a new chat.";
+    const said = error.message || "";
+    if (said) return said.charAt(0).toUpperCase() + said.slice(1) + (/[.!?]$/.test(said) ? "" : ".");
+    if (status >= 500) return "Something went wrong on our side. Try again in a moment.";
+    return "The request failed (status " + status + ").";
+  }
+
+  /**
+   * Sends the conversation and reads the answer as it streams, handing each
+   * piece of text to onText. Resolves, never rejects, to what came back:
+   * { text, usage, finish, stopped, error, reload, network, requestId }.
+   */
+  async function stream(body, signal, onText) {
+    const out = { text: "", usage: null, finish: "", stopped: false, error: "", reload: false, network: false, requestId: "" };
+    let res;
+    try {
+      res = await fetch("/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer " + token },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch {
+      if (signal.aborted) out.stopped = true;
+      else out.error = problem(0, {});
+      return out;
+    }
+    if (res.status === 401) {
+      signOut();
+      return out;
+    }
+    out.network = res.headers.get("x-ndexed-network") === "true";
+    out.requestId = res.headers.get("x-request-id") || "";
+    if (!(res.headers.get("content-type") || "").startsWith("text/event-stream")) {
+      const data = await res.json().catch(() => null);
+      const error = (data && data.error) || {};
+      out.error = problem(res.status, error, Number(res.headers.get("retry-after")) || 0);
+      // The credit ran out, or the model left the network: show what is true now.
+      out.reload = res.status === 402 || res.status === 404 || error.code === "no_network_machine";
+      return out;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const line = (raw) => {
+      const text = raw.charCodeAt(raw.length - 1) === 13 ? raw.slice(0, -1) : raw;
+      if (!text.startsWith("data:")) return;
+      const data = text.slice(5).trim();
+      if (!data || data === "[DONE]") return;
+      let chunk;
+      try {
+        chunk = JSON.parse(data);
+      } catch {
+        return;
+      }
+      if (chunk.error) {
+        out.error = chunk.error.message ? "The machine reported an error: " + chunk.error.message : "The machine reported an error.";
+        return;
+      }
+      if (chunk.usage) out.usage = chunk.usage;
+      const choice = chunk.choices && chunk.choices[0];
+      if (!choice) return;
+      const delta = choice.delta || {};
+      if (delta.content) {
+        out.text += delta.content;
+        onText(delta.content);
+      }
+      if (choice.finish_reason) out.finish = choice.finish_reason;
+    };
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let end;
+        while ((end = buffer.indexOf(NEWLINE)) >= 0) {
+          line(buffer.slice(0, end));
+          buffer = buffer.slice(end + 1);
+        }
+      }
+      if (buffer) line(buffer);
+    } catch {
+      if (signal.aborted) out.stopped = true;
+      else out.error = "The connection broke before the answer was complete";
+    }
+    return out;
+  }
+  const NEWLINE = String.fromCharCode(10);
+
+  // Machines join and leave the network: look again every half minute while
+  // the page is in view, and on coming back to it.
+  setInterval(() => {
+    if (document.visibilityState === "visible" && !running) load();
+  }, 30000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && loaded && Date.now() - loadedAt > 15000) load();
+  });
+
+  load();
+`;
+
 const API_KEYS = `
   const token = session.get();
   if (!token) {
@@ -3305,6 +3679,7 @@ const BODY: Record<PageName, string> = {
   signup: SIGNUP,
   login: LOGIN,
   account: ACCOUNT,
+  chat: CHAT,
   machines: MACHINES,
   playground: PLAYGROUND,
   'api-keys': API_KEYS,
@@ -3318,11 +3693,12 @@ const BODY: Record<PageName, string> = {
 
 /**
  * Code some pages need besides the shared code: the account page offers
- * n-dexed for download, and the machines, playground, API keys, billing,
- * admin and customers pages build lists.
+ * n-dexed for download, and the chat, machines, playground, API keys,
+ * billing, admin and customers pages build lists.
  */
 const EXTRA: Partial<Record<PageName, string>> = {
   account: DOWNLOAD_HELPERS,
+  chat: MANAGE_HELPERS,
   machines: MANAGE_HELPERS,
   playground: MANAGE_HELPERS,
   'api-keys': MANAGE_HELPERS,
