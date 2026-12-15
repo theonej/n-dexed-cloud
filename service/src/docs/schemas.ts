@@ -514,6 +514,14 @@ const OutputFile = z
   })
   .meta({ description: 'The reply as a file, when the request had output_file: with format auto, only when the last user message asked for one.' });
 
+const WebSources = z
+  .array(z.looseObject({ title: z.string().optional(), url: z.string() }))
+  .meta({
+    description:
+      'An n-dexed extension: the web pages the model read for the reply, which it cites by number: [1] is the first. ' +
+      'Only from your own machines, when the model read the web.',
+  });
+
 export const ChatCompletion = z.looseObject({
   id: z.string().meta({ examples: ['chatcmpl-4f1c…'] }),
   object: z.literal('chat.completion'),
@@ -522,7 +530,7 @@ export const ChatCompletion = z.looseObject({
   choices: z.array(
     z.looseObject({
       index: z.number().int(),
-      message: z.looseObject({ role: z.literal('assistant'), content: z.string(), file: OutputFile.optional() }),
+      message: z.looseObject({ role: z.literal('assistant'), content: z.string(), file: OutputFile.optional(), sources: WebSources.optional() }),
       finish_reason: finishReason,
     }),
   ),
@@ -551,6 +559,7 @@ export const ChatCompletionChunk = z.looseObject({
               .optional()
               .meta({ description: 'The model is writing the file, whose text is not sent: how far it has got. About twice a second.' }),
             file: OutputFile.optional(),
+            sources: WebSources.optional().meta({ description: 'The web pages the model read, in a chunk of their own after the first.' }),
           })
           .meta({
             description:
@@ -684,6 +693,12 @@ export const ChatCompletionRequest = z.looseObject({
   ...generation,
   messages: z.array(ChatMessage).min(1),
   output_file: OutputFileRequest.optional(),
+  web: z.boolean().optional().meta({
+    description:
+      'An n-dexed extension: false answers without the web. Otherwise your own machines, with a recent n-dexed, read the web for the model: ' +
+      'the pages the last user message links to, or what a web search finds when the message asks about something current. ' +
+      'The reply lists them in message.sources. Requests that go to the network never read the web.',
+  }),
 });
 
 export const CompletionRequest = z.looseObject({

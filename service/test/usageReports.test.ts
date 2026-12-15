@@ -76,6 +76,8 @@ describe('GET /v1/requests/:id', () => {
     const requestId = res.headers.get('x-request-id');
     expect(requestId).toMatch(/^req_[0-9a-f]{20}$/);
     expect(n.requests.at(-1)!.headers['x-request-id']).toBe(requestId);
+    // The account's own machine may have the model read the web for it.
+    expect(n.requests.at(-1)!.headers['x-n-dexed-web']).toBe('1');
 
     // Asked for at once: the lookup waits for the record to be written.
     const got = await h.call('GET', `/v1/requests/${requestId}`, { token: u.token });
