@@ -1761,7 +1761,7 @@ export function buildOperations(config: Config): Operation[] {
       tag: 'Admin',
       summary: 'The welcome email',
       description:
-        'How many accounts have a confirmed address, and how many of them have had the welcome email, which each gets once: ' +
+        'How many accounts have a confirmed address, and how many of them have had the welcome email, which each gets once, as soon as its address is confirmed: ' +
         'it shows their address and links to the FAQ and to their messages page, and to [unsubscribe](#unsubscribe). ' +
         'It reads every account, so it is for the [emails page](/emails), not for polling often.',
       auth: 'session',
@@ -1796,7 +1796,8 @@ export function buildOperations(config: Config): Operation[] {
       summary: 'Send the welcome email',
       description:
         'Starts sending the welcome email to every account with a confirmed address that has not had it, and has not [unsubscribed](#unsubscribe), one at a time in the background, and answers at once. ' +
-        "No account gets it twice, even when this is called again while it runs. An email that fails is tried again the next time. Calling it later reaches only the accounts confirmed since. " +
+        'Accounts get it when their address is confirmed, so these are the ones confirmed before that, and any whose email failed. ' +
+        'No account gets it twice, even when this is called again while it runs, or while an account confirms its address. An email that fails is tried again the next time. ' +
         'Each email shows on [the list of emails sent](#listEmails) as it goes out.',
       auth: 'session',
       responses: {
