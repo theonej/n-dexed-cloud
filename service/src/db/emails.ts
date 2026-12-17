@@ -24,6 +24,7 @@ export const EMAIL_KINDS = [
   'daily_report',
   'user_message',
   'message_reply',
+  'welcome',
 ] as const;
 export type EmailKind = (typeof EMAIL_KINDS)[number];
 

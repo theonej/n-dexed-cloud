@@ -86,9 +86,16 @@ export class Outbox {
 
   /** Prepares an email in the background (null: nothing to send) and sends it. */
   later(prepare: () => Promise<Email | null>): void {
-    const job: Promise<void> = prepare()
-      .then(async (email) => void (email && (await this.deliver(email))))
-      .catch((err: unknown) => this.log.error({ err }, 'could not prepare an email'))
+    this.background(async () => {
+      const email = await prepare();
+      if (email) await this.deliver(email);
+    }, 'could not prepare an email');
+  }
+
+  /** Runs work in the background that sends emails itself, with send(); idle() waits for it too. */
+  background(work: () => Promise<void>, failure = 'could not send emails'): void {
+    const job: Promise<void> = work()
+      .catch((err: unknown) => this.log.error({ err }, failure))
       .finally(() => this.pending.delete(job));
     this.pending.add(job);
   }

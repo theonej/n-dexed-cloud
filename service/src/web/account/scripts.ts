@@ -4629,6 +4629,7 @@ const EMAILS = `
       renderSignups();
       renderEmails();
       stamp();
+      await loadWelcome();
       // The period changed while this was loading: load that one.
       if (days.value !== period) await load();
     })();
@@ -4744,6 +4745,111 @@ const EMAILS = `
     if (loadedAt) $("updated").textContent = "Updated " + ago(new Date(loadedAt).toISOString());
   }
   setInterval(stamp, 30_000);
+
+  // The welcome email: how many confirmed accounts have had it, sending it to
+  // the others, and sending it to yourself to see it.
+  const welcomeSend = $("welcome-send");
+  const welcomeTest = $("welcome-test");
+  const welcomeStatus = $("welcome-status");
+  /** The counts, as the API last gave them. */
+  let welcome = null;
+  let watching = 0;
+  const ask = confirmer(
+    $("confirm-dialog"),
+    { text: $("confirm-text"), error: $("confirm-error"), cancel: $("confirm-cancel"), confirm: $("confirm-ok"), busyLabel: "Starting…" },
+    welcomeTest,
+  );
+  // Once a run starts, its button is busy and can't take focus back: the status that follows the run does.
+  $("confirm-dialog").addEventListener("close", () => {
+    if (welcomeSend.disabled) welcomeStatus.focus();
+  });
+
+  /** Fetches the counts and shows them; resolves to them, or null when they could not be had. */
+  async function loadWelcome() {
+    const r = await api("GET", "/v1/admin/welcome-email", undefined, token);
+    if (r.status === 401) return void signOut();
+    if (!r.ok || !r.body) {
+      welcomeStatus.textContent = trouble(r, "Could not count the accounts that had it");
+      return null;
+    }
+    welcome = r.body;
+    $("welcome-counts").textContent = count(welcome.welcomed) + " of " + plural(welcome.confirmed, "confirmed account", "confirmed accounts") + " had it";
+    if (!welcomeSend.disabled) {
+      welcomeSend.hidden = welcome.waiting === 0;
+      delete welcomeSend.dataset.label;
+      welcomeSend.textContent = "Send it to " + plural(welcome.waiting, "account", "accounts");
+    }
+    return welcome;
+  }
+
+  /**
+   * Follows a run until nobody waits for it, or it stops getting through:
+   * every 2 seconds while the server that answers says it is sending or the
+   * count moves, and 3 times more after that (another server may be sending).
+   */
+  function follow(queued) {
+    clearTimeout(watching);
+    busy(welcomeSend, "Sending…");
+    welcomeSend.hidden = false;
+    let last = welcome.waiting;
+    let still = 0;
+    const tick = async () => {
+      const w = await loadWelcome();
+      if (w && w.waiting > 0 && (w.sending || w.waiting < last || still < 3)) {
+        still = w.waiting < last ? 0 : still + 1;
+        last = w.waiting;
+        welcomeStatus.textContent = "Sending… " + count(Math.max(0, queued - w.waiting)) + " of " + count(queued) + " sent.";
+        watching = setTimeout(tick, 2000);
+        return;
+      }
+      idle(welcomeSend);
+      if (!w) return;
+      const sentNow = Math.max(0, queued - w.waiting);
+      welcomeStatus.textContent =
+        "Sent to " + plural(sentNow, "account", "accounts") + "." +
+        (w.waiting ? " " + plural(w.waiting, "email", "emails") + " didn't go out: they show as failed below, and sending it again tries them again." : "");
+      await load();
+    };
+    watching = setTimeout(tick, 2000);
+  }
+
+  welcomeSend.addEventListener("click", (event) => {
+    if (!welcome || !welcome.waiting || welcomeSend.disabled) return;
+    ask(
+      plural(welcome.waiting, "account", "accounts") + " with a confirmed address get “" + welcome.subject + "” now, a few each second. " +
+        "Nobody gets it twice, and it can't be called back.",
+      async () => {
+        const r = await api("POST", "/v1/admin/welcome-email/send", undefined, token);
+        if (r.status === 401) {
+          signOut();
+          return "";
+        }
+        if (!r.ok || !r.body) return trouble(r, "Could not send it");
+        welcome = r.body;
+        if (r.body.queued) {
+          welcomeStatus.textContent = "Sending it to " + plural(r.body.queued, "account", "accounts") + "…";
+          follow(r.body.queued);
+        } else {
+          welcomeStatus.textContent = r.body.waiting ? "It is being sent already." : "Every confirmed account has had it.";
+          await loadWelcome();
+        }
+        return "";
+      },
+      event.currentTarget,
+    );
+  });
+
+  welcomeTest.addEventListener("click", async () => {
+    if (welcomeTest.disabled) return;
+    busy(welcomeTest, "Sending…");
+    welcomeStatus.textContent = "";
+    const r = await api("POST", "/v1/admin/welcome-email/test", undefined, token);
+    idle(welcomeTest);
+    if (r.status === 401) return signOut();
+    if (!r.ok || !r.body) return void (welcomeStatus.textContent = trouble(r, "Could not send it"));
+    welcomeStatus.textContent = "Sent to " + r.body.to + ". It doesn't count as your welcome.";
+    await load();
+  });
 
   signupSearch.addEventListener("input", renderSignups);
   signupFilter.addEventListener("change", renderSignups);

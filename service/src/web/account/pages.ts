@@ -37,6 +37,7 @@ import { NETWORK_FEE_PERCENT, OWNER_SHARE_PERCENT, TIERS, dollars } from '../../
 import { EMAIL_LIST_MAX, EMAIL_LOG_DAYS, type EmailKind } from '../../db/emails.js';
 import { CONTACT_EMAIL_MAX_LENGTH, CUSTOMER_DAYS, CUSTOMER_NAME_MAX_LENGTH, NOTES_MAX_LENGTH } from '../../routes/admin.js';
 import { CONVERSATION_LIST_MAX, CONVERSATION_MAX_MESSAGES, CONVERSATION_MESSAGE_MAX_LENGTH, CONVERSATION_SUBJECT_MAX_LENGTH } from '../../db/conversations.js';
+import { WELCOME_SUBJECT } from '../../email/messages.js';
 import { FAVICON, MARK, TRAP_FIELD, esc } from '../shared.js';
 import { ICONS, icon } from '../site/page.js';
 
@@ -78,6 +79,7 @@ const EMAIL_KIND_LABELS: Record<EmailKind, string> = {
   daily_report: 'Daily report',
   user_message: 'Message from an account',
   message_reply: 'Answer to an account',
+  welcome: 'Welcome',
 };
 /** The periods the emails page offers, in days: up to all the record keeps. */
 const EMAIL_PERIODS = [7, 30, EMAIL_LOG_DAYS];
@@ -717,6 +719,12 @@ ${EMAIL_PERIODS.map((d) => `<option value="${d}"${d === 30 ? ' selected' : ''}>L
 <div class="tile"><p class="tile-label">Emails sent</p><p class="tile-value" id="t-sent"></p><p class="tile-sub" id="t-failed"></p></div>
 <div class="tile"><p class="tile-label">Verification emails</p><p class="tile-value" id="t-verify"></p><p class="tile-sub" id="t-verify-to"></p></div>
 </div>
+<section class="card" aria-labelledby="welcome-title">
+<div class="card-head"><h2 id="welcome-title">Welcome email</h2><p class="hint" id="welcome-counts"></p></div>
+<p>“${esc(WELCOME_SUBJECT)}” goes once to each account with a confirmed address. It shows their address, and links to the <a href="/#faq">FAQ</a> and to their <a href="/messages">Messages</a> page. Sending it again later reaches only the accounts confirmed since.</p>
+<div class="actions"><button type="button" id="welcome-send" class="primary" hidden></button><button type="button" id="welcome-test" class="secondary">Email it to me</button></div>
+<p class="hint" id="welcome-status" role="status" tabindex="-1"></p>
+</section>
 <section class="card" aria-labelledby="signups-title">
 <div class="card-head"><h2 id="signups-title">Sign-ups</h2><p class="hint" id="signups-shown" aria-live="polite"></p></div>
 <div class="filters" role="search" aria-label="Sign-ups">
@@ -759,8 +767,15 @@ ${Object.entries(EMAIL_KIND_LABELS).map(([kind, label]) => `<option value="${kin
 <p class="hint" id="truncated" hidden>Only the newest ${EMAIL_LIST_MAX.toLocaleString('en-US')} emails of these days are listed, so older sign-ups may show fewer verification emails than were sent.</p>
 <span class="sr" id="list-status" role="status"></span>
 </section>
-<p class="foot">The record of emails began when this page was added, so earlier sign-ups show none. Each email is kept for ${EMAIL_LOG_DAYS} days, and deleting an account deletes its emails; the messages themselves are never kept. The lists come from the API's admin endpoints for <a href="/docs#listEmails">emails</a> and <a href="/docs#listUsers">accounts</a>, so this page loads them only when opened, on Refresh and when the period changes.</p>
-</section>`,
+<p class="foot">The record of emails began when this page was added, so earlier sign-ups show none. Each email is kept for ${EMAIL_LOG_DAYS} days, and deleting an account deletes its emails; the messages themselves are never kept. The lists come from the API's admin endpoints for <a href="/docs#listEmails">emails</a>, <a href="/docs#listUsers">accounts</a> and <a href="/docs#getWelcomeEmail">the welcome email</a>, so this page loads them only when opened, on Refresh and when the period changes.</p>
+</section>
+
+<dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+<h2 id="confirm-title">Send the welcome email?</h2>
+<p id="confirm-text"></p>
+<p class="alert" id="confirm-error" role="alert"></p>
+<div class="actions end"><button type="button" id="confirm-cancel" class="secondary">Cancel</button><button type="button" id="confirm-ok" class="primary">Send</button></div>
+</dialog>`,
 
   messages: () => `<p class="lead" id="loading">Loading your messages…</p>
 <p class="alert" id="load-error" role="alert"></p>

@@ -4,7 +4,8 @@
 // and the machines their routers report (db/customers.ts). Only a session
 // (never an API key) of an account whose verified address is one of
 // ADMIN_EMAILS gets in; anyone else gets 403. /admin, /users, /emails and
-// /customers are the pages for people. The administrators' side of the
+// /customers are the pages for people. The emails page also sends the welcome
+// email to every confirmed account (email/welcome.ts). The administrators' side of the
 // conversations with accounts is in routes/conversations.ts.
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -13,7 +14,17 @@ import type { Config } from '../config.js';
 import type { Account } from '../db/accounts.js';
 import { type Customer, type CustomerRouter, counts } from '../db/customers.js';
 import { EMAIL_LIST_MAX, EMAIL_LOG_DAYS } from '../db/emails.js';
-import type { AdminEmailListView, AdminUserListView, CustomerRouterView, CustomerView } from '../docs/schemas.js';
+import type {
+  AdminEmailListView,
+  AdminUserListView,
+  CustomerRouterView,
+  CustomerView,
+  WelcomeEmailSendView,
+  WelcomeEmailTestView,
+  WelcomeEmailView,
+} from '../docs/schemas.js';
+import { WELCOME_SUBJECT } from '../email/messages.js';
+import type { WelcomeStatus } from '../email/welcome.js';
 import { forbidden, notFound, parse, unauthorized } from '../errors.js';
 import { machineView } from '../machines/service.js';
 import type { Services } from '../services.js';
@@ -188,6 +199,32 @@ export function adminRoutes(app: FastifyInstance, s: Services) {
         sentAt: e.sentAt,
       })),
     };
+  });
+
+  // The welcome email (email/welcome.ts): how many confirmed accounts have had
+  // it, sending it to the others, and sending it to yourself to see it. Each
+  // reads every account, so they are for the emails page.
+  const welcomeView = (status: WelcomeStatus): WelcomeEmailView => ({
+    object: 'welcome_email',
+    subject: WELCOME_SUBJECT,
+    ...status,
+  });
+  app.get('/v1/admin/welcome-email', session, async (req): Promise<WelcomeEmailView> => {
+    admin(req);
+    return welcomeView(await s.welcome.status());
+  });
+  app.post('/v1/admin/welcome-email/test', session, async (req): Promise<WelcomeEmailTestView> => {
+    const account = admin(req);
+    await s.outbox.send(s.welcome.email(account));
+    req.log.info({ accountId: account.accountId }, 'admin sent the welcome email to themselves');
+    return { object: 'welcome_email_test', to: account.email };
+  });
+  app.post('/v1/admin/welcome-email/send', session, async (req, reply): Promise<WelcomeEmailSendView> => {
+    const account = admin(req);
+    const { queued, ...status } = await s.welcome.start();
+    req.log.info({ accountId: account.accountId, queued }, 'admin sent the welcome email');
+    reply.code(202);
+    return { ...welcomeView(status), queued };
   });
 
   /** The customer id in the path; anything else is no customer. */

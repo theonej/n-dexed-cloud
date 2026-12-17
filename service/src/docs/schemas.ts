@@ -256,7 +256,8 @@ export const AdminEmail = z.strictObject({
     description:
       'What it was: `verify_email` (a new account\'s address), `confirm_new_email` (a change of address), `password_reset`, `password_changed`, ' +
       '`email_changed` (to the old address, once a change is confirmed), `sales_inquiry` (the form for companies), `daily_report`, ' +
-      '`user_message` (an account wrote to the administrators) or `message_reply` (an administrator answered an account).',
+      '`user_message` (an account wrote to the administrators), `message_reply` (an administrator answered an account) ' +
+      'or `welcome` (the welcome email, which each confirmed account gets once).',
   }),
   to: z.string().meta({ examples: ['ada@example.com'] }),
   accountId: z.string().nullable().meta({ description: 'The account it was about: for a `user_message`, the account that wrote. `null` for sales inquiries and daily reports.' }),
@@ -271,6 +272,26 @@ export const AdminEmailList = z.strictObject({
   since: timestamp.meta({ description: 'The start of those days: the emails listed were sent at or after it.' }),
   truncated: z.boolean().meta({ description: `Whether there were more emails in those days than the most one answer lists (${EMAIL_LIST_MAX.toLocaleString('en-US')}), which are the newest.` }),
   data: z.array(AdminEmail),
+});
+
+// ---- the welcome email ----
+
+export const WelcomeEmail = z.strictObject({
+  object: z.literal('welcome_email'),
+  subject: z.string().meta({ examples: ['Welcome to n-dexed cloud'] }),
+  confirmed: count.meta({ description: 'Accounts with a confirmed address.' }),
+  welcomed: count.meta({ description: 'Of those, the ones that have had the welcome email.' }),
+  waiting: count.meta({ description: 'Of those, the ones that have not: sending it reaches these.' }),
+  sending: z.boolean().meta({ description: 'Whether the server that answered is sending it now. Another server of the service may be.' }),
+});
+
+export const WelcomeEmailSend = WelcomeEmail.extend({
+  queued: count.meta({ description: 'The accounts this request started sending it to: 0 when none is waiting, or when this server is sending it already.' }),
+});
+
+export const WelcomeEmailTest = z.strictObject({
+  object: z.literal('welcome_email_test'),
+  to: z.string().meta({ description: 'Your own address, where it was sent.', examples: ['root@example.com'] }),
 });
 
 // ---- conversations with the administrators ----
@@ -1024,6 +1045,9 @@ export const WebhookReceived = z.strictObject({ received: z.literal(true) });
 export type AccountView = z.infer<typeof Account>;
 export type AdminUserListView = z.infer<typeof AdminUserList>;
 export type AdminEmailListView = z.infer<typeof AdminEmailList>;
+export type WelcomeEmailView = z.infer<typeof WelcomeEmail>;
+export type WelcomeEmailSendView = z.infer<typeof WelcomeEmailSend>;
+export type WelcomeEmailTestView = z.infer<typeof WelcomeEmailTest>;
 export type ConversationView = z.infer<typeof Conversation>;
 export type ConversationMessageView = z.infer<typeof ConversationMessage>;
 export type AdminConversationView = z.infer<typeof AdminConversation>;
