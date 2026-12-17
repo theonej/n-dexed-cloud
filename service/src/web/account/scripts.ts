@@ -1390,6 +1390,423 @@ const MANAGE_HELPERS = `
   }
 `;
 
+/**
+ * What the chat and playground pages share, after MANAGE_HELPERS: files
+ * attached to a message, checked as machines check them; the files a machine
+ * makes from its answer, to download; the web pages an answer cites; and
+ * reading an answer as it streams. It looks up no elements: the pages hand
+ * it theirs.
+ */
+const CONVERSATION_HELPERS = `
+  const NEWLINE = String.fromCharCode(10);
+  const size = (n) =>
+    n === 1 ? "1 byte" : n < 1024 ? n + " bytes" : n < 1048576 ? Math.round(n / 1024) + " KB" : (n / 1048576).toFixed(1).replace(/\\.0$/, "") + " MB";
+  const bytesOf = (files) => files.reduce((n, f) => n + f.bytes, 0);
+
+  /** A file's name and size, as a chip, with anything else to show in it. */
+  function chip(f, ...extra) {
+    const el = make("li", "file");
+    const name = make("span", "file-name", f.name);
+    name.title = f.name;
+    // The spaces keep the name, size and button apart for screen readers; the chip's layout ignores them.
+    el.append(name, " ", make("span", "file-size", size(f.bytes)), ...extra.flatMap((e) => [" ", e]));
+    return el;
+  }
+
+  /**
+   * Whether a file is a PDF, as machines decide: it starts with a PDF's
+   * header, or it isn't text and has the header in its first kilobyte.
+   */
+  function isPdf(b) {
+    const header = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
+    const at = (i) => header.every((v, j) => b[i + j] === v);
+    if (at(0)) return true;
+    if (!notText(b)) return false;
+    for (let i = 1; i + header.length <= Math.min(b.length, 1024); i++) if (at(i)) return true;
+    return false;
+  }
+
+  /**
+   * What an office file is, as machines tell it: by the parts named in a zip
+   * file (.xlsx, .ods, .docx and others), or the streams in a compound file
+   * (.xls, .doc and others). { type } for a spreadsheet, the media type to
+   * send it as; { why } for one machines don't read, as the end of a
+   * sentence about it; null for a file that is neither.
+   */
+  function officeKind(b) {
+    const zip = [0x50, 0x4b, 3, 4].every((v, i) => b[i] === v);
+    const compound = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1].every((v, i) => b[i] === v);
+    if (!zip && !compound) return null;
+    // Whether the file has a name in it: in ASCII, as zip files name their
+    // parts, or in UTF-16 and ended by a NUL, as compound files name streams.
+    const has = (name, wide) => {
+      const p = [];
+      for (const c of name) p.push(...(wide ? [c.charCodeAt(0), 0] : [c.charCodeAt(0)]));
+      if (wide) p.push(0, 0);
+      for (let i = b.indexOf(p[0]); i >= 0 && i + p.length <= b.length; i = b.indexOf(p[0], i + 1)) {
+        let j = 1;
+        while (j < p.length && b[i + j] === p[j]) j++;
+        if (j === p.length) return true;
+      }
+      return false;
+    };
+    const word = { why: "is a Word document." };
+    const powerPoint = { why: "is a PowerPoint presentation." };
+    if (zip) {
+      if (has("xl/workbook.xml")) return { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" };
+      if (has("xl/workbook.bin")) return { why: "is an Excel binary workbook (.xlsb). Save it in Excel as an Excel workbook (.xlsx)." };
+      if (has("application/vnd.oasis.opendocument.spreadsheet")) return { type: "application/vnd.oasis.opendocument.spreadsheet" };
+      if (has("word/document.xml") || has("application/vnd.oasis.opendocument.text")) return word;
+      if (has("ppt/presentation.xml") || has("application/vnd.oasis.opendocument.presentation")) return powerPoint;
+      if (has("Index/Document.iwa")) return { why: "is an Apple Numbers, Pages or Keynote file. Export it as Excel, CSV, Word or PDF (File > Export To)." };
+      return { why: "is a zip file." };
+    }
+    if (has("EncryptedPackage", true)) return { why: "needs a password to open. Save a copy without the password." };
+    if (has("WordDocument", true)) return word;
+    if (has("PowerPoint Document", true)) return powerPoint;
+    if (has("Workbook", true) || has("Book", true)) return { type: "application/vnd.ms-excel" };
+    return null;
+  }
+
+  /**
+   * What a file is when it isn't text, as the end of a sentence about it
+   * ("is an image."), or "" when it is text. Machines read text as UTF-8, or
+   * UTF-16 with a byte-order mark, with no NUL characters. This asks the
+   * same, and names the kinds of file people most often try.
+   */
+  function notText(b) {
+    const at = (offset, ...values) => values.every((v, i) => b[offset + i] === (typeof v === "string" ? v.charCodeAt(0) : v));
+    let text = null;
+    try {
+      if (at(0, 0xef, 0xbb, 0xbf)) text = new TextDecoder("utf-8", { fatal: true }).decode(b.subarray(3));
+      else if (at(0, 0xff, 0xfe)) text = new TextDecoder("utf-16le", { fatal: true }).decode(b.subarray(2));
+      else if (at(0, 0xfe, 0xff)) text = new TextDecoder("utf-16be", { fatal: true }).decode(b.subarray(2));
+      else text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b);
+    } catch {
+      text = null;
+    }
+    if (text !== null && !text.includes(String.fromCharCode(0))) return "";
+    if (at(0, 0x89, "P", "N", "G") || at(0, 0xff, 0xd8, 0xff) || at(0, "G", "I", "F", "8") || (at(0, "R", "I", "F", "F") && at(8, "W", "E", "B", "P"))) {
+      return "is an image.";
+    }
+    if (at(0, "P", "K", 3, 4)) return "is a zip file.";
+    return "isn't text, or isn't saved as UTF-8.";
+  }
+
+  function base64(b) {
+    let s = "";
+    for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+
+  /**
+   * Files to send with the next message: attached with a button, pasted into
+   * the message, or dropped on the conversation, and checked as machines
+   * check them. o has the page's parts: { area, list, input, button, error,
+   * message, status }; held(), the bytes of the files the conversation
+   * already holds, which go again with every message; and startOver, the
+   * sentence that says how to start a conversation without them. While the
+   * button is disabled, no files are taken. Returns files(), the files to
+   * send, as { name, bytes, modified, data }, data a data URL; take(), which
+   * hands them over and empties the list; and putBack(files), for a message
+   * that didn't go.
+   */
+  function attachments(o) {
+    const MAX_FILE_BYTES = ${PLAYGROUND_MAX_FILE_BYTES};
+    const MAX_DOCUMENT_BYTES = ${PLAYGROUND_MAX_DOCUMENT_BYTES};
+    const MAX_FILES = ${PLAYGROUND_MAX_FILES_PER_MESSAGE};
+    const MAX_FILE_BYTES_IN_ALL = ${PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST};
+    let attached = [];
+
+    /** Lists the files to send with the next message, each with a button to take it off. */
+    function show() {
+      o.list.replaceChildren(
+        ...attached.map((f) => {
+          const remove = make("button", "link", "Remove");
+          remove.type = "button";
+          remove.setAttribute("aria-label", "Remove " + f.name);
+          remove.addEventListener("click", () => {
+            attached = attached.filter((a) => a !== f);
+            o.error.textContent = "";
+            show();
+            o.message.focus();
+          });
+          return chip(f, remove);
+        }),
+      );
+      o.list.hidden = attached.length === 0;
+    }
+
+    /** Adds files to send with the next message, saying why any can't go. One batch at a time. */
+    let adding = Promise.resolve();
+    function add(list) {
+      adding = adding.then(async () => {
+        if (o.button.disabled) return;
+        const problems = [];
+        let notTextFiles = 0;
+        for (const f of list) {
+          if (attached.some((a) => a.name === f.name && a.bytes === f.size && a.modified === f.lastModified)) continue;
+          if (attached.length >= MAX_FILES) {
+            problems.push("A message can take " + MAX_FILES + " files.");
+            break;
+          }
+          if (f.size === 0) {
+            problems.push(f.name + " is empty.");
+            continue;
+          }
+          if (f.size > Math.max(MAX_FILE_BYTES, MAX_DOCUMENT_BYTES)) {
+            problems.push(f.name + " is larger than " + size(Math.max(MAX_FILE_BYTES, MAX_DOCUMENT_BYTES)) + ", the most a file can be.");
+            continue;
+          }
+          if (o.held() + bytesOf(attached) + f.size > MAX_FILE_BYTES_IN_ALL) {
+            problems.push(
+              f.name + " would take this conversation's files past " + size(MAX_FILE_BYTES_IN_ALL) + ", the most it can hold" +
+                (o.held() > 0 ? ". " + o.startOver : "."),
+            );
+            continue;
+          }
+          let b;
+          try {
+            b = new Uint8Array(await f.arrayBuffer());
+          } catch {
+            problems.push("Couldn't read " + f.name + ".");
+            continue;
+          }
+          // A PDF, a spreadsheet, a text file, or why it is none of them.
+          const why = notText(b);
+          const kind = isPdf(b) ? { type: "application/pdf" } : officeKind(b) || (why ? { why } : { type: "text/plain" });
+          if (kind.why) {
+            problems.push(f.name + " " + kind.why);
+            notTextFiles++;
+            continue;
+          }
+          if (kind.type === "text/plain" && f.size > MAX_FILE_BYTES) {
+            problems.push(f.name + " is larger than " + size(MAX_FILE_BYTES) + ", the most a text file can be.");
+            continue;
+          }
+          attached.push({ name: f.name, bytes: f.size, modified: f.lastModified, data: "data:" + kind.type + ";base64," + base64(b) });
+        }
+        if (notTextFiles) problems.push("Only text files, PDFs and spreadsheets can be sent for now.");
+        show();
+        o.error.replaceChildren(...problems.map((p) => make("p", "", p)));
+        if (attached.length) o.status.textContent = attached.length === 1 ? "1 file attached." : attached.length + " files attached.";
+      });
+      return adding;
+    }
+
+    o.button.addEventListener("click", () => o.input.click());
+    o.input.addEventListener("change", () => {
+      const files = [...o.input.files];
+      o.input.value = "";
+      add(files).then(() => o.message.focus());
+    });
+    o.message.addEventListener("paste", (event) => {
+      const files = [...((event.clipboardData && event.clipboardData.files) || [])];
+      if (!files.length) return;
+      event.preventDefault();
+      add(files);
+    });
+
+    // Files dropped on the conversation are attached. Dropped anywhere else,
+    // they are refused, rather than the browser leaving the page to show them.
+    const carriesFiles = (event) => Boolean(event.dataTransfer) && [...event.dataTransfer.types].includes("Files");
+    let dragDepth = 0;
+    o.area.addEventListener("dragenter", (event) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      dragDepth++;
+      if (!o.button.disabled) o.area.classList.add("dropping");
+    });
+    o.area.addEventListener("dragleave", (event) => {
+      if (!carriesFiles(event)) return;
+      if (--dragDepth <= 0) {
+        dragDepth = 0;
+        o.area.classList.remove("dropping");
+      }
+    });
+    o.area.addEventListener("drop", (event) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      dragDepth = 0;
+      o.area.classList.remove("dropping");
+      add([...event.dataTransfer.files]).then(() => o.message.focus());
+    });
+    window.addEventListener("dragover", (event) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = o.area.contains(event.target) && !o.button.disabled ? "copy" : "none";
+    });
+    window.addEventListener("drop", (event) => {
+      if (carriesFiles(event)) event.preventDefault();
+    });
+
+    return {
+      files: () => attached,
+      take() {
+        const files = attached;
+        attached = [];
+        o.error.textContent = "";
+        show();
+        return files;
+      },
+      putBack(files) {
+        attached = files.concat(attached);
+        show();
+      },
+    };
+  }
+
+  /**
+   * What to show for a file a machine made from its answer, as a Word
+   * document, PDF or spreadsheet: a link to download it, or why there is
+   * none, and anything it could not keep. The link's object URL is added to
+   * downloads, for the page to let go of when the conversation is cleared.
+   */
+  function made(f, downloads) {
+    const out = [];
+    let bytes = null;
+    try {
+      const s = atob(f.file_data || "");
+      bytes = new Uint8Array(s.length);
+      for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
+    } catch {
+      bytes = null;
+    }
+    const name = f.filename || "the file";
+    if (bytes && bytes.length) {
+      const url = URL.createObjectURL(new Blob([bytes], { type: f.mime_type || "application/octet-stream" }));
+      downloads.push(url);
+      const a = make("a", "link", "Download");
+      a.href = url;
+      a.download = name;
+      a.setAttribute("aria-label", "Download " + name);
+      const list = make("ul", "files");
+      list.setAttribute("aria-label", "Files in the answer");
+      list.append(chip({ name, bytes: bytes.length }, a));
+      out.push(list);
+    } else {
+      out.push(make("p", "meta bad", "Couldn't make " + name + (f.error ? ": " + f.error : "") + (/[.!?]$/.test(f.error || "") ? "" : ".")));
+    }
+    for (const note of f.notes || []) out.push(make("p", "meta", note));
+    return out;
+  }
+
+  /**
+   * The web pages a machine read for an answer, numbered as the answer
+   * cites them ([1]), each a link that opens in a new tab.
+   */
+  function cited(list) {
+    const box = make("div", "sources");
+    const ol = make("ol");
+    ol.setAttribute("aria-label", "Web pages the answer used");
+    list.forEach((s, i) => {
+      let url;
+      try {
+        url = new URL(String(s && s.url));
+      } catch {
+        return;
+      }
+      if (url.protocol !== "https:" && url.protocol !== "http:") return;
+      const li = make("li");
+      li.value = i + 1;
+      const title = String((s && s.title) || "").trim();
+      const a = make("a", "", title || url.hostname);
+      a.href = url.href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer nofollow";
+      li.append(a);
+      if (title) li.append(make("span", "host", url.hostname));
+      ol.append(li);
+    });
+    box.append(make("p", "sources-head", "Sources"), ol);
+    return box;
+  }
+
+  /**
+   * What a machine's n-dexed is too old to read, by the message it refused a
+   * file with: "files", "PDFs" or "spreadsheets"; or "" for another message.
+   */
+  function tooOldFor(said) {
+    if (/content of type "file" is not supported/.test(said)) return "files";
+    if (/is a PDF; only text files can be read/.test(said)) return "PDFs";
+    // Before spreadsheets, machines took .xlsx and .ods for zip files, and .xls for text in another encoding.
+    if (/is a zip file, as Word, Excel and PowerPoint files are/.test(said) || /file "[^"]*\\.(xlsx?|xlsm|ods)" is not text, or not in UTF-8/i.test(said)) {
+      return "spreadsheets";
+    }
+    return "";
+  }
+
+  /** A machine's message about one file ("messages[0]: content[1]: file "a.pdf" is ..."), as a sentence about it by its name; or "". */
+  function aboutFile(said) {
+    const file = /^messages\\[\\d+\\]: content\\[\\d+\\]: file "(.*)" (is .*)$/.exec(said);
+    return file ? file[1] + " " + file[2] + (/[.!?]$/.test(file[2]) ? "" : ".") : "";
+  }
+
+  /**
+   * Reads an answer streamed as server-sent events into out, handing each
+   * piece of text to on.text, how far a file the machine is writing has got
+   * to on.progress, the file to on.file, and the web pages it read to
+   * on.sources. Fills out.text, usage, finish, file and sources, and
+   * out.stopped or out.error when it ends early. Never rejects.
+   */
+  async function readAnswer(res, signal, on, out) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const line = (raw) => {
+      const text = raw.charCodeAt(raw.length - 1) === 13 ? raw.slice(0, -1) : raw;
+      if (!text.startsWith("data:")) return;
+      const data = text.slice(5).trim();
+      if (!data || data === "[DONE]") return;
+      let chunk;
+      try {
+        chunk = JSON.parse(data);
+      } catch {
+        return;
+      }
+      if (chunk.error) {
+        out.error = chunk.error.message ? "The machine reported an error: " + chunk.error.message : "The machine reported an error.";
+        return;
+      }
+      if (chunk.usage) out.usage = chunk.usage;
+      const choice = chunk.choices && chunk.choices[0];
+      if (!choice) return;
+      const delta = choice.delta || {};
+      if (delta.content) {
+        out.text += delta.content;
+        on.text(delta.content);
+      }
+      if (delta.file_progress) on.progress(delta.file_progress);
+      if (delta.file) {
+        out.file = delta.file;
+        on.file(delta.file);
+      }
+      if (Array.isArray(delta.sources) && delta.sources.length) {
+        out.sources = delta.sources;
+        on.sources(delta.sources);
+      }
+      if (choice.finish_reason) out.finish = choice.finish_reason;
+    };
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let end;
+        while ((end = buffer.indexOf(NEWLINE)) >= 0) {
+          line(buffer.slice(0, end));
+          buffer = buffer.slice(end + 1);
+        }
+      }
+      if (buffer) line(buffer);
+    } catch {
+      if (signal.aborted) out.stopped = true;
+      else out.error = "The connection broke before the answer was complete";
+    }
+    return out;
+  }
+`;
+
 const MACHINES = `
   const token = session.get();
   if (!token) {
@@ -1853,10 +2270,6 @@ const PLAYGROUND = `
   const MAX_TOKENS = ${PLAYGROUND_MAX_TOKENS};
   const MAX_MESSAGES = ${PLAYGROUND_MAX_MESSAGES};
   const MAX_MESSAGE_LENGTH = ${PLAYGROUND_MAX_MESSAGE_LENGTH};
-  const MAX_FILE_BYTES = ${PLAYGROUND_MAX_FILE_BYTES};
-  const MAX_DOCUMENT_BYTES = ${PLAYGROUND_MAX_DOCUMENT_BYTES};
-  const MAX_FILES = ${PLAYGROUND_MAX_FILES_PER_MESSAGE};
-  const MAX_FILE_BYTES_IN_ALL = ${PLAYGROUND_MAX_FILE_BYTES_PER_REQUEST};
   const picker = $("machine");
   const system = $("system");
   const maxTokens = $("max-tokens");
@@ -1868,10 +2281,6 @@ const PLAYGROUND = `
   const clear = $("clear");
   const askError = $("ask-error");
   const chatStatus = $("chat-status");
-  const chat = $("chat");
-  const attachedList = $("attached");
-  const fileInput = $("files");
-  const filesError = $("files-error");
   clearOnInput([maxTokens, temperature, message]);
   // On a phone the conversation matters more than the settings past the machine.
   if (matchMedia("(max-width: 760px)").matches) $("more").open = false;
@@ -1884,8 +2293,18 @@ const PLAYGROUND = `
   let history = [];
   /** Bytes of the files in history, which go to the machine again with every message. */
   let historyFileBytes = 0;
-  /** Files to send with the next message: { name, bytes, modified, data }, data being a data URL. */
-  let attached = [];
+  /** The files to send with the next message. */
+  const attach = attachments({
+    area: $("chat"),
+    list: $("attached"),
+    input: $("files"),
+    button: $("attach"),
+    error: $("files-error"),
+    message,
+    status: chatStatus,
+    held: () => historyFileBytes,
+    startOver: "Clear the conversation to send it.",
+  });
   /** Aborts the request in progress, if there is one. */
   let running = null;
   /** Object URLs of the files the machines made, let go when the conversation is cleared. */
@@ -2022,7 +2441,7 @@ const PLAYGROUND = `
     if (running || send.disabled) return;
     askError.textContent = "";
     const text = message.value.trim();
-    const files = attached;
+    const files = attach.files();
     if (!text && !files.length) return fail(message, "Write a message first.");
     const options = settings();
     if (!options) return;
@@ -2043,9 +2462,7 @@ const PLAYGROUND = `
     answer.el.setAttribute("aria-busy", "true");
     answer.meta.textContent = "Waiting for " + m.name + "…";
     message.value = "";
-    attached = [];
-    filesError.textContent = "";
-    showAttached();
+    attach.take();
     asked.el.scrollIntoView({ block: "nearest" });
     const controller = new AbortController();
     running = controller;
@@ -2075,7 +2492,7 @@ const PLAYGROUND = `
       file(f) {
         const follow = atEnd();
         if (!saying) answer.meta.textContent = "";
-        answer.meta.before(...made(f));
+        answer.meta.before(...made(f, downloads));
         if (follow) answer.el.scrollIntoView({ block: "end" });
       },
       // The web pages the machine read for the answer, which it cites by number.
@@ -2103,8 +2520,7 @@ const PLAYGROUND = `
       answer.el.remove();
       $("empty-chat").hidden = history.length > 0;
       if (!message.value) message.value = text;
-      attached = files.concat(attached);
-      showAttached();
+      attach.putBack(files);
       setRunning(false);
       if (result.stopped) {
         chatStatus.textContent = "Stopped.";
@@ -2143,71 +2559,6 @@ const PLAYGROUND = `
     message.focus();
   }
 
-  /**
-   * What to show for a file a machine made from its answer, as a Word
-   * document, PDF or spreadsheet: a link to download it, or why there is
-   * none, and anything it could not keep.
-   */
-  function made(f) {
-    const out = [];
-    let bytes = null;
-    try {
-      const s = atob(f.file_data || "");
-      bytes = new Uint8Array(s.length);
-      for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
-    } catch {
-      bytes = null;
-    }
-    const name = f.filename || "the file";
-    if (bytes && bytes.length) {
-      const url = URL.createObjectURL(new Blob([bytes], { type: f.mime_type || "application/octet-stream" }));
-      downloads.push(url);
-      const a = make("a", "link", "Download");
-      a.href = url;
-      a.download = name;
-      a.setAttribute("aria-label", "Download " + name);
-      const list = make("ul", "files");
-      list.setAttribute("aria-label", "Files in the answer");
-      list.append(chip({ name, bytes: bytes.length }, a));
-      out.push(list);
-    } else {
-      out.push(make("p", "meta bad", "Couldn't make " + name + (f.error ? ": " + f.error : "") + (/[.!?]$/.test(f.error || "") ? "" : ".")));
-    }
-    for (const note of f.notes || []) out.push(make("p", "meta", note));
-    return out;
-  }
-
-  /**
-   * The web pages a machine read for an answer, numbered as the answer
-   * cites them ([1]), each a link that opens in a new tab.
-   */
-  function cited(list) {
-    const box = make("div", "sources");
-    const ol = make("ol");
-    ol.setAttribute("aria-label", "Web pages the answer used");
-    list.forEach((s, i) => {
-      let url;
-      try {
-        url = new URL(String(s && s.url));
-      } catch {
-        return;
-      }
-      if (url.protocol !== "https:" && url.protocol !== "http:") return;
-      const li = make("li");
-      li.value = i + 1;
-      const title = String((s && s.title) || "").trim();
-      const a = make("a", "", title || url.hostname);
-      a.href = url.href;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer nofollow";
-      li.append(a);
-      if (title) li.append(make("span", "host", url.hostname));
-      ol.append(li);
-    });
-    box.append(make("p", "sources-head", "Sources"), ol);
-    return box;
-  }
-
   const seconds = (ms) => (ms < 10000 ? (ms / 1000).toFixed(1) : String(Math.round(ms / 1000))) + " s";
 
   stop.addEventListener("click", () => running && running.abort());
@@ -2226,229 +2577,6 @@ const PLAYGROUND = `
     message.focus();
   });
 
-  // ---- Files ----
-
-  const size = (n) =>
-    n === 1 ? "1 byte" : n < 1024 ? n + " bytes" : n < 1048576 ? Math.round(n / 1024) + " KB" : (n / 1048576).toFixed(1).replace(/\\.0$/, "") + " MB";
-  const bytesOf = (files) => files.reduce((n, f) => n + f.bytes, 0);
-
-  /** A file's name and size, as a chip, with anything else to show in it. */
-  function chip(f, ...extra) {
-    const el = make("li", "file");
-    const name = make("span", "file-name", f.name);
-    name.title = f.name;
-    // The spaces keep the name, size and button apart for screen readers; the chip's layout ignores them.
-    el.append(name, " ", make("span", "file-size", size(f.bytes)), ...extra.flatMap((e) => [" ", e]));
-    return el;
-  }
-
-  /** Lists the files to send with the next message, each with a button to take it off. */
-  function showAttached() {
-    attachedList.replaceChildren(
-      ...attached.map((f) => {
-        const remove = make("button", "link", "Remove");
-        remove.type = "button";
-        remove.setAttribute("aria-label", "Remove " + f.name);
-        remove.addEventListener("click", () => {
-          attached = attached.filter((a) => a !== f);
-          filesError.textContent = "";
-          showAttached();
-          message.focus();
-        });
-        return chip(f, remove);
-      }),
-    );
-    attachedList.hidden = attached.length === 0;
-  }
-
-  /**
-   * Whether a file is a PDF, as machines decide: it starts with a PDF's
-   * header, or it isn't text and has the header in its first kilobyte.
-   */
-  function isPdf(b) {
-    const header = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
-    const at = (i) => header.every((v, j) => b[i + j] === v);
-    if (at(0)) return true;
-    if (!notText(b)) return false;
-    for (let i = 1; i + header.length <= Math.min(b.length, 1024); i++) if (at(i)) return true;
-    return false;
-  }
-
-  /**
-   * What an office file is, as machines tell it: by the parts named in a zip
-   * file (.xlsx, .ods, .docx and others), or the streams in a compound file
-   * (.xls, .doc and others). { type } for a spreadsheet, the media type to
-   * send it as; { why } for one machines don't read, as the end of a
-   * sentence about it; null for a file that is neither.
-   */
-  function officeKind(b) {
-    const zip = [0x50, 0x4b, 3, 4].every((v, i) => b[i] === v);
-    const compound = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1].every((v, i) => b[i] === v);
-    if (!zip && !compound) return null;
-    // Whether the file has a name in it: in ASCII, as zip files name their
-    // parts, or in UTF-16 and ended by a NUL, as compound files name streams.
-    const has = (name, wide) => {
-      const p = [];
-      for (const c of name) p.push(...(wide ? [c.charCodeAt(0), 0] : [c.charCodeAt(0)]));
-      if (wide) p.push(0, 0);
-      for (let i = b.indexOf(p[0]); i >= 0 && i + p.length <= b.length; i = b.indexOf(p[0], i + 1)) {
-        let j = 1;
-        while (j < p.length && b[i + j] === p[j]) j++;
-        if (j === p.length) return true;
-      }
-      return false;
-    };
-    const word = { why: "is a Word document." };
-    const powerPoint = { why: "is a PowerPoint presentation." };
-    if (zip) {
-      if (has("xl/workbook.xml")) return { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" };
-      if (has("xl/workbook.bin")) return { why: "is an Excel binary workbook (.xlsb). Save it in Excel as an Excel workbook (.xlsx)." };
-      if (has("application/vnd.oasis.opendocument.spreadsheet")) return { type: "application/vnd.oasis.opendocument.spreadsheet" };
-      if (has("word/document.xml") || has("application/vnd.oasis.opendocument.text")) return word;
-      if (has("ppt/presentation.xml") || has("application/vnd.oasis.opendocument.presentation")) return powerPoint;
-      if (has("Index/Document.iwa")) return { why: "is an Apple Numbers, Pages or Keynote file. Export it as Excel, CSV, Word or PDF (File > Export To)." };
-      return { why: "is a zip file." };
-    }
-    if (has("EncryptedPackage", true)) return { why: "needs a password to open. Save a copy without the password." };
-    if (has("WordDocument", true)) return word;
-    if (has("PowerPoint Document", true)) return powerPoint;
-    if (has("Workbook", true) || has("Book", true)) return { type: "application/vnd.ms-excel" };
-    return null;
-  }
-
-  /**
-   * What a file is when it isn't text, as the end of a sentence about it
-   * ("is an image."), or "" when it is text. Machines read text as UTF-8, or
-   * UTF-16 with a byte-order mark, with no NUL characters. This asks the
-   * same, and names the kinds of file people most often try.
-   */
-  function notText(b) {
-    const at = (offset, ...values) => values.every((v, i) => b[offset + i] === (typeof v === "string" ? v.charCodeAt(0) : v));
-    let text = null;
-    try {
-      if (at(0, 0xef, 0xbb, 0xbf)) text = new TextDecoder("utf-8", { fatal: true }).decode(b.subarray(3));
-      else if (at(0, 0xff, 0xfe)) text = new TextDecoder("utf-16le", { fatal: true }).decode(b.subarray(2));
-      else if (at(0, 0xfe, 0xff)) text = new TextDecoder("utf-16be", { fatal: true }).decode(b.subarray(2));
-      else text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b);
-    } catch {
-      text = null;
-    }
-    if (text !== null && !text.includes(String.fromCharCode(0))) return "";
-    if (at(0, 0x89, "P", "N", "G") || at(0, 0xff, 0xd8, 0xff) || at(0, "G", "I", "F", "8") || (at(0, "R", "I", "F", "F") && at(8, "W", "E", "B", "P"))) {
-      return "is an image.";
-    }
-    if (at(0, "P", "K", 3, 4)) return "is a zip file.";
-    return "isn't text, or isn't saved as UTF-8.";
-  }
-
-  function base64(b) {
-    let s = "";
-    for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
-    return btoa(s);
-  }
-
-  /** Adds files to send with the next message, saying why any can't go. One batch at a time. */
-  let adding = Promise.resolve();
-  function addFiles(list) {
-    adding = adding.then(async () => {
-      const problems = [];
-      let notTextFiles = 0;
-      for (const f of list) {
-        if (attached.some((a) => a.name === f.name && a.bytes === f.size && a.modified === f.lastModified)) continue;
-        if (attached.length >= MAX_FILES) {
-          problems.push("A message can take " + MAX_FILES + " files.");
-          break;
-        }
-        if (f.size === 0) {
-          problems.push(f.name + " is empty.");
-          continue;
-        }
-        if (f.size > Math.max(MAX_FILE_BYTES, MAX_DOCUMENT_BYTES)) {
-          problems.push(f.name + " is larger than " + size(Math.max(MAX_FILE_BYTES, MAX_DOCUMENT_BYTES)) + ", the most a file can be.");
-          continue;
-        }
-        if (historyFileBytes + bytesOf(attached) + f.size > MAX_FILE_BYTES_IN_ALL) {
-          problems.push(
-            f.name + " would take this conversation's files past " + size(MAX_FILE_BYTES_IN_ALL) + ", the most it can hold" +
-              (history.length ? ". Clear the conversation to send it." : "."),
-          );
-          continue;
-        }
-        let b;
-        try {
-          b = new Uint8Array(await f.arrayBuffer());
-        } catch {
-          problems.push("Couldn't read " + f.name + ".");
-          continue;
-        }
-        // A PDF, a spreadsheet, a text file, or why it is none of them.
-        const why = notText(b);
-        const kind = isPdf(b) ? { type: "application/pdf" } : officeKind(b) || (why ? { why } : { type: "text/plain" });
-        if (kind.why) {
-          problems.push(f.name + " " + kind.why);
-          notTextFiles++;
-          continue;
-        }
-        if (kind.type === "text/plain" && f.size > MAX_FILE_BYTES) {
-          problems.push(f.name + " is larger than " + size(MAX_FILE_BYTES) + ", the most a text file can be.");
-          continue;
-        }
-        attached.push({ name: f.name, bytes: f.size, modified: f.lastModified, data: "data:" + kind.type + ";base64," + base64(b) });
-      }
-      if (notTextFiles) problems.push("Only text files, PDFs and spreadsheets can be sent for now.");
-      showAttached();
-      filesError.replaceChildren(...problems.map((p) => make("p", "", p)));
-      if (attached.length) chatStatus.textContent = attached.length === 1 ? "1 file attached." : attached.length + " files attached.";
-    });
-    return adding;
-  }
-
-  $("attach").addEventListener("click", () => fileInput.click());
-  fileInput.addEventListener("change", () => {
-    const files = [...fileInput.files];
-    fileInput.value = "";
-    addFiles(files).then(() => message.focus());
-  });
-  message.addEventListener("paste", (event) => {
-    const files = [...((event.clipboardData && event.clipboardData.files) || [])];
-    if (!files.length) return;
-    event.preventDefault();
-    addFiles(files);
-  });
-
-  // Files dropped on the conversation are attached. Dropped anywhere else,
-  // they are refused, rather than the browser leaving the page to show them.
-  const carriesFiles = (event) => Boolean(event.dataTransfer) && [...event.dataTransfer.types].includes("Files");
-  let dragDepth = 0;
-  chat.addEventListener("dragenter", (event) => {
-    if (!carriesFiles(event)) return;
-    event.preventDefault();
-    dragDepth++;
-    chat.classList.add("dropping");
-  });
-  chat.addEventListener("dragleave", (event) => {
-    if (!carriesFiles(event)) return;
-    if (--dragDepth <= 0) {
-      dragDepth = 0;
-      chat.classList.remove("dropping");
-    }
-  });
-  chat.addEventListener("drop", (event) => {
-    if (!carriesFiles(event)) return;
-    event.preventDefault();
-    dragDepth = 0;
-    chat.classList.remove("dropping");
-    addFiles([...event.dataTransfer.files]).then(() => message.focus());
-  });
-  window.addEventListener("dragover", (event) => {
-    if (!carriesFiles(event)) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = chat.contains(event.target) ? "copy" : "none";
-  });
-  window.addEventListener("drop", (event) => {
-    if (carriesFiles(event)) event.preventDefault();
-  });
-
   /** Why a request failed, for the line under the form. */
   function problem(status, error, retryAfter) {
     const m = chosen();
@@ -2460,32 +2588,22 @@ const PLAYGROUND = `
     if (error.code === "machine_busy") return name + " is busy with other requests. Try again in a moment.";
     if (error.code === "machine_timeout") return name + " took too long to answer.";
     const said = error.message || "";
-    if (/content of type "file" is not supported/.test(said)) {
-      return name + " runs a version of n-dexed too old to read files. Install the newest one on it from the Downloads page, then try again.";
-    }
-    if (/is a PDF; only text files can be read/.test(said)) {
-      return name + " runs a version of n-dexed too old to read PDFs. Install the newest one on it from the Downloads page, then try again.";
-    }
-    // Before spreadsheets, machines took .xlsx and .ods for zip files, and .xls for text in another encoding.
-    if (/is a zip file, as Word, Excel and PowerPoint files are/.test(said) || /file "[^"]*\\.(xlsx?|xlsm|ods)" is not text, or not in UTF-8/i.test(said)) {
-      return name + " runs a version of n-dexed too old to read spreadsheets. Install the newest one on it from the Downloads page, then try again.";
-    }
-    // "messages[0]: content[1]: file "a.pdf" is ...": about a file, by its name.
-    const file = /^messages\\[\\d+\\]: content\\[\\d+\\]: file "(.*)" (is .*)$/.exec(said);
-    if (file) return file[1] + " " + file[2] + (/[.!?]$/.test(file[2]) ? "" : ".");
+    const old = tooOldFor(said);
+    if (old) return name + " runs a version of n-dexed too old to read " + old + ". Install the newest one on it from the Downloads page, then try again.";
+    const file = aboutFile(said);
+    if (file) return file;
     if (said) return said.charAt(0).toUpperCase() + said.slice(1) + (/[.!?]$/.test(said) ? "" : ".");
     if (status >= 500) return "Something went wrong on our side. Try again in a moment.";
     return "The request failed (status " + status + ").";
   }
 
   /**
-   * Sends the conversation and reads the answer as it streams, handing each
-   * piece of text to on.text, how far a file it is writing has got to
-   * on.progress, the file to on.file, and the web pages it read to
-   * on.sources. Resolves, never rejects, to what came back: { text, usage,
-   * finish, stopped, error, reload, file, sources, noDocuments }: file is a
-   * document the machine made, sources the web pages the answer cites, and
-   * noDocuments says the machine refused to be asked for one.
+   * Sends the conversation and reads the answer as it streams, handing what
+   * comes to on (readAnswer). Resolves, never rejects, to what came back:
+   * { text, usage, finish, stopped, error, reload, file, sources,
+   * noDocuments }: file is a document the machine made, sources the web
+   * pages the answer cites, and noDocuments says the machine refused to be
+   * asked for one.
    */
   async function stream(body, signal, on) {
     const out = { text: "", usage: null, finish: "", stopped: false, error: "", reload: false, file: null, sources: [], noDocuments: false };
@@ -2514,62 +2632,8 @@ const PLAYGROUND = `
       out.noDocuments = res.status === 400 && /output_file/.test(error.message || "");
       return out;
     }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    const line = (raw) => {
-      const text = raw.charCodeAt(raw.length - 1) === 13 ? raw.slice(0, -1) : raw;
-      if (!text.startsWith("data:")) return;
-      const data = text.slice(5).trim();
-      if (!data || data === "[DONE]") return;
-      let chunk;
-      try {
-        chunk = JSON.parse(data);
-      } catch {
-        return;
-      }
-      if (chunk.error) {
-        out.error = chunk.error.message ? "The machine reported an error: " + chunk.error.message : "The machine reported an error.";
-        return;
-      }
-      if (chunk.usage) out.usage = chunk.usage;
-      const choice = chunk.choices && chunk.choices[0];
-      if (!choice) return;
-      const delta = choice.delta || {};
-      if (delta.content) {
-        out.text += delta.content;
-        on.text(delta.content);
-      }
-      if (delta.file_progress) on.progress(delta.file_progress);
-      if (delta.file) {
-        out.file = delta.file;
-        on.file(delta.file);
-      }
-      if (Array.isArray(delta.sources) && delta.sources.length) {
-        out.sources = delta.sources;
-        on.sources(delta.sources);
-      }
-      if (choice.finish_reason) out.finish = choice.finish_reason;
-    };
-    try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let end;
-        while ((end = buffer.indexOf(NEWLINE)) >= 0) {
-          line(buffer.slice(0, end));
-          buffer = buffer.slice(end + 1);
-        }
-      }
-      if (buffer) line(buffer);
-    } catch {
-      if (signal.aborted) out.stopped = true;
-      else out.error = "The connection broke before the answer was complete";
-    }
-    return out;
+    return readAnswer(res, signal, on, out);
   }
-  const NEWLINE = String.fromCharCode(10);
 
   // Machines come and go online: look again every half minute while the page
   // is in view, and on coming back to it.
@@ -2606,6 +2670,7 @@ const CHAT = `
   const clear = $("clear");
   const askError = $("ask-error");
   const chatStatus = $("chat-status");
+  const attachButton = $("attach");
   clearOnInput([message]);
 
   /**
@@ -2620,6 +2685,24 @@ const CHAT = `
   let loading = null;
   /** The conversation as sent: exactly what the transcript shows. */
   let history = [];
+  /** Bytes of the files in history, which go again with every message. */
+  let historyFileBytes = 0;
+  /** The files to send with the next message. */
+  const attach = attachments({
+    area: $("chat"),
+    list: $("attached"),
+    input: $("files"),
+    button: attachButton,
+    error: $("files-error"),
+    message,
+    status: chatStatus,
+    held: () => historyFileBytes,
+    startOver: "Start a new chat to send it.",
+  });
+  /** Object URLs of the files the machines made, let go of when a new chat starts. */
+  let downloads = [];
+  /** Models a machine answered for that can't be asked for documents: sent without from then on. */
+  const noDocuments = new Set();
   /** Aborts the request in progress, if there is one. */
   let running = null;
 
@@ -2736,16 +2819,24 @@ const CHAT = `
     send.hidden = on;
     stop.hidden = !on;
     message.disabled = !ready && !on;
+    attachButton.disabled = !ready;
     picker.disabled = on || models.length === 0;
     clear.disabled = on || history.length === 0;
   }
 
-  /** Adds a turn to the transcript: who said it, what, and a line of figures under answers. */
-  function turn(role, who, text) {
+  /** Adds a turn to the transcript: who said it, any files sent with it, what, and a line of figures under answers. */
+  function turn(role, who, text, files = []) {
     const el = make("article", "turn " + role);
     const said = make("div", "said", text);
     const meta = make("p", "meta");
-    el.append(make("p", "who", who), said, meta);
+    el.append(make("p", "who", who));
+    if (files.length) {
+      const list = make("ul", "files");
+      list.setAttribute("aria-label", "Files sent");
+      list.append(...files.map((f) => chip(f)));
+      el.append(list);
+    }
+    el.append(said, meta);
     transcript.append(el);
     $("empty-chat").hidden = true;
     return { el, said, meta };
@@ -2769,16 +2860,22 @@ const CHAT = `
     if (running || send.disabled) return;
     askError.textContent = "";
     const text = message.value.trim();
-    if (!text) return fail(message, "Write a message first.");
+    const files = attach.files();
+    if (!text && !files.length) return fail(message, "Write a message first.");
     setError(message, "");
     const model = chosen();
-    const messages = history.concat([{ role: "user", content: text }]);
+    // With files, the message is a list of parts, as OpenAI's API has it: the files, then the text.
+    const content = files.length
+      ? files.map((f) => ({ type: "file", file: { filename: f.name, file_data: f.data } })).concat(text ? [{ type: "text", text }] : [])
+      : text;
+    const messages = history.concat([{ role: "user", content }]);
 
-    const asked = turn("user", "You", text);
+    const asked = turn("user", "You", text, files);
     const answer = turn("assistant", model.id, "");
     answer.el.setAttribute("aria-busy", "true");
     answer.meta.textContent = "Finding a machine…";
     message.value = "";
+    attach.take();
     asked.el.scrollIntoView({ block: "nearest" });
     const controller = new AbortController();
     running = controller;
@@ -2787,26 +2884,55 @@ const CHAT = `
 
     const started = performance.now();
     let saying = false;
+    const on = {
+      text(piece) {
+        const follow = atEnd();
+        if (!saying) {
+          saying = true;
+          answer.meta.textContent = "";
+        }
+        answer.said.textContent += piece;
+        if (follow) answer.el.scrollIntoView({ block: "end" });
+      },
+      // A file the machine is writing: how far it has got. Its text isn't shown; a few sentences about it follow the file.
+      progress(p) {
+        const what = p.filename || { docx: "a Word document", pdf: "a PDF", csv: "a spreadsheet", tsv: "a spreadsheet" }[p.format] || "a file";
+        answer.meta.textContent = "Writing " + what + "…" + (p.tokens > 0 ? " " + count(p.tokens) + (p.tokens === 1 ? " token" : " tokens") : "");
+      },
+      file(f) {
+        const follow = atEnd();
+        if (!saying) answer.meta.textContent = "";
+        answer.meta.before(...made(f, downloads));
+        if (follow) answer.el.scrollIntoView({ block: "end" });
+      },
+      // The web pages the machine read for the answer, which it cites by number.
+      sources(list) {
+        const follow = atEnd();
+        answer.meta.before(cited(list));
+        if (follow) answer.el.scrollIntoView({ block: "end" });
+      },
+    };
+    // A document comes when the message asks for one ("make it a PDF").
     const body = { model: model.id, messages, stream: true, stream_options: { include_usage: true } };
-    const result = await stream(body, controller.signal, (piece) => {
-      const follow = atEnd();
-      if (!saying) {
-        saying = true;
-        answer.meta.textContent = "";
-      }
-      answer.said.textContent += piece;
-      if (follow) answer.el.scrollIntoView({ block: "end" });
-    });
+    if (!noDocuments.has(model.id)) body.output_file = { format: "auto" };
+    let result = await stream(body, controller.signal, on);
+    if (result.noDocuments && body.output_file) {
+      // The machine's n-dexed can't tell when a document is asked for: send again without, as to an older one.
+      noDocuments.add(model.id);
+      delete body.output_file;
+      result = await stream(body, controller.signal, on);
+    }
     const ended = performance.now();
     running = null;
     answer.el.removeAttribute("aria-busy");
 
     if (!result.text) {
-      // Nothing came back: take the exchange away and put the message back to send again.
+      // Nothing came back: take the exchange away and put the message and its files back to send again.
       asked.el.remove();
       answer.el.remove();
       $("empty-chat").hidden = history.length > 0;
       if (!message.value) message.value = text;
+      attach.putBack(files);
       setRunning(false);
       if (result.stopped) {
         chatStatus.textContent = "Stopped.";
@@ -2818,7 +2944,11 @@ const CHAT = `
       return;
     }
 
-    history.push({ role: "user", content: text }, { role: "assistant", content: result.text });
+    // For a file, the answer shown is a few sentences about it; the machine gets back the file's text, which the model wrote, to change it when asked.
+    const f = result.file;
+    const said = f && f.file_data && typeof f.text === "string" && f.text && f.text.length <= ${PLAYGROUND_MAX_MESSAGE_LENGTH} ? f.text : result.text;
+    history.push({ role: "user", content }, { role: "assistant", content: said });
+    historyFileBytes += bytesOf(files);
     setRunning(false);
     const facts = [];
     const u = result.usage;
@@ -2830,7 +2960,11 @@ const CHAT = `
     if (!result.network) facts.push("Your own machine answered, at no charge");
     answer.meta.textContent = facts.join(" · ");
     answer.meta.classList.toggle("bad", Boolean(result.error) && !result.stopped);
-    chatStatus.textContent = result.stopped ? "Stopped." : result.error ? "The answer broke off." : model.id + " answered.";
+    chatStatus.textContent = result.stopped
+      ? "Stopped."
+      : result.error
+        ? "The answer broke off."
+        : model.id + " answered" + (f && f.file_data ? ", with " + f.filename + " to download." : ".");
     message.focus();
     if (result.network && result.requestId) priced(result.requestId, answer.meta, facts);
   }
@@ -2857,6 +2991,9 @@ const CHAT = `
   clear.addEventListener("click", () => {
     if (running) return;
     history = [];
+    historyFileBytes = 0;
+    for (const url of downloads) URL.revokeObjectURL(url);
+    downloads = [];
     transcript.replaceChildren();
     $("empty-chat").hidden = false;
     askError.textContent = "";
@@ -2865,8 +3002,8 @@ const CHAT = `
     message.focus();
   });
 
-  /** Why a request failed, for the line under the form. */
-  function problem(status, error, retryAfter) {
+  /** Why a request failed, for the line under the form; network says whether a machine on the network answered. */
+  function problem(status, error, retryAfter, network) {
     if (status === 0) return "Could not reach the server. Check your connection and try again.";
     if (status === 402) return "Your credit has run out. Add credit on the Billing page to keep asking.";
     if (status === 429) return "That's a lot of messages at once. Try again in " + wait({ retryAfter }) + ".";
@@ -2876,18 +3013,38 @@ const CHAT = `
     if (error.code === "no_machine_online") return "Your machine that serves this model is offline now. Pick another, or try again when it's back.";
     if (status === 413) return "This conversation is too long to send. Start a new chat.";
     const said = error.message || "";
+    const old = tooOldFor(said);
+    if (old && network) return "The machine on the network that took this runs a version of n-dexed too old to read " + old + ". Try again, or pick another model.";
+    if (old) return "Your machine runs a version of n-dexed too old to read " + old + ". Install the newest one on it from the Downloads page, then try again.";
+    const file = aboutFile(said);
+    if (file) return file;
     if (said) return said.charAt(0).toUpperCase() + said.slice(1) + (/[.!?]$/.test(said) ? "" : ".");
     if (status >= 500) return "Something went wrong on our side. Try again in a moment.";
     return "The request failed (status " + status + ").";
   }
 
   /**
-   * Sends the conversation and reads the answer as it streams, handing each
-   * piece of text to onText. Resolves, never rejects, to what came back:
-   * { text, usage, finish, stopped, error, reload, network, requestId }.
+   * Sends the conversation and reads the answer as it streams, handing what
+   * comes to on (readAnswer). Resolves, never rejects, to what came back:
+   * { text, usage, finish, stopped, error, reload, file, sources,
+   * noDocuments, network, requestId }: file is a document the machine made,
+   * sources the web pages the answer cites, and noDocuments says the
+   * machine refused to be asked for one.
    */
-  async function stream(body, signal, onText) {
-    const out = { text: "", usage: null, finish: "", stopped: false, error: "", reload: false, network: false, requestId: "" };
+  async function stream(body, signal, on) {
+    const out = {
+      text: "",
+      usage: null,
+      finish: "",
+      stopped: false,
+      error: "",
+      reload: false,
+      file: null,
+      sources: [],
+      noDocuments: false,
+      network: false,
+      requestId: "",
+    };
     let res;
     try {
       res = await fetch("/v1/chat/completions", {
@@ -2910,58 +3067,14 @@ const CHAT = `
     if (!(res.headers.get("content-type") || "").startsWith("text/event-stream")) {
       const data = await res.json().catch(() => null);
       const error = (data && data.error) || {};
-      out.error = problem(res.status, error, Number(res.headers.get("retry-after")) || 0);
+      out.error = problem(res.status, error, Number(res.headers.get("retry-after")) || 0, out.network);
       // The credit ran out, or the model's machines left: show what is true now.
       out.reload = res.status === 402 || res.status === 404 || error.code === "no_network_machine" || error.code === "no_machine_online";
+      out.noDocuments = res.status === 400 && /output_file/.test(error.message || "");
       return out;
     }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    const line = (raw) => {
-      const text = raw.charCodeAt(raw.length - 1) === 13 ? raw.slice(0, -1) : raw;
-      if (!text.startsWith("data:")) return;
-      const data = text.slice(5).trim();
-      if (!data || data === "[DONE]") return;
-      let chunk;
-      try {
-        chunk = JSON.parse(data);
-      } catch {
-        return;
-      }
-      if (chunk.error) {
-        out.error = chunk.error.message ? "The machine reported an error: " + chunk.error.message : "The machine reported an error.";
-        return;
-      }
-      if (chunk.usage) out.usage = chunk.usage;
-      const choice = chunk.choices && chunk.choices[0];
-      if (!choice) return;
-      const delta = choice.delta || {};
-      if (delta.content) {
-        out.text += delta.content;
-        onText(delta.content);
-      }
-      if (choice.finish_reason) out.finish = choice.finish_reason;
-    };
-    try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let end;
-        while ((end = buffer.indexOf(NEWLINE)) >= 0) {
-          line(buffer.slice(0, end));
-          buffer = buffer.slice(end + 1);
-        }
-      }
-      if (buffer) line(buffer);
-    } catch {
-      if (signal.aborted) out.stopped = true;
-      else out.error = "The connection broke before the answer was complete";
-    }
-    return out;
+    return readAnswer(res, signal, on, out);
   }
-  const NEWLINE = String.fromCharCode(10);
 
   // Machines join and leave the network: look again every half minute while
   // the page is in view, and on coming back to it.
@@ -3712,14 +3825,15 @@ const BODY: Record<PageName, string> = {
 
 /**
  * Code some pages need besides the shared code: the account page offers
- * n-dexed for download, and the chat, machines, playground, API keys,
- * billing, admin and customers pages build lists.
+ * n-dexed for download; the chat, machines, playground, API keys, billing,
+ * admin and customers pages build lists; and the chat and playground pages
+ * hold conversations, with files.
  */
 const EXTRA: Partial<Record<PageName, string>> = {
   account: DOWNLOAD_HELPERS,
-  chat: MANAGE_HELPERS,
+  chat: MANAGE_HELPERS + CONVERSATION_HELPERS,
   machines: MANAGE_HELPERS,
-  playground: MANAGE_HELPERS,
+  playground: MANAGE_HELPERS + CONVERSATION_HELPERS,
   'api-keys': MANAGE_HELPERS,
   billing: MANAGE_HELPERS,
   admin: MANAGE_HELPERS,

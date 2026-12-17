@@ -132,6 +132,7 @@ const CHAT_ICONS = {
   send: icon('<path d="M12 19V5M6 11l6-6 6 6"/>'),
   stop: icon('<rect x="7" y="7" width="10" height="10" rx="1.6"/>'),
   add: icon('<path d="M12 5v14M5 12h14"/>'),
+  attach: icon('<path d="M19.5 11.5l-7.8 7.8a4.8 4.8 0 0 1-6.8-6.8l8.2-8.2a3.2 3.2 0 0 1 4.5 4.5l-8.1 8.1a1.6 1.6 0 0 1-2.3-2.3l7.4-7.4"/>'),
 };
 
 function duration(minutes: number): string {
@@ -275,17 +276,21 @@ ${formEnd('Log in')}
 <p class="empty" id="empty-chat">Answers appear here, each with what it cost.</p>
 <div class="transcript" id="transcript"></div>
 <form id="ask" method="post" novalidate>
+<ul class="files" id="attached" aria-label="Files to send" hidden></ul>
 <div class="field">
 <label for="message" class="sr">Message</label>
 <div class="compose">
+<button type="button" id="attach" class="secondary send" aria-label="Attach files" title="Attach files" aria-describedby="message-hint">${CHAT_ICONS.attach}</button>
 <textarea id="message" rows="2" maxlength="${PLAYGROUND_MAX_MESSAGE_LENGTH}" placeholder="Ask the network" aria-describedby="message-hint message-error"></textarea>
 <button type="submit" id="send" class="primary send" aria-label="Send" title="Send">${CHAT_ICONS.send}</button>
 <button type="button" id="stop" class="secondary send" aria-label="Stop" title="Stop" hidden>${CHAT_ICONS.stop}</button>
 </div>
 <p class="error" id="message-error"></p>
-<p class="hint" id="message-hint">Enter sends. Shift+Enter starts a new line.</p>
+<p class="hint" id="message-hint">Enter sends. Shift+Enter starts a new line. Attach, drop or paste text files, PDFs and spreadsheets, and ask for a Word document, PDF or spreadsheet, as in “make it a PDF”, to get one to download.</p>
 </div>
+<div class="error" id="files-error" role="alert"></div>
 <p class="alert" id="ask-error" role="alert"></p>
+<input type="file" id="files" multiple hidden>
 </form>
 </section>
 <span class="sr" id="chat-status" role="status"></span>
