@@ -76,6 +76,11 @@ export interface ServiceStackProps extends StackProps {
    */
   readonly adminEmails?: string[];
   /**
+   * The one address that messages from the contact form on /private-ai go
+   * to. Without it, the service's default (sales@n-dexed.com).
+   */
+  readonly salesEmailTo?: string;
+  /**
    * The S3 bucket of n-dexed binaries that signed-in people download, as the
    * n-dexed repository's release workflow publishes them. The service can list
    * it and read its objects, and hands out presigned links to them. Without
@@ -155,6 +160,14 @@ function adminEnvironment(adminEmails: string[] | undefined): Record<string, str
     if (!/^[^\s@<>,]+@[^\s@<>,]+\.[^\s@<>,]+$/.test(a)) throw new Error(`adminEmails must be addresses separated by commas; got ${JSON.stringify(a)}`);
   }
   return list.length ? { ADMIN_EMAILS: list.join(',') } : {};
+}
+
+/** Where the contact form's messages go, for the container; the service's default without one. */
+function salesEnvironment(salesEmailTo: string | undefined): Record<string, string> {
+  const to = salesEmailTo?.trim();
+  if (!to) return {};
+  if (!/^[^\s@<>,]+@[^\s@<>,]+\.[^\s@<>,]+$/.test(to)) throw new Error(`salesEmailTo must be one email address; got ${JSON.stringify(to)}`);
+  return { SALES_EMAIL_TO: to };
 }
 
 /** The payout settings' container environment; checked here so a bad value fails the synth, not the tasks. */
@@ -324,6 +337,7 @@ export class ServiceStack extends Stack {
           ...(props.email.configurationSet ? { SES_CONFIGURATION_SET: props.email.configurationSet } : {}),
           ...reportEnvironment(props.report),
           ...adminEnvironment(props.adminEmails),
+          ...salesEnvironment(props.salesEmailTo),
           ...(props.binaries ? { BINARIES_BUCKET: props.binaries.bucket } : {}),
           ...(props.binaries?.region ? { BINARIES_REGION: props.binaries.region } : {}),
           ...paymentsEnvironment(props.payments),
