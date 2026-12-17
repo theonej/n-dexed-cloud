@@ -88,6 +88,16 @@ export interface Config {
   passwordResetTtlMinutes: number;
   /** Password-reset requests allowed per client IP per hour, per task. */
   passwordResetsPerHourPerIp: number;
+  /**
+   * The least time, in seconds, between a page getting a form token and
+   * sending its form (sign-up, password reset, contact): about the least a
+   * person takes to fill one in (auth/forms.ts).
+   */
+  formWaitSeconds: number;
+  /** How long a form token works. */
+  formTokenTtlSeconds: number;
+  /** Whether those forms need a form token. Off only for tests and local tools. */
+  requireFormTokens: boolean;
 
   /** S3 bucket the n-dexed release workflow publishes binaries to. Downloads are off without it. */
   binariesBucket: string | undefined;
@@ -196,6 +206,9 @@ export function loadConfig(env: Env = process.env): Config {
     emailVerificationTtlHours: int(env, 'EMAIL_VERIFICATION_TTL_HOURS', 48),
     passwordResetTtlMinutes: int(env, 'PASSWORD_RESET_TTL_MINUTES', 60),
     passwordResetsPerHourPerIp: int(env, 'PASSWORD_RESETS_PER_HOUR_PER_IP', 20),
+    formWaitSeconds: int(env, 'FORM_WAIT_SECONDS', 3),
+    formTokenTtlSeconds: int(env, 'FORM_TOKEN_TTL_SECONDS', 2 * 3600),
+    requireFormTokens: bool(env, 'REQUIRE_FORM_TOKENS', true),
     binariesBucket: optional(env, 'BINARIES_BUCKET'),
     binariesRegion: optional(env, 'BINARIES_REGION'),
     downloadLinkTtlSeconds: int(env, 'DOWNLOAD_LINK_TTL_SECONDS', 300),

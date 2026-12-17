@@ -1,6 +1,6 @@
 // What the HTML pages (the docs at /docs, sign-up at /signup) have in common:
-// the palette and base styles, the n-dexed mark and tab icon, and helpers for
-// writing HTML.
+// the palette and base styles, the n-dexed mark and tab icon, the forms' trap
+// field and token script, and helpers for writing HTML.
 
 /** Colours, fonts and base element styles. Light or dark follows the system. */
 export const THEME_CSS = `
@@ -49,6 +49,52 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--code); pad
 .mark-bg { fill: var(--accent); }
 .mark-fg { fill: none; stroke: var(--bg); stroke-width: 2.4; stroke-linecap: round; }
 .mark-dot { fill: var(--bg); }
+.trap { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
+`;
+
+/**
+ * A field that people never see, in the forms that send email or create
+ * accounts (sign-up, password reset, contact). Bots that fill in every field
+ * fill it in, and the server then sends nothing (auth/forms.ts). Its name is
+ * not one that browsers or password managers fill in, and its label speaks to
+ * anyone who sees it all the same, such as without the stylesheet.
+ */
+export const TRAP_FIELD = `<div class="trap" aria-hidden="true"><label for="subject">Leave this field empty</label><input id="subject" name="subject" type="text" tabindex="-1" autocomplete="off"></div>`;
+
+/**
+ * Script for the pages with those forms. formCheck(form) gives what the
+ * server checks with the form: the form token, which it gets when the page
+ * opens (GET /v1/forms/token) and gives no sooner than the server takes it,
+ * so a quick person waits a moment at most; and the trap field. It never
+ * throws: without a token, the server's refusal says what to do.
+ */
+export const FORM_CHECK_JS = `
+  const formToken = (() => {
+    async function get() {
+      try {
+        const res = await fetch("/v1/forms/token", { cache: "no-store" });
+        const body = await res.json();
+        if (!res.ok || !body || typeof body.token !== "string") return null;
+        return { token: body.token, at: Date.now(), wait: body.waitSeconds * 1000, ttl: body.expiresInSeconds * 1000 };
+      } catch {
+        return null;
+      }
+    }
+    let pending = get();
+    return async () => {
+      let got = await pending;
+      // None, as the server was out of reach, or about to run out: get another.
+      if (!got || Date.now() - got.at > got.ttl - 60000) got = await (pending = get());
+      if (!got) return "";
+      const left = got.at + got.wait - Date.now();
+      if (left > 0) await new Promise((resolve) => setTimeout(resolve, left));
+      return got.token;
+    };
+  })();
+  async function formCheck(form) {
+    const trap = form.elements.namedItem("subject");
+    return { formToken: await formToken(), trap: trap ? trap.value : "" };
+  }
 `;
 
 /**

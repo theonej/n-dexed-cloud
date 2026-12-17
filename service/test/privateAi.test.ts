@@ -6,6 +6,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CONTACT_COMPANY_MAX_LENGTH, CONTACT_MAX_MACHINES, CONTACT_MESSAGE_MAX_LENGTH, CONTACT_NAME_MAX_LENGTH } from '../src/routes/contact.js';
 import { EXAMPLE_MACHINES, PRICE_PER_MACHINE } from '../src/web/private-ai/page.js';
+import { FORM_CHECK_JS, TRAP_FIELD } from '../src/web/shared.js';
 import { type Harness, startHarness } from './support/harness.js';
 
 const BROWSER = { accept: 'text/html,application/xhtml+xml,*/*;q=0.8' };
@@ -43,7 +44,13 @@ describe('the /private-ai page', () => {
       const file = await fetch(h.base + asset);
       expect(file.status, asset).toBe(200);
       expect(file.headers.get('content-type'), asset).toMatch(asset.includes('.js') ? /^text\/javascript/ : /^text\/css/);
-      if (asset.includes('.js')) expect(await file.text()).toContain('fetch("/v1/contact"');
+      if (asset.includes('.js')) {
+        const js = await file.text();
+        expect(js).toContain('fetch("/v1/contact"');
+        // With a form token, and the trap (test/forms.test.ts).
+        expect(js).toContain(FORM_CHECK_JS);
+        expect(js).toContain('JSON.stringify({ ...body, ...(await formCheck(form)) })');
+      }
       else await file.arrayBuffer();
     }
     expect((await fetch(`${h.base}/private-ai/`, { redirect: 'manual' })).headers.get('location')).toBe('/private-ai');
@@ -84,6 +91,7 @@ describe('the /private-ai page', () => {
     expect(field('message')).toContain(`maxlength="${CONTACT_MESSAGE_MAX_LENGTH}"`);
     for (const name of ['name', 'email', 'company', 'machines', 'message']) expect(form, name).toContain(`<label for="contact-${name}">`);
     expect(form).toContain('<p class="form-error" id="contact-error" role="alert"></p>');
+    expect(form).toContain(TRAP_FIELD);
     expect(page).toContain('<div class="contact-done" id="contact-done" hidden>');
   });
 

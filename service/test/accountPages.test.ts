@@ -12,6 +12,7 @@ import { EMAIL_MAX_LENGTH, NAME_MAX_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LE
 import { TIERS, dollars } from '../src/pricing/rates.js';
 import { PAGES, type PageName } from '../src/web/account/pages.js';
 import { PAGE_SCRIPTS, SCRIPT_PARTS, SESSION_KEY } from '../src/web/account/scripts.js';
+import { FORM_CHECK_JS, TRAP_FIELD } from '../src/web/shared.js';
 import { FakeNode } from './support/fakeNode.js';
 import { type Harness, eventually, startHarness } from './support/harness.js';
 import { sampleNetwork } from './support/network.js';
@@ -34,6 +35,9 @@ function tag(page: PageName, id: string): string {
   if (!match) throw new Error(`no element with id ${id} on /${page}`);
   return match[0];
 }
+
+/** A page's own fields: all but the trap for bots, which people never see. */
+const fields = (page: PageName) => html[page].replace(TRAP_FIELD, '');
 
 /** The ids a piece of script looks up with $("…"). */
 const lookups = (code: string) => new Set([...code.matchAll(/\$\("([\w-]+)"\)/g)].map((m) => m[1]!));
@@ -105,11 +109,22 @@ describe('the account pages', () => {
     expect(html.login).toContain('href="/reset-password"');
 
     for (const page of PAGES) {
-      for (const [, id] of html[page].matchAll(/<input id="([\w-]+)"/g)) {
+      for (const [, id] of fields(page).matchAll(/<input id="([\w-]+)"/g)) {
         expect(html[page], `${page} ${id}`).toContain(`<label for="${id}">`);
         expect(tag(page, id!), `${page} ${id}`).toContain(`${id}-error`); // aria-describedby
       }
     }
+  });
+
+  it('hide a trap for bots in the forms that create accounts or send email, and send it with a form token', () => {
+    expect(TRAP_FIELD).toMatch(/^<div class="trap" aria-hidden="true">.*tabindex="-1" autocomplete="off">/);
+    for (const page of PAGES) {
+      const form = html[page].match(/<form id="(?:signup|request-form)"[\s\S]*?<\/form>/)?.[0];
+      expect(Boolean(form), page).toBe(page === 'signup' || page === 'reset-password');
+      if (form) expect(form, page).toContain(TRAP_FIELD);
+      if (form) expect(PAGE_SCRIPTS[page], page).toContain(FORM_CHECK_JS);
+    }
+    expect(SCRIPT_PARTS.common).toContain('"invalid_form_token"');
   });
 
   it('say how long the emailed links work', () => {
@@ -123,7 +138,7 @@ describe('the account pages', () => {
       expect(ids.size, page).toBeGreaterThan(2);
       for (const id of ids) tag(page, id);
       // Field errors are found as <field id>-error.
-      for (const [, id] of html[page].matchAll(/<input id="([\w-]+)"/g)) tag(page, `${id}-error`);
+      for (const [, id] of fields(page).matchAll(/<input id="([\w-]+)"/g)) tag(page, `${id}-error`);
       // The shared code's own lookups, on the pages that use it.
       if (SCRIPT_PARTS.pages[page].includes('newPassword(')) for (const id of lookups(SCRIPT_PARTS.common)) tag(page, id);
     }
@@ -141,7 +156,7 @@ describe('what the pages rely on from the API', () => {
   const script = PAGE_SCRIPTS;
 
   it('signs up unverified; the account page then shows the address to verify and locks API keys', async () => {
-    expect(script.signup).toContain('api("POST", "/v1/auth/signup"');
+    expect(script.signup).toContain('api("POST", "/v1/auth/signup", { email: email.value, password: password.value, ...(await formCheck(form)) })');
     const email = `page-${Date.now()}@example.com`;
     const res = await h.call('POST', '/v1/auth/signup', { body: { email, password } });
     expect(res.status).toBe(201);
@@ -224,7 +239,7 @@ describe('what the pages rely on from the API', () => {
 
   it('resets a password from the emailed link, then signs in', async () => {
     const { email } = await h.signup();
-    expect(script['reset-password']).toContain('api("POST", "/v1/auth/password-reset", { email: email.value })');
+    expect(script['reset-password']).toContain('api("POST", "/v1/auth/password-reset", { email: email.value, ...(await formCheck(form)) })');
     const asked = await h.call('POST', '/v1/auth/password-reset', { body: { email } });
     expect(asked.status).toBe(202);
 

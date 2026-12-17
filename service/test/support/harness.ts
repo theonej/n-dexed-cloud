@@ -47,6 +47,8 @@ export async function startHarness(
     upstreamConnectTimeoutMs: 1_000,
     signupsPerHourPerIp: 10_000,
     loginsPerMinutePerIp: 10_000,
+    // Tests send forms at once; test/forms.test.ts turns this back on.
+    requireFormTokens: false,
     ...overrides,
   };
   const mailer = new MemoryMailer();

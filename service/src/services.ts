@@ -2,6 +2,7 @@ import type { FastifyBaseLogger, FastifyRequest } from 'fastify';
 import type { Config } from './config.js';
 import type { SecretCipher } from './crypto/cipher.js';
 import { Authenticator, type Principal } from './auth/authenticator.js';
+import { FormTokens } from './auth/forms.js';
 import { RateLimiter } from './auth/rateLimit.js';
 import { SessionSigner } from './auth/sessions.js';
 import { BillingService } from './billing/service.js';
@@ -92,6 +93,8 @@ export interface Services {
   releases: ReleaseStore | null;
   /** The codes in the install command, which let install.sh download without a sign-in. */
   downloadCodes: DownloadCodes;
+  /** The tokens the sign-up, password-reset and contact forms send, which show a person filled them in. */
+  forms: FormTokens;
   limits: {
     signup: RateLimiter;
     login: RateLimiter;
@@ -222,6 +225,11 @@ export function createServices(
     report,
     releases,
     downloadCodes: new DownloadCodes(config.jwtSecret, config.downloadCodeTtlSeconds),
+    forms: new FormTokens(config.jwtSecret, {
+      waitSeconds: config.formWaitSeconds,
+      ttlSeconds: config.formTokenTtlSeconds,
+      required: config.requireFormTokens,
+    }),
     limits,
     state: { draining: false },
     log,

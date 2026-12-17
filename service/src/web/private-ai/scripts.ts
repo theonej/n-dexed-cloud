@@ -1,12 +1,15 @@
 // The script of the page for companies (page.ts): it sends the contact form
-// to POST /v1/contact, and shows that the message went, or why it didn't.
+// to POST /v1/contact, with a form token (shared.ts), and shows that the
+// message went, or why it didn't.
 // The browser checks the fields first, against the limits the page sets on
 // them (routes/contact.ts), so the server rarely has to refuse one.
+
+import { FORM_CHECK_JS } from '../shared.js';
 
 export const PRIVATE_AI_JS = `"use strict";
 (() => {
   const form = document.getElementById("contact-form");
-  if (!form) return;
+  if (!form) return;${FORM_CHECK_JS}
   const send = document.getElementById("contact-send");
   const error = document.getElementById("contact-error");
   const done = document.getElementById("contact-done");
@@ -21,8 +24,10 @@ export const PRIVATE_AI_JS = `"use strict";
   }
 
   function trouble(status, body) {
-    const message = body && body.error && body.error.message;
-    if (status === 400 && message) return refused(message);
+    const problem = (body && body.error) || {};
+    if (problem.code === "invalid_form_token") return "This page has expired. Reload it and try again.";
+    if (problem.code === "form_too_soon") return "Wait a few seconds, then try again.";
+    if (status === 400 && problem.message) return refused(problem.message);
     if (status === 429) return "Too many messages were sent from here. Try again in an hour.";
     return "Your message couldn't be sent just now. Try again in a minute.";
   }
@@ -40,7 +45,7 @@ export const PRIVATE_AI_JS = `"use strict";
       const res = await fetch("/v1/contact", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, ...(await formCheck(form)) }),
       });
       if (res.ok) {
         document.getElementById("contact-done-email").textContent = body.email;

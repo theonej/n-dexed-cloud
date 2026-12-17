@@ -2,7 +2,8 @@
 // emailed to the sales address (config.salesEmailTo) with Reply-To set to the
 // sender, so that answering the email answers them. Nothing is stored. The
 // answer waits for the email: a message SES could not take gets a 503, and
-// the form asks the sender to try again, rather than losing it.
+// the form asks the sender to try again, rather than losing it. Like sign-up,
+// it needs a form token (auth/forms.ts).
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -48,8 +49,10 @@ export function contactRoutes(app: FastifyInstance, s: Services) {
 
   app.post('/v1/contact', async (req) => {
     s.limits.contact.hit(req.ip);
+    const { trapped } = s.forms.screen(req, 'contact');
     const input = parse(ContactInput, req.body);
-    await s.outbox.send(salesInquiryEmail({ to: s.config.salesEmailTo, ...input, page }));
+    // A bot that filled in the trap is answered as if the message went.
+    if (!trapped) await s.outbox.send(salesInquiryEmail({ to: s.config.salesEmailTo, ...input, page }));
     return { status: 'sent' as const };
   });
 }

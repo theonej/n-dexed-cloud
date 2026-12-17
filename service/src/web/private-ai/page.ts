@@ -22,7 +22,7 @@ import {
   CONTACT_NAME_MAX_LENGTH,
 } from '../../routes/contact.js';
 import { EMAIL_MAX_LENGTH } from '../../routes/account.js';
-import { esc, keepName } from '../shared.js';
+import { TRAP_FIELD, esc, keepName } from '../shared.js';
 import { ICONS, icon, siteFooter, siteHead, siteHeader } from '../site/page.js';
 
 export interface PrivateAiPageOptions {
@@ -238,6 +238,7 @@ export function renderPrivateAiPage(o: PrivateAiPageOptions): string {
 <label for="contact-message">What would you use it for? <span class="optional">(optional)</span></label>
 <textarea id="contact-message" name="message" rows="5" maxlength="${CONTACT_MESSAGE_MAX_LENGTH}"></textarea>
 </div>
+${TRAP_FIELD}
 <p class="form-error" id="contact-error" role="alert"></p>
 <button class="btn btn-primary" type="submit" id="contact-send">Send message</button>
 <noscript><p class="form-note">This form needs JavaScript. Turn it on to send your message.</p></noscript>
