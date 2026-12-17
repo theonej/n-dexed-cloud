@@ -18,6 +18,20 @@ export interface Email {
   kind: EmailKind;
   /** The account it is about, if any: deleting the account deletes its record. */
   accountId?: string | undefined;
+  /**
+   * For an email the account can do without: the link that unsubscribes it
+   * with one click, which goes in the List-Unsubscribe headers (RFC 8058) for
+   * the mail program's own Unsubscribe button.
+   */
+  unsubscribeUrl?: string | undefined;
+}
+
+/** The headers that let a mail program unsubscribe the recipient with one click (RFC 8058). */
+export function unsubscribeHeaders(url: string): { Name: string; Value: string }[] {
+  return [
+    { Name: 'List-Unsubscribe', Value: `<${url}>` },
+    { Name: 'List-Unsubscribe-Post', Value: 'List-Unsubscribe=One-Click' },
+  ];
 }
 
 export interface Mailer {
@@ -39,7 +53,13 @@ export class SesMailer implements Mailer {
         FromEmailAddress: this.opts.from,
         Destination: { ToAddresses: [email.to] },
         ...(email.replyTo ? { ReplyToAddresses: [email.replyTo] } : {}),
-        Content: { Simple: { Subject: text(email.subject), Body: { Text: text(email.text), Html: text(email.html) } } },
+        Content: {
+          Simple: {
+            Subject: text(email.subject),
+            Body: { Text: text(email.text), Html: text(email.html) },
+            ...(email.unsubscribeUrl ? { Headers: unsubscribeHeaders(email.unsubscribeUrl) } : {}),
+          },
+        },
         ...(this.opts.configurationSet ? { ConfigurationSetName: this.opts.configurationSet } : {}),
       }),
     );

@@ -20,6 +20,7 @@ import { TokenRepo } from './db/tokens.js';
 import { UsageRepo } from './db/usage.js';
 import { type Mailer, Outbox } from './email/mailer.js';
 import { WelcomeEmails } from './email/welcome.js';
+import { UnsubscribeTokens } from './email/unsubscribe.js';
 import { HealthChecker } from './health/checker.js';
 import { MachineService } from './machines/service.js';
 import { NetworkModels } from './network/models.js';
@@ -82,6 +83,8 @@ export interface Services {
   conversations: ConversationRepo;
   /** The welcome email, which the administrators send once to each confirmed account. */
   welcome: WelcomeEmails;
+  /** The tokens in the links that unsubscribe an account from the emails it can do without. */
+  unsubscribes: UnsubscribeTokens;
   /** Absolute links for emails, built from config.publicUrl. */
   links: {
     verifyEmail(token: string): string;
@@ -92,6 +95,8 @@ export interface Services {
     messages(conversationId?: string): string;
     /** A conversation on the administrators' page. */
     inbox(conversationId: string): string;
+    /** The /unsubscribe page for an account, and the link its emails' List-Unsubscribe header posts to. */
+    unsubscribe(accountId: string): { page: string; oneClick: string };
   };
   sessions: SessionSigner;
   authn: Authenticator;
@@ -161,12 +166,21 @@ export function createServices(
   const emails = new EmailLogRepo(db);
   const outbox = new Outbox(mailer, log, emails);
   const publicUrl = config.publicUrl ?? `http://localhost:${config.port}`;
+  const unsubscribes = new UnsubscribeTokens(config.jwtSecret);
   const links = {
     verifyEmail: (token: string) => `${publicUrl}/verify-email#${token}`,
     resetPassword: (token?: string) => `${publicUrl}/reset-password${token ? `#${token}` : ''}`,
     faq: () => `${publicUrl}/#faq`,
     messages: (conversationId?: string) => `${publicUrl}/messages${conversationId ? `?id=${conversationId}` : ''}`,
     inbox: (conversationId: string) => `${publicUrl}/inbox?id=${conversationId}`,
+    /**
+     * The page carries the token after "#", as the other emailed links do;
+     * the mail program's button posts to the API, so its token is in the query.
+     */
+    unsubscribe: (accountId: string) => {
+      const token = unsubscribes.issue(accountId);
+      return { page: `${publicUrl}/unsubscribe#${token}`, oneClick: `${publicUrl}/v1/email/unsubscribe?token=${token}` };
+    },
   };
   const billing = new BillingService(
     payments,
@@ -202,7 +216,7 @@ export function createServices(
   const stats = new StatsRepo(db);
   const traffic = new TrafficCounter(stats, log);
   const state = { draining: false };
-  const welcome = new WelcomeEmails(accounts, outbox, { faq: links.faq(), messages: links.messages() }, log, { stopping: () => state.draining });
+  const welcome = new WelcomeEmails(accounts, outbox, { faq: links.faq(), messages: links.messages(), unsubscribe: links.unsubscribe }, log, { stopping: () => state.draining });
   const report = new DailyReport(stats, outbox, { to: config.reportEmailTo, hourUtc: config.reportHourUtc, siteUrl: publicUrl }, log);
   const limits = {
     signup: new RateLimiter(config.signupsPerHourPerIp, 60 * 60_000),
@@ -238,6 +252,7 @@ export function createServices(
     emails,
     conversations: new ConversationRepo(db),
     welcome,
+    unsubscribes,
     links,
     sessions,
     authn,

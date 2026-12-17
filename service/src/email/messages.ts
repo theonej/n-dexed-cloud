@@ -6,7 +6,8 @@
 // a cell; its gradient appears as a bar across the top of the card, as text
 // in a gradient would vanish in most of them. Links carry their token after
 // "#", so it never reaches server or proxy logs: the page reads it and sends
-// it in a request body.
+// it in a request body. Emails an account can do without end with a link to
+// unsubscribe (email/unsubscribe.ts).
 
 import type { EmailKind } from '../db/emails.js';
 import { esc } from '../web/shared.js';
@@ -15,6 +16,8 @@ import type { Email } from './mailer.js';
 const PRODUCT = 'n-dexed cloud';
 /** The website's line under its name. */
 const TAGLINE = 'Your idle machine, paid by the token.';
+/** Before the link that unsubscribes, at the foot of the emails that have one. */
+const UNSUBSCRIBE_PROMPT = "Don't want emails like this one?";
 
 /** The website's palette (web/shared.ts THEME_CSS and web/site/style.ts), in its light mode. */
 const C = {
@@ -47,6 +50,8 @@ interface Parts {
   paragraphs: Paragraph[];
   action?: { label: string; url: string };
   notes: string[];
+  /** For an email the account can do without: the page that unsubscribes it. */
+  unsubscribe?: string;
 }
 
 const paragraphText = (s: Paragraph) => (typeof s === 'string' ? s : s.text);
@@ -61,6 +66,7 @@ function compose(p: Parts): Email {
     ...(p.action ? [p.action.url, ''] : []),
     ...p.notes.flatMap((s) => [s, '']),
     `— ${PRODUCT}`,
+    ...(p.unsubscribe ? ['', `${UNSUBSCRIBE_PROMPT} Unsubscribe: ${p.unsubscribe}`] : []),
   ].join('\n');
 
   const para = (s: string, style: string) => `<p style="${style}">${named(s)}</p>`;
@@ -84,6 +90,9 @@ ${p.notes.map((s) => para(s, `margin:0 0 8px;color:${C.faint};font-size:13px;lin
   const mark = (size: number, radius: number, font: number) =>
     `<td width="${size}" height="${size}" align="center" valign="middle" bgcolor="${C.accent}" style="width:${size}px;height:${size}px;background:${C.accent};border-radius:${radius}px;color:#ffffff;font-size:${font}px;font-weight:700;line-height:${size}px;text-align:center">n</td>`;
   const preview = p.paragraphs[0] ? paragraphText(p.paragraphs[0]) : p.title;
+  const unsubscribe = p.unsubscribe
+    ? `<p style="margin:14px 0 0;color:${C.faint};font-family:${FONT};font-size:13px;line-height:1.5">${esc(UNSUBSCRIBE_PROMPT)} <a href="${esc(p.unsubscribe)}" style="color:${C.muted};text-decoration:underline">Unsubscribe</a></p>\n`
+    : '';
 
   const html = `<!doctype html>
 <html lang="en">
@@ -115,7 +124,7 @@ ${notes}
 <tr><td style="padding:24px 6px 0">
 <table ${TABLE}><tr>${mark(18, 6, 12)}<td style="padding-left:8px;color:${C.muted};font-family:${FONT};font-size:13px;font-weight:700;letter-spacing:-0.01em;white-space:nowrap">${PRODUCT}</td></tr></table>
 <p style="margin:8px 0 0;color:${C.faint};font-family:${FONT};font-size:13px;line-height:1.5">${esc(TAGLINE)}</p>
-</td></tr>
+${unsubscribe}</td></tr>
 </table>
 </td></tr>
 </table>
@@ -249,9 +258,17 @@ export const WELCOME_SUBJECT = `Welcome to ${PRODUCT}`;
 /**
  * Welcomes an account with a confirmed address. Each account gets it once,
  * when the administrators send it from the Emails page (email/welcome.ts).
+ * It can do without it, so it can unsubscribe: from the page, or with the
+ * mail program's button (oneClick).
  */
-export function welcomeEmail(o: { to: string; accountId: string; faqUrl: string; messagesUrl: string }): Email {
-  return compose({
+export function welcomeEmail(o: {
+  to: string;
+  accountId: string;
+  faqUrl: string;
+  messagesUrl: string;
+  unsubscribe: { page: string; oneClick: string };
+}): Email {
+  const email = compose({
     kind: 'welcome',
     accountId: o.accountId,
     to: o.to,
@@ -271,7 +288,9 @@ export function welcomeEmail(o: { to: string; accountId: string; faqUrl: string;
     ],
     action: { label: 'Write to us', url: o.messagesUrl },
     notes: [`You're getting this one-time email because ${o.to} has a confirmed ${PRODUCT} account.`],
+    unsubscribe: o.unsubscribe.page,
   });
+  return { ...email, unsubscribeUrl: o.unsubscribe.oneClick };
 }
 
 /**
