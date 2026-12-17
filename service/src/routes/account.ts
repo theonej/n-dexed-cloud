@@ -145,12 +145,15 @@ export function accountRoutes(app: FastifyInstance, s: Services) {
     if (used.email === account.email) {
       const verified = await s.accounts.markEmailVerified(account.accountId, used.email);
       if (!verified) throw invalidLink();
+      s.welcome.welcome(verified);
       return { account: view(verified) };
     }
     if (used.email === account.pendingEmail) {
       const moved = await s.accounts.confirmEmailChange(account, used.email);
       if (!moved) throw invalidLink();
       s.outbox.later(async () => ({ ...emailChangedEmail({ to: account.email, newEmail: moved.email }), accountId: account.accountId }));
+      // Only if it was never welcomed, at its old address or this one.
+      s.welcome.welcome(moved);
       req.log.info({ accountId: account.accountId }, 'email changed');
       return { account: view(moved) };
     }
@@ -187,7 +190,10 @@ export function accountRoutes(app: FastifyInstance, s: Services) {
     let updated = await s.accounts.setPassword(account.accountId, await hashPassword(input.password), used.sessionVersion);
     if (!updated) throw invalidLink();
     // The link reached the inbox, which proves the address as well.
-    if (!updated.emailVerifiedAt) updated = (await s.accounts.markEmailVerified(updated.accountId, used.email)) ?? updated;
+    if (!updated.emailVerifiedAt) {
+      updated = (await s.accounts.markEmailVerified(updated.accountId, used.email)) ?? updated;
+      if (updated.emailVerifiedAt) s.welcome.welcome(updated);
+    }
     s.outbox.later(passwordChanged(updated));
     req.log.info({ accountId: account.accountId }, 'password reset');
     return { account: view(updated), session: await s.sessions.issue(updated) };

@@ -1,9 +1,10 @@
 // The welcome email (email/welcome.ts): once to each account with a confirmed
-// address, when an administrator sends it from the Emails page; and the local
-// preview of the emails the dev server would send (scripts/devEmails.ts).
+// address, as soon as it is confirmed, or when an administrator sends it from
+// the Emails page to those that have not had it; and the local preview of the
+// emails the dev server would send (scripts/devEmails.ts).
 
 import { randomBytes } from 'node:crypto';
-import { GetCommand } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEV_MAILBOX_SIZE, DevMailbox, devEmailRoutes } from '../scripts/devEmails.js';
@@ -37,6 +38,21 @@ async function send(h: Harness, token: string) {
   return res;
 }
 
+/**
+ * An account confirmed before the welcome was sent on confirming, which has
+ * not had it: it signs up, is confirmed and welcomed, and then forgets it.
+ */
+async function legacy(h: Harness, email?: string) {
+  const a = await h.signup(email);
+  await h.services.outbox.idle();
+  await h.dynamo.db.doc.send(
+    new UpdateCommand({ TableName: h.dynamo.db.table, Key: key.account(a.account.id), UpdateExpression: 'REMOVE welcomedAt' }),
+  );
+  return a;
+}
+/** Forgets the emails sent so far, so that a test counts only its own. */
+const forget = (h: Harness) => void h.mailer.sent.splice(0);
+
 const LINKS = {
   faqUrl: 'https://cloud.example.org/#faq',
   messagesUrl: 'https://cloud.example.org/messages',
@@ -65,61 +81,132 @@ describe('the welcome email', () => {
   });
 });
 
-describe('sending it', () => {
-  it('counts the confirmed accounts, then sends it once to each of them, and records each', async () => {
+describe('on confirming an address', () => {
+  it('welcomes a new account once its address is confirmed, and never again', async () => {
     const h = await fresh({ publicUrl: 'https://cloud.example.org' });
     const root = await h.signup(ADMIN);
-    const ada = await h.signup(unique('ada'));
-    const bob = await h.signup(unique('bob'));
+    const ada = await h.signup(unique('ada'), undefined, { verify: false });
+    expect((await h.inbox(ada.email)).filter((m) => m.kind === 'welcome')).toHaveLength(0);
+
+    const verified = await h.call('POST', '/v1/auth/verify-email', { body: { token: await h.linkToken(ada.email, 'verify-email') } });
+    expect(verified.status).toBe(200);
+    const mine = (await h.inbox(ada.email)).filter((m) => m.kind === 'welcome');
+    expect(mine).toHaveLength(1);
+    expect(mine[0]).toMatchObject({ accountId: ada.account.id, subject: 'Welcome to n-dexed cloud' });
+    expect(mine[0]!.text).toContain(`you sign in with ${ada.email}`);
+    expect(mine[0]!.text).toContain(LINKS.faqUrl);
+    expect(await status(h, root.token)).toMatchObject({ confirmed: 2, welcomed: 2, waiting: 0 });
+
+    // A new address, confirmed, and a password reset: still the one welcome.
+    const moved = unique('ada-new');
+    await h.call('PATCH', '/v1/account', { token: ada.token, body: { email: moved, currentPassword: ada.password } });
+    expect((await h.call('POST', '/v1/auth/verify-email', { body: { token: await h.linkToken(moved, 'verify-email') } })).status).toBe(200);
+    await h.call('POST', '/v1/auth/password-reset', { body: { email: moved } });
+    const reset = await h.call('POST', '/v1/auth/password-reset/confirm', {
+      body: { token: await h.linkToken(moved, 'reset-password'), password: 'another horse battery' },
+    });
+    expect(reset.status).toBe(200);
+    await h.services.outbox.idle();
+    expect(welcomes(h).filter((m) => m.accountId === ada.account.id)).toHaveLength(1);
+    // Nor does sending it from the Emails page reach it.
+    expect((await send(h, root.token)).body.queued).toBe(0);
+  });
+
+  it('welcomes an account that confirms a new address before it confirmed the first, at the new one', async () => {
+    const h = await fresh();
+    const bob = await h.signup(unique('bob'), undefined, { verify: false });
+    const moved = unique('bob-new');
+    await h.call('PATCH', '/v1/account', { token: bob.token, body: { email: moved, currentPassword: bob.password } });
+    expect((await h.call('POST', '/v1/auth/verify-email', { body: { token: await h.linkToken(moved, 'verify-email') } })).status).toBe(200);
+    await h.services.outbox.idle();
+    expect(welcomes(h).map((m) => m.to)).toEqual([moved]);
+  });
+
+  it('welcomes an account whose address a password-reset link confirms', async () => {
+    const h = await fresh();
+    const cy = await h.signup(unique('cy'), undefined, { verify: false });
+    await h.call('POST', '/v1/auth/password-reset', { body: { email: cy.email } });
+    const reset = await h.call('POST', '/v1/auth/password-reset/confirm', {
+      body: { token: await h.linkToken(cy.email, 'reset-password'), password: 'another horse battery' },
+    });
+    expect(reset.body.account.emailVerified).toBe(true);
+    await h.services.outbox.idle();
+    expect(welcomes(h).map((m) => m.to)).toEqual([cy.email]);
+  });
+
+  it('leaves an account waiting when its welcome fails, for the Emails page to send it', async () => {
+    const h = await fresh();
+    const root = await h.signup(ADMIN);
+    const dee = await h.signup(unique('dee'), undefined, { verify: false });
+    const token = await h.linkToken(dee.email, 'verify-email');
+    h.mailer.failing = true;
+    expect((await h.call('POST', '/v1/auth/verify-email', { body: { token } })).status).toBe(200);
+    await h.services.outbox.idle();
+    h.mailer.failing = false;
+    expect(welcomes(h).filter((m) => m.to === dee.email)).toHaveLength(0);
+    expect(await status(h, root.token)).toMatchObject({ confirmed: 2, welcomed: 1, waiting: 1 });
+    expect((await send(h, root.token)).body.queued).toBe(1);
+    expect(welcomes(h).filter((m) => m.to === dee.email)).toHaveLength(1);
+  });
+});
+
+describe('sending it from the Emails page', () => {
+  it('counts the confirmed accounts, then sends it once to each that has not had it, and records each', async () => {
+    const h = await fresh({ publicUrl: 'https://cloud.example.org' });
+    const root = await legacy(h, ADMIN);
+    const ada = await legacy(h, unique('ada'));
+    const bob = await legacy(h, unique('bob'));
     await h.signup(unique('eve'), undefined, { verify: false });
+    const cy = await h.signup(unique('cy')); // welcomed on confirming
+    await h.services.outbox.idle();
+    forget(h);
 
     const before = await status(h, root.token);
-    expect(before).toEqual({ object: 'welcome_email', subject: 'Welcome to n-dexed cloud', confirmed: 3, welcomed: 0, waiting: 3, unsubscribed: 0, sending: false });
+    expect(before).toEqual({ object: 'welcome_email', subject: 'Welcome to n-dexed cloud', confirmed: 4, welcomed: 1, waiting: 3, unsubscribed: 0, sending: false });
     const res = await send(h, root.token);
     expect(res.status).toBe(202);
     expect(res.body).toEqual({ ...before, sending: true, queued: 3 });
 
     const sent = welcomes(h);
     expect(sent.map((m) => m.to).sort()).toEqual([ADMIN, ada.email, bob.email].sort());
+    expect(sent.map((m) => m.to)).not.toContain(cy.email);
     const toAda = sent.find((m) => m.to === ada.email)!;
     expect(toAda).toMatchObject({ accountId: ada.account.id, subject: 'Welcome to n-dexed cloud' });
     expect(toAda.text).toContain(`you sign in with ${ada.email}`);
     expect(toAda.text).toContain(LINKS.faqUrl);
     expect(toAda.text).toContain(LINKS.messagesUrl);
 
-    expect(await status(h, root.token)).toMatchObject({ confirmed: 3, welcomed: 3, waiting: 0, sending: false });
+    expect(await status(h, root.token)).toMatchObject({ confirmed: 4, welcomed: 4, waiting: 0, sending: false });
     const log = await h.call('GET', '/v1/admin/emails', { token: root.token });
     const recorded = log.body.data.filter((e: { kind: string }) => e.kind === 'welcome');
-    expect(recorded.map((e: { to: string }) => e.to).sort()).toEqual([ADMIN, ada.email, bob.email].sort());
+    // Each account's, on confirming or sent from here.
+    expect(recorded.map((e: { to: string }) => e.to).sort()).toEqual([ADMIN, ADMIN, ada.email, ada.email, bob.email, bob.email, cy.email].sort());
     expect(recorded.every((e: { status: string }) => e.status === 'sent')).toBe(true);
     const item = await h.dynamo.db.doc.send(new GetCommand({ TableName: h.dynamo.db.table, Key: key.account(ada.account.id) }));
     expect(item.Item?.welcomedAt).toEqual(expect.any(String));
   });
 
-  it('never sends an account a second one: sending it again reaches only the accounts confirmed since', async () => {
+  it('never sends an account a second one', async () => {
     const h = await fresh();
-    const root = await h.signup(ADMIN);
-    await h.signup(unique('ada'));
+    const root = await legacy(h, ADMIN);
+    await legacy(h, unique('ada'));
+    forget(h);
     await send(h, root.token);
     expect(welcomes(h)).toHaveLength(2);
 
     const again = await send(h, root.token);
     expect(again.body).toMatchObject({ waiting: 0, queued: 0 });
     expect(welcomes(h)).toHaveLength(2);
-
-    const cy = await h.signup(unique('cy'));
-    const later = await send(h, root.token);
-    expect(later.body).toMatchObject({ confirmed: 3, welcomed: 2, waiting: 1, queued: 1 });
-    expect(welcomes(h).map((m) => m.to)).toHaveLength(3);
-    expect(welcomes(h)[2]!.to).toBe(cy.email);
   });
 
   it('sends each account one, even when two tasks of the service send it at once', async () => {
     const h = await fresh();
     const other = await startHarness({ adminEmails: [ADMIN] }, { dynamo: h.dynamo, config: h.config });
     harnesses.push(other);
-    const root = await h.signup(ADMIN);
-    const others = await Promise.all(['ada', 'bob', 'cy', 'dee'].map((n) => h.signup(unique(n))));
+    const root = await legacy(h, ADMIN);
+    const others: Awaited<ReturnType<typeof legacy>>[] = [];
+    for (const n of ['ada', 'bob', 'cy', 'dee']) others.push(await legacy(h, unique(n)));
+    forget(h);
 
     const [a, b] = await Promise.all([
       h.call('POST', '/v1/admin/welcome-email/send', { token: root.token }),
@@ -133,8 +220,9 @@ describe('sending it', () => {
 
   it('gives an account back when its email fails, so that the next send tries it again', async () => {
     const h = await fresh();
-    const root = await h.signup(ADMIN);
-    await h.signup(unique('ada'));
+    const root = await legacy(h, ADMIN);
+    await legacy(h, unique('ada'));
+    forget(h);
     h.mailer.failing = true;
     expect((await send(h, root.token)).body.queued).toBe(2);
     expect(welcomes(h)).toHaveLength(0);
@@ -150,9 +238,10 @@ describe('sending it', () => {
 
   it('stops before its next email when the service shuts down, and leaves the rest waiting', async () => {
     const h = await fresh();
-    await h.signup(ADMIN);
-    await h.signup(unique('ada'));
-    await h.signup(unique('bob'));
+    await legacy(h, ADMIN);
+    await legacy(h, unique('ada'));
+    await legacy(h, unique('bob'));
+    forget(h);
     const started = await h.services.welcome.start();
     expect(started.queued).toBe(3);
     // The first email is on its way.
@@ -166,7 +255,7 @@ describe('sending it', () => {
   it('claims an account only while it has that address, confirmed, and only once', async () => {
     const h = await fresh();
     const accounts = h.services.accounts;
-    const ada = await h.signup(unique('ada'));
+    const ada = await legacy(h, unique('ada'));
     const eve = await h.signup(unique('eve'), undefined, { verify: false });
     expect(await accounts.claimWelcome(ada.account.id, unique('other'))).toBeNull();
     expect(await accounts.claimWelcome(eve.account.id, eve.email)).toBeNull();
@@ -185,7 +274,8 @@ describe('sending it', () => {
 describe('sending yourself one', () => {
   it('emails your own address, without counting it as your welcome', async () => {
     const h = await fresh();
-    const root = await h.signup(ADMIN);
+    const root = await legacy(h, ADMIN);
+    forget(h);
     const res = await h.call('POST', '/v1/admin/welcome-email/test', { token: root.token });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ object: 'welcome_email_test', to: ADMIN });
@@ -204,9 +294,10 @@ describe('sending yourself one', () => {
 describe('access', () => {
   it('is for the administrators only, signed in with a session', async () => {
     const h = await fresh();
-    const root = await h.signup(ADMIN);
-    const ada = await h.signup(unique('ada'));
+    const root = await legacy(h, ADMIN);
+    const ada = await legacy(h, unique('ada'));
     const apiKey = (await h.call('POST', '/v1/account/api-keys', { token: root.token, body: { name: 'cli' } })).body.key as string;
+    forget(h);
     for (const [method, path] of [
       ['GET', '/v1/admin/welcome-email'],
       ['POST', '/v1/admin/welcome-email/test'],

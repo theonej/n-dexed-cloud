@@ -723,7 +723,7 @@ ${EMAIL_PERIODS.map((d) => `<option value="${d}"${d === 30 ? ' selected' : ''}>L
 </div>
 <section class="card" aria-labelledby="welcome-title">
 <div class="card-head"><h2 id="welcome-title">Welcome email</h2><p class="hint" id="welcome-counts"></p></div>
-<p>“${esc(WELCOME_SUBJECT)}” goes once to each account with a confirmed address. It shows their address, and links to the <a href="/#faq">FAQ</a> and to their <a href="/messages">Messages</a> page. Sending it again later reaches only the accounts confirmed since. It ends with a link to unsubscribe, and mail programs show their own Unsubscribe button for it; an account that unsubscribed is not sent it.</p>
+<p>“${esc(WELCOME_SUBJECT)}” goes once to each account with a confirmed address. It shows their address, and links to the <a href="/#faq">FAQ</a> and to their <a href="/messages">Messages</a> page. New accounts get it as soon as they confirm their address; sending it here reaches the confirmed accounts that haven't had it: those confirmed before it was sent automatically, and any whose email failed. It ends with a link to unsubscribe, and mail programs show their own Unsubscribe button for it; an account that unsubscribed is not sent it.</p>
 <div class="actions"><button type="button" id="welcome-send" class="primary" hidden></button><button type="button" id="welcome-test" class="secondary">Email it to me</button></div>
 <p class="hint" id="welcome-status" role="status" tabindex="-1"></p>
 </section>

@@ -89,26 +89,30 @@ describe('the welcome email', () => {
     expect(without!.Headers).toBeUndefined();
   });
 
-  it('is not sent to an account that unsubscribed, which is counted', async () => {
+  it('is not sent to an account that unsubscribed, on confirming or from the Emails page, which counts it', async () => {
     const h = await fresh();
-    const root = await h.signup(ADMIN);
-    const ada = await h.signup(unique('ada'));
-    const bob = await h.signup(unique('bob'));
+    const root = await h.signup(ADMIN); // welcomed on confirming
+    const ada = await h.signup(unique('ada'), undefined, { verify: false });
     const link = welcomeFor(h, ada.account, ada.email).unsubscribeUrl!.replace(/^https?:\/\/[^/]+/, h.base);
     expect((await oneClick(link)).status).toBe(200);
 
-    const counts = (await h.call('GET', '/v1/admin/welcome-email', { token: root.token })).body;
-    expect(counts).toMatchObject({ confirmed: 3, welcomed: 0, waiting: 2, unsubscribed: 1 });
-    expect((await h.call('POST', '/v1/admin/welcome-email/send', { token: root.token })).body.queued).toBe(2);
+    const verify = await h.call('POST', '/v1/auth/verify-email', { body: { token: await h.linkToken(ada.email, 'verify-email') } });
+    expect(verify.status).toBe(200);
     await h.services.outbox.idle();
-    const sent = h.mailer.sent.filter((m) => m.kind === 'welcome').map((m) => m.to);
-    expect(sent.sort()).toEqual([ADMIN, bob.email].sort());
+    const welcomedAda = () => h.mailer.sent.filter((m) => m.kind === 'welcome' && m.to === ada.email);
+    expect(welcomedAda()).toHaveLength(0);
+    const counts = (await h.call('GET', '/v1/admin/welcome-email', { token: root.token })).body;
+    expect(counts).toMatchObject({ confirmed: 2, welcomed: 1, waiting: 0, unsubscribed: 1 });
+    expect((await h.call('POST', '/v1/admin/welcome-email/send', { token: root.token })).body.queued).toBe(0);
     expect(await h.services.accounts.claimWelcome(ada.account.id, ada.email)).toBeNull();
 
-    // Subscribed again, it is waiting again.
+    // Subscribed again, it is waiting again, and the Emails page reaches it.
     const token = new URL(link).searchParams.get('token');
     expect((await h.call('POST', '/v1/email/resubscribe', { body: { token } })).status).toBe(200);
     expect((await h.call('GET', '/v1/admin/welcome-email', { token: root.token })).body).toMatchObject({ waiting: 1, unsubscribed: 0 });
+    expect((await h.call('POST', '/v1/admin/welcome-email/send', { token: root.token })).body.queued).toBe(1);
+    await h.services.outbox.idle();
+    expect(welcomedAda()).toHaveLength(1);
   });
 });
 
