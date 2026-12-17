@@ -314,7 +314,7 @@ The workflow stores no AWS keys. Its deploy job swaps a GitHub OIDC token for an
 | `SITE_DOMAIN_NAME`, `HOSTED_ZONE_NAME`, `CERTIFICATE_ARN`, `PUBLIC_URL`, `SES_REGION`, `SES_CONFIGURATION_SET`, `REPORT_EMAIL_TO`, `REPORT_HOUR_UTC`, `BINARIES_BUCKET`, `BINARIES_REGION`, `PAYMENTS_SECRET_NAME`, `BTCPAY_URL`, `BTCPAY_STORE_ID`, `PAYOUTS_ENABLED`, `PAYOUT_DAY`, `PAYOUT_MINIMUM_USD`, `PAYOUT_HOLD_DAYS`, `NAT_GATEWAYS`, `MIN_TASKS`, `MAX_TASKS`, `STACK_PREFIX` | optional | As the context options above. |
 | `ADMIN_EMAILS` (a secret, not a variable) | optional | As the `adminEmails` context. Set it as an environment secret of `production`: run logs show variables' values, and a public repository's logs are public, while secrets are masked. |
 | `SALES_EMAIL_TO` (a secret, not a variable) | optional | As the `salesEmailTo` context, and kept out of the logs for the same reason. |
-| `DEPLOY_RUNNER` | `ubuntu-24.04` | Runner for the deploy job. An x64 runner builds the arm64 image under emulation, which is slower; `ubuntu-24.04-arm` builds natively, if the repository can use it. |
+| `DEPLOY_RUNNER` (a repository variable) | `ubuntu-24.04-arm` | Runner for the deploy job. Set it under **Settings → Secrets and variables → Actions → Variables**, not on the environment: a variable set on the environment doesn't reach the job's choice of runner. The default builds the arm64 image natively. An x64 runner, such as `ubuntu-24.04`, builds it under emulation, which is slower and can crash with `qemu: uncaught target signal 4`. |
 
 If a required variable is missing, the deploy stops with an error that names it. Actions are pinned to commit SHAs, with the version in a comment beside each.
 

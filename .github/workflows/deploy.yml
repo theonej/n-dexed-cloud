@@ -27,10 +27,12 @@ jobs:
   deploy:
     name: Deploy
     needs: checks
-    # The image is for arm64 (Graviton). An x64 runner builds it under
-    # emulation; set DEPLOY_RUNNER to an arm64 runner, such as
-    # ubuntu-24.04-arm, to build it natively and faster.
-    runs-on: ${{ vars.DEPLOY_RUNNER || 'ubuntu-24.04' }}
+    # The image is for arm64 (Graviton), so it is built on an arm64 runner.
+    # An x64 runner would build it under emulation, which is slow and can
+    # crash partway ("qemu: uncaught target signal 4"). DEPLOY_RUNNER picks
+    # another runner, and must be a repository variable: variables set on
+    # the production environment don't reach runs-on.
+    runs-on: ${{ vars.DEPLOY_RUNNER || 'ubuntu-24.04-arm' }}
     timeout-minutes: 90
     # The AWS role trusts only jobs in this environment, and the environment
     # should accept only main (see the README).
