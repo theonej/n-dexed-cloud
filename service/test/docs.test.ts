@@ -409,6 +409,22 @@ describe('responses match the documentation', () => {
     check('GET /v1/admin/emails', await call('GET', '/v1/admin/emails', { token })); // not an administrator
     check('GET /v1/admin/emails', await call('GET', '/v1/admin/emails'));
 
+    // the welcome email: counted, sent to yourself, then to every confirmed account
+    const welcome = check('GET /v1/admin/welcome-email', await call('GET', '/v1/admin/welcome-email', { token: admin.token }));
+    expect(welcome.body.waiting).toBeGreaterThan(0);
+    check('GET /v1/admin/welcome-email', await call('GET', '/v1/admin/welcome-email', { token })); // not an administrator
+    check('GET /v1/admin/welcome-email', await call('GET', '/v1/admin/welcome-email'));
+    check('POST /v1/admin/welcome-email/test', await call('POST', '/v1/admin/welcome-email/test', { token: admin.token }));
+    check('POST /v1/admin/welcome-email/test', await call('POST', '/v1/admin/welcome-email/test', { token })); // not an administrator
+    h.mailer.failing = true;
+    check('POST /v1/admin/welcome-email/test', await call('POST', '/v1/admin/welcome-email/test', { token: admin.token }));
+    h.mailer.failing = false;
+    const sending = check('POST /v1/admin/welcome-email/send', await call('POST', '/v1/admin/welcome-email/send', { token: admin.token }));
+    expect(sending.body.queued).toBe(welcome.body.waiting);
+    check('POST /v1/admin/welcome-email/send', await call('POST', '/v1/admin/welcome-email/send', { token })); // not an administrator
+    check('POST /v1/admin/welcome-email/send', await call('POST', '/v1/admin/welcome-email/send'));
+    await h.services.outbox.idle();
+
     // messages: an account writes to the administrators, who answer
     const noConversation = 'conv_00000000000000000000';
     check('GET /v1/conversations', await call('GET', '/v1/conversations', { token }));
@@ -551,6 +567,12 @@ describe('responses match the documentation', () => {
       'GET /v1/admin/emails 400',
       'GET /v1/admin/emails 401',
       'GET /v1/admin/emails 403',
+      'GET /v1/admin/welcome-email 401',
+      'GET /v1/admin/welcome-email 403',
+      'POST /v1/admin/welcome-email/test 403',
+      'POST /v1/admin/welcome-email/test 503',
+      'POST /v1/admin/welcome-email/send 401',
+      'POST /v1/admin/welcome-email/send 403',
       'GET /v1/conversations 401',
       'GET /v1/conversations 403',
       'POST /v1/conversations 400',

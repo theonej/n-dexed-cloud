@@ -178,6 +178,9 @@ const RESPONSE_SCHEMAS = {
   AdminUserList: S.AdminUserList,
   AdminEmail: S.AdminEmail,
   AdminEmailList: S.AdminEmailList,
+  WelcomeEmail: S.WelcomeEmail,
+  WelcomeEmailSend: S.WelcomeEmailSend,
+  WelcomeEmailTest: S.WelcomeEmailTest,
   Conversation: S.Conversation,
   ConversationMessage: S.ConversationMessage,
   ConversationList: S.ConversationList,
@@ -258,7 +261,7 @@ const TAGS = [
     description:
       'For the administrators of this service, whose accounts are named in its settings: the whole network at once, ' +
       'the companies that run [private AI](/private-ai) with the n-dexed router, with their license keys and the machines their routers report, ' +
-      'and the messages accounts send them. ' +
+      'the messages accounts send them, and the welcome email. ' +
       'Needs a session token of such an account; anyone else gets 403. [/admin](/admin), [/customers](/customers) and [/inbox](/inbox) are some of the pages for people.',
   },
   { name: 'Service', description: 'Health and metadata of the control plane itself.' },
@@ -1711,6 +1714,54 @@ export function buildOperations(config: Config): Operation[] {
         '400': invalid,
         '401': unauthenticated,
         '403': error('An API key was sent, or the account is not an administrator of this service (`admin_only`).'),
+      },
+    },
+    {
+      method: 'get',
+      path: '/v1/admin/welcome-email',
+      operationId: 'getWelcomeEmail',
+      tag: 'Admin',
+      summary: 'The welcome email',
+      description:
+        'How many accounts have a confirmed address, and how many of them have had the welcome email, which each gets once: ' +
+        'it shows their address and links to the FAQ and to their messages page. It reads every account, so it is for the [emails page](/emails), not for polling often.',
+      auth: 'session',
+      responses: {
+        '200': { description: 'The counts.', schema: S.WelcomeEmail },
+        '401': unauthenticated,
+        '403': notAdmin,
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/admin/welcome-email/test',
+      operationId: 'testWelcomeEmail',
+      tag: 'Admin',
+      summary: 'Send yourself the welcome email',
+      description: 'Sends the welcome email to your own address, to see it as accounts will. It does not count as your welcome.',
+      auth: 'session',
+      responses: {
+        '200': { description: 'Sent.', schema: S.WelcomeEmailTest },
+        '401': unauthenticated,
+        '403': notAdmin,
+        '503': emailUnavailable,
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/admin/welcome-email/send',
+      operationId: 'sendWelcomeEmail',
+      tag: 'Admin',
+      summary: 'Send the welcome email',
+      description:
+        'Starts sending the welcome email to every account with a confirmed address that has not had it, one at a time in the background, and answers at once. ' +
+        "No account gets it twice, even when this is called again while it runs. An email that fails is tried again the next time. Calling it later reaches only the accounts confirmed since. " +
+        'Each email shows on [the list of emails sent](#listEmails) as it goes out.',
+      auth: 'session',
+      responses: {
+        '202': { description: 'Started, or nothing to send (`queued` 0).', schema: S.WelcomeEmailSend },
+        '401': unauthenticated,
+        '403': notAdmin,
       },
     },
 

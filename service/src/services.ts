@@ -19,6 +19,7 @@ import { StatsRepo } from './db/stats.js';
 import { TokenRepo } from './db/tokens.js';
 import { UsageRepo } from './db/usage.js';
 import { type Mailer, Outbox } from './email/mailer.js';
+import { WelcomeEmails } from './email/welcome.js';
 import { HealthChecker } from './health/checker.js';
 import { MachineService } from './machines/service.js';
 import { NetworkModels } from './network/models.js';
@@ -79,12 +80,16 @@ export interface Services {
   emails: EmailLogRepo;
   /** Conversations between accounts and the administrators. */
   conversations: ConversationRepo;
+  /** The welcome email, which the administrators send once to each confirmed account. */
+  welcome: WelcomeEmails;
   /** Absolute links for emails, built from config.publicUrl. */
   links: {
     verifyEmail(token: string): string;
     resetPassword(token?: string): string;
-    /** A conversation on the account's Messages page. */
-    messages(conversationId: string): string;
+    /** The FAQ on the home page. */
+    faq(): string;
+    /** A conversation on the account's Messages page, or the page itself. */
+    messages(conversationId?: string): string;
     /** A conversation on the administrators' page. */
     inbox(conversationId: string): string;
   };
@@ -159,7 +164,8 @@ export function createServices(
   const links = {
     verifyEmail: (token: string) => `${publicUrl}/verify-email#${token}`,
     resetPassword: (token?: string) => `${publicUrl}/reset-password${token ? `#${token}` : ''}`,
-    messages: (conversationId: string) => `${publicUrl}/messages?id=${conversationId}`,
+    faq: () => `${publicUrl}/#faq`,
+    messages: (conversationId?: string) => `${publicUrl}/messages${conversationId ? `?id=${conversationId}` : ''}`,
     inbox: (conversationId: string) => `${publicUrl}/inbox?id=${conversationId}`,
   };
   const billing = new BillingService(
@@ -195,6 +201,8 @@ export function createServices(
   const networkModels = new NetworkModels(machines, usage, config.networkStatsCacheSeconds * 1000, log);
   const stats = new StatsRepo(db);
   const traffic = new TrafficCounter(stats, log);
+  const state = { draining: false };
+  const welcome = new WelcomeEmails(accounts, outbox, { faq: links.faq(), messages: links.messages() }, log, { stopping: () => state.draining });
   const report = new DailyReport(stats, outbox, { to: config.reportEmailTo, hourUtc: config.reportHourUtc, siteUrl: publicUrl }, log);
   const limits = {
     signup: new RateLimiter(config.signupsPerHourPerIp, 60 * 60_000),
@@ -229,6 +237,7 @@ export function createServices(
     outbox,
     emails,
     conversations: new ConversationRepo(db),
+    welcome,
     links,
     sessions,
     authn,
@@ -249,7 +258,7 @@ export function createServices(
       required: config.requireFormTokens,
     }),
     limits,
-    state: { draining: false },
+    state,
     log,
     async authenticate(req, allowApiKey) {
       const p = await authn.authenticate(req, { allowApiKey });

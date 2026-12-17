@@ -5,7 +5,9 @@
 //
 // Machine endpoints on this computer and plain http:// are allowed, so a
 // local "n-dexed serve" can be registered. Emails (verification, password
-// reset) are printed here instead of sent, so their links can be opened.
+// reset, welcome) are printed here instead of sent, so their links can be
+// opened, and kept for /dev/emails, which shows each as its recipient would
+// see it (scripts/devEmails.ts).
 // Downloads are off unless BINARIES_BUCKET names the bucket of n-dexed
 // binaries; they then use this computer's AWS credentials to list it.
 
@@ -14,8 +16,8 @@ import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { LocalCipher } from '../src/crypto/cipher.js';
 import { ReleaseStore, S3ReleaseSource } from '../src/releases/store.js';
-import type { Mailer } from '../src/email/mailer.js';
 import { startLocalDynamo } from '../test/support/dynamo.js';
+import { DevMailbox, devEmailRoutes } from './devEmails.js';
 
 const dynamo = await startLocalDynamo('ndexed-dev');
 const config = loadConfig({
@@ -28,11 +30,7 @@ const config = loadConfig({
   PUBLIC_URL: `http://127.0.0.1:${process.env.PORT ?? 8080}`,
   ...process.env,
 });
-const mailer: Mailer = {
-  async send(email) {
-    console.log(`\n──── email to ${email.to}: ${email.subject}\n${email.text}\n────\n`);
-  },
-};
+const mailer = new DevMailbox(config.publicUrl!);
 const { app, services } = buildApp({
   config,
   db: dynamo.db,
@@ -46,12 +44,14 @@ const { app, services } = buildApp({
     : null,
   logger: { level: config.logLevel, transport: undefined },
 });
+devEmailRoutes(app, mailer, (to) => services.welcome.email({ accountId: 'acct_preview', email: to }));
 await app.listen({ port: config.port, host: config.host });
 if (config.healthCheckEnabled) services.health.start();
 services.traffic.start();
 services.report.start();
 console.log(`API documentation: ${config.publicUrl}/docs`);
 console.log(`Sign up: ${config.publicUrl}/signup   Log in: ${config.publicUrl}/login`);
+console.log(`Emails, instead of sending them: ${config.publicUrl}/dev/emails   The welcome email: ${config.publicUrl}/dev/emails/welcome`);
 console.log(
   config.binariesBucket
     ? `Downloads: ${config.publicUrl}/downloads, from s3://${config.binariesBucket}`

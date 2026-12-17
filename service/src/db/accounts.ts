@@ -28,6 +28,11 @@ export interface Account {
    * carries GSI1 keys under PAYEES, so the monthly payout run finds it.
    */
   stripeAccountId?: string | undefined;
+  /**
+   * When the welcome email was sent to it (email/welcome.ts), which happens
+   * once. Set just before the email goes out, and removed if it fails.
+   */
+  welcomedAt?: string | undefined;
   createdAt: string;
   updatedAt: string;
 }
@@ -36,7 +41,7 @@ export interface Account {
 export type AccountSummary = Omit<Account, 'passwordHash' | 'sessionVersion'>;
 
 /** The attributes of an account item that AccountSummary holds. */
-const SUMMARY_ATTRIBUTES = ['accountId', 'email', 'name', 'emailVerifiedAt', 'pendingEmail', 'balanceMicros', 'stripeAccountId', 'createdAt', 'updatedAt'];
+const SUMMARY_ATTRIBUTES = ['accountId', 'email', 'name', 'emailVerifiedAt', 'pendingEmail', 'balanceMicros', 'stripeAccountId', 'welcomedAt', 'createdAt', 'updatedAt'];
 
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
@@ -219,6 +224,50 @@ export class AccountRepo {
     }
   }
 
+  /**
+   * Claims the account's welcome email, which it gets once: sets welcomedAt
+   * if it has none, and the account still has `email`, confirmed. Returns the
+   * time it set, or null when the account is gone, has another address, is
+   * not confirmed or was welcomed already. Only the caller that gets a time
+   * sends the email, so it is never sent twice.
+   */
+  async claimWelcome(accountId: string, email: string): Promise<string | null> {
+    const now = nowIso();
+    try {
+      await this.db.doc.send(
+        new UpdateCommand({
+          TableName: this.db.table,
+          Key: key.account(accountId),
+          UpdateExpression: 'SET welcomedAt = :now',
+          ConditionExpression: 'email = :email AND attribute_exists(emailVerifiedAt) AND attribute_not_exists(welcomedAt)',
+          ExpressionAttributeValues: { ':email': normalizeEmail(email), ':now': now },
+        }),
+      );
+      return now;
+    } catch (err) {
+      if (isConditionFailed(err)) return null;
+      throw err;
+    }
+  }
+
+  /** Gives back a claim on the welcome email whose sending failed, so that it is tried again. */
+  async releaseWelcome(accountId: string, claimedAt: string): Promise<void> {
+    try {
+      await this.db.doc.send(
+        new UpdateCommand({
+          TableName: this.db.table,
+          Key: key.account(accountId),
+          UpdateExpression: 'REMOVE welcomedAt',
+          ConditionExpression: 'welcomedAt = :at',
+          ExpressionAttributeValues: { ':at': claimedAt },
+        }),
+      );
+    } catch (err) {
+      // Gone, or claimed again since: nothing to give back.
+      if (!isConditionFailed(err)) throw err;
+    }
+  }
+
   /** Records an address to move to once it is confirmed, or clears it (null). */
   async setPendingEmail(accountId: string, email: string | null): Promise<Account> {
     const set = email !== null;
@@ -340,6 +389,7 @@ function toAccount(item: Record<string, unknown>): Account {
     pendingEmail: item.pendingEmail as string | undefined,
     balanceMicros: (item.balanceMicros as number | undefined) ?? 0,
     stripeAccountId: item.stripeAccountId as string | undefined,
+    welcomedAt: item.welcomedAt as string | undefined,
     createdAt: item.createdAt as string,
     updatedAt: item.updatedAt as string,
   };
