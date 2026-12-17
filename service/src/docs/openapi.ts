@@ -160,6 +160,8 @@ const RESPONSE_SCHEMAS = {
   PayoutLink: S.PayoutLink,
   AdminMachine: S.AdminMachine,
   AdminMachineList: S.AdminMachineList,
+  AdminUser: S.AdminUser,
+  AdminUserList: S.AdminUserList,
 } satisfies Record<string, z.ZodType>;
 
 // ---- operations ----
@@ -1535,6 +1537,22 @@ export function buildOperations(config: Config): Operation[] {
       responses: {
         '200': { description: 'The machines.', schema: S.AdminMachineList },
         '400': invalid,
+        '401': unauthenticated,
+        '403': error('An API key was sent, or the account is not an administrator of this service (`admin_only`).'),
+      },
+    },
+    {
+      method: 'get',
+      path: '/v1/admin/users',
+      operationId: 'listUsers',
+      tag: 'Admin',
+      summary: 'Every account',
+      description:
+        'Every account that has signed up, newest first, with how many machines it has and its credit. ' +
+        'For the [users page](/users). It reads the whole table, so it is not for polling.',
+      auth: 'session',
+      responses: {
+        '200': { description: 'The accounts.', schema: S.AdminUserList },
         '401': unauthenticated,
         '403': error('An API key was sent, or the account is not an administrator of this service (`admin_only`).'),
       },

@@ -398,6 +398,10 @@ describe('responses match the documentation', () => {
     check('GET /v1/admin/machines', await call('GET', '/v1/admin/machines?includeRemoved=yes', { token: admin.token }));
     check('GET /v1/admin/machines', await call('GET', '/v1/admin/machines', { token })); // not an administrator
     check('GET /v1/admin/machines', await call('GET', '/v1/admin/machines'));
+    const everyone = check('GET /v1/admin/users', await call('GET', '/v1/admin/users', { token: admin.token }));
+    expect(everyone.body.data.map((u: { email: string }) => u.email)).toContain(ADMIN);
+    check('GET /v1/admin/users', await call('GET', '/v1/admin/users', { token })); // not an administrator
+    check('GET /v1/admin/users', await call('GET', '/v1/admin/users'));
 
     // private AI: an admin adds a customer, whose router reports its machines and downloads with the license key
     check('GET /v1/admin/customers', await call('GET', '/v1/admin/customers', { token })); // 403: not an admin
@@ -508,6 +512,8 @@ describe('responses match the documentation', () => {
       'GET /v1/admin/machines 400',
       'GET /v1/admin/machines 401',
       'GET /v1/admin/machines 403',
+      'GET /v1/admin/users 401',
+      'GET /v1/admin/users 403',
       'GET /v1/admin/customers 403',
       'POST /v1/admin/customers 400',
       'GET /v1/admin/customers/{id} 404',

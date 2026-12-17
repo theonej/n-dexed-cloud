@@ -1,11 +1,12 @@
-// The admin endpoint: every machine of every account, with its owner, for the
-// administrators named in ADMIN_EMAILS and nobody else.
+// The admin endpoints: every machine of every account, with its owner, and
+// every account, for the administrators named in ADMIN_EMAILS and nobody else.
 
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { DeleteCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { loadConfig } from '../src/config.js';
 import { key } from '../src/db/table.js';
+import { PAGE_SCRIPTS } from '../src/web/account/scripts.js';
 import { FakeNode } from './support/fakeNode.js';
 import { type Harness, startHarness } from './support/harness.js';
 
@@ -130,6 +131,80 @@ describe('the list', () => {
     await h.dynamo.db.doc.send(new DeleteCommand({ TableName: h.dynamo.db.table, Key: key.account(u.account.id) }));
     const found = (await list(root)).body.data.find((x: { id: string }) => x.id === m.id);
     expect(found.owner).toEqual({ id: u.account.id, email: null, name: null });
+  });
+});
+
+describe('every account', () => {
+  const users = (token?: string) => h.call('GET', '/v1/admin/users', token ? { token } : {});
+  const credit = (accountId: string, micros: number) =>
+    h.dynamo.db.doc.send(
+      new UpdateCommand({ TableName: h.dynamo.db.table, Key: key.account(accountId), UpdateExpression: 'ADD balanceMicros :c', ExpressionAttributeValues: { ':c': micros } }),
+    );
+
+  it('lists every account, newest first, with its machines, credit and status, and never a password', async () => {
+    const ada = await h.signup(`ada-${randomBytes(3).toString('hex')}@example.com`);
+    await h.call('PATCH', '/v1/account', { token: ada.token, body: { name: 'Ada' } });
+    await h.registerMachine(ada.token, node);
+    await h.registerMachine(ada.token, node);
+    const gone = await h.registerMachine(ada.token, node);
+    expect((await h.call('DELETE', `/v1/machines/${gone.id}`, { token: ada.token })).status).toBeLessThan(300);
+    await credit(ada.account.id, 2_500_000);
+    await h.services.accounts.setStripeAccount(ada.account.id, 'acct_1PayoutsTest');
+    await h.services.accounts.setPendingEmail(ada.account.id, 'ada.new@example.com');
+    const ben = await h.signup(`ben-${randomBytes(3).toString('hex')}@example.com`, undefined, { verify: false });
+
+    const res = await users(root);
+    expect(res.status).toBe(200);
+    expect(res.body.object).toBe('list');
+    const ids = res.body.data.map((u: { id: string }) => u.id);
+    // Newest first.
+    expect(ids.indexOf(ben.account.id)).toBeLessThan(ids.indexOf(ada.account.id));
+    const created = res.body.data.map((u: { createdAt: string }) => u.createdAt);
+    expect(created).toEqual([...created].sort().reverse());
+
+    const owned = (await h.call('GET', '/v1/machines', { token: ada.token })).body.data as { status: string }[];
+    expect(res.body.data.find((u: { id: string }) => u.id === ada.account.id)).toEqual({
+      id: ada.account.id,
+      object: 'user',
+      email: ada.email,
+      name: 'Ada',
+      emailVerifiedAt: expect.any(String),
+      pendingEmail: 'ada.new@example.com',
+      admin: false,
+      balanceMicros: 2_500_000,
+      payoutAccount: true,
+      // The removed one isn't counted.
+      machines: 2,
+      onlineMachines: owned.filter((m) => m.status === 'online').length,
+      createdAt: expect.any(String),
+    });
+    expect(res.body.data.find((u: { id: string }) => u.id === ben.account.id)).toMatchObject({
+      email: ben.email,
+      emailVerifiedAt: null,
+      pendingEmail: null,
+      admin: false,
+      balanceMicros: 0,
+      payoutAccount: false,
+      machines: 0,
+      onlineMachines: 0,
+    });
+    expect(res.body.data.find((u: { email: string }) => u.email === ADMIN)).toMatchObject({ admin: true });
+    // Nothing that signs in or pays out leaves the server.
+    expect(JSON.stringify(res.body)).not.toMatch(/passwordHash|sessionVersion|stripeAccountId|acct_1PayoutsTest|scrypt/);
+    // The page asks for it.
+    expect(PAGE_SCRIPTS.users).toContain('api("GET", "/v1/admin/users", undefined, token)');
+  });
+
+  it('is for administrators only', async () => {
+    const someone = await h.signup();
+    const refused = await users(someone.token);
+    expect(refused.status).toBe(403);
+    expect(refused.body.error.code).toBe('admin_only');
+    expect((await users(undefined)).status).toBe(401);
+    const apiKey = (await h.call('POST', '/v1/account/api-keys', { token: root, body: { name: 'k' } })).body.key as string;
+    const withKey = await users(apiKey);
+    expect(withKey.status).toBe(403);
+    expect(withKey.body.error.code).not.toBe('admin_only');
   });
 });
 

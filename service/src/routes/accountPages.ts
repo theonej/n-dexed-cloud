@@ -1,7 +1,7 @@
 // The account pages, for people (web/account/pages.ts): /signup, /login,
 // /account, /chat, /machines, /playground, /api-keys, /earnings, /billing, /admin,
-// /verify-email and /reset-password, with their stylesheet and scripts, built
-// once at startup.
+// /users, /customers, /verify-email and /reset-password, with their stylesheet
+// and scripts, built once at startup.
 
 import type { FastifyInstance } from 'fastify';
 import type { Config } from '../config.js';

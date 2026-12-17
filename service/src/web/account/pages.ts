@@ -10,6 +10,7 @@
 //   /earnings        what each machine earned, month by month, and payouts: set them up, see them
 //   /billing         prepaid credit for requests to the network: add some, see payments and spending
 //   /admin           for the administrators: every machine enrolled in the network, whoever owns it
+//   /users           for the administrators: every account that has signed up
 //   /customers       for the administrators: private AI customers, their license keys and machines
 //   /verify-email    opened from the emailed link: confirms the address
 //   /reset-password  ask for a reset link; opened from that link: choose a new password
@@ -35,7 +36,7 @@ import { FAVICON, MARK, esc } from '../shared.js';
 import { ICONS, icon } from '../site/page.js';
 
 export const PAGES = [
-  'signup', 'login', 'account', 'chat', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'customers', 'verify-email', 'reset-password',
+  'signup', 'login', 'account', 'chat', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'users', 'customers', 'verify-email', 'reset-password',
 ] as const;
 export type PageName = (typeof PAGES)[number];
 
@@ -51,14 +52,14 @@ const SIGNED_IN: Partial<Record<PageName, string>> = {
   admin: 'Admin',
 };
 /** Pages with no tab of their own: their bar marks the tab they belong under. */
-const TAB_OF: Partial<Record<PageName, PageName>> = { customers: 'admin' };
+const TAB_OF: Partial<Record<PageName, PageName>> = { users: 'admin', customers: 'admin' };
 /**
  * Tabs shown only to the administrators, whom the scripts recognize; the
  * server refuses everyone else whatever the page shows.
  */
 const ADMIN_ONLY: readonly PageName[] = ['admin'];
 /** The pages that need more than one narrow column, for their tables and lists. */
-const WIDE: readonly PageName[] = ['machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'customers'];
+const WIDE: readonly PageName[] = ['machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'users', 'customers'];
 /** Pages of one column of reading, wider than a form and narrower than a table. */
 const MEDIUM: readonly PageName[] = ['chat'];
 
@@ -83,6 +84,7 @@ const TITLES: Record<PageName, string> = {
   earnings: 'Earnings',
   billing: 'Billing',
   admin: 'Admin',
+  users: 'Users',
   customers: 'Private AI customers',
   'verify-email': 'Verify your email',
   'reset-password': 'Reset your password',
@@ -568,7 +570,7 @@ ${TIERS.map((t) => `<tr><th scope="row"><code>${t.id}</code></th><td class="opt"
 </section>
 <section id="main" hidden>
 <div class="page-head"><h1 id="title" tabindex="-1">Every machine</h1><div class="refresh"><span class="hint" id="updated"></span><button type="button" id="refresh" class="secondary">Refresh</button></div></div>
-<p class="lead">The machines enrolled in the network, from every account. Only their owners can change them, on their own Machines page. The companies that run private AI on their own networks are on the <a href="/customers">Customers</a> page.</p>
+<p class="lead">The machines enrolled in the network, from every account. Only their owners can change them, on their own Machines page. Every account that has signed up is on the <a href="/users">Users</a> page, and the companies that run private AI on their own networks are on the <a href="/customers">Customers</a> page.</p>
 <div class="tiles four">
 <div class="tile"><p class="tile-label">Machines</p><p class="tile-value" id="t-machines"></p><p class="tile-sub" id="t-accounts"></p></div>
 <div class="tile"><p class="tile-label">Online</p><p class="tile-value" id="t-online"></p><p class="tile-sub" id="t-busy"></p></div>
@@ -610,6 +612,53 @@ ${TIERS.map((t) => `<tr><th scope="row"><code>${t.id}</code></th><td class="opt"
 <p class="foot">Removed machines keep their history, and are listed under Removed. The figures come from the API's <a href="/docs#listAllMachines">admin endpoint</a>, which reads the whole network, so this page loads it only when opened and on Refresh.</p>
 </section>`,
 
+  users: () => `<p class="lead" id="loading">Loading every account…</p>
+<p class="alert" id="load-error" role="alert"></p>
+<section id="denied" hidden>
+<h1>Users</h1>
+<p class="lead">This page is for the administrators of n-dexed cloud. Your own account is on the <a href="/account">Account</a> page.</p>
+</section>
+<section id="main" hidden>
+<div class="page-head"><h1 id="title" tabindex="-1">Users</h1><div class="refresh"><span class="hint" id="updated"></span><button type="button" id="refresh" class="secondary">Refresh</button></div></div>
+<p class="lead">Every account that has signed up to n-dexed cloud, newest first. The machines on the network are on the <a href="/admin">Admin</a> page, and the companies that run private AI on the <a href="/customers">Customers</a> page.</p>
+<div class="tiles four">
+<div class="tile"><p class="tile-label">Accounts</p><p class="tile-value" id="t-users"></p><p class="tile-sub" id="t-verified"></p></div>
+<div class="tile"><p class="tile-label">New in 7 days</p><p class="tile-value" id="t-week"></p><p class="tile-sub" id="t-month"></p></div>
+<div class="tile"><p class="tile-label">With machines</p><p class="tile-value" id="t-owners"></p><p class="tile-sub" id="t-online"></p></div>
+<div class="tile"><p class="tile-label">With credit</p><p class="tile-value" id="t-credit"></p><p class="tile-sub" id="t-credit-total"></p></div>
+</div>
+<section class="card" aria-labelledby="list-title">
+<div class="card-head"><h2 id="list-title">Accounts</h2><p class="hint" id="shown" aria-live="polite"></p></div>
+<div class="filters" role="search" aria-label="Accounts">
+<div class="field grow"><label for="search">Search</label><input type="search" id="search" spellcheck="false" autocomplete="off" placeholder="Email, name or id"></div>
+<div class="field"><label for="filter">Show</label><select id="filter">
+<option value="">All</option>
+<option value="verified">Verified</option>
+<option value="unverified">Not verified</option>
+<option value="machines">With machines</option>
+<option value="credit">With credit</option>
+<option value="payouts">Payouts started</option>
+<option value="admins">Administrators</option>
+</select></div>
+</div>
+<div class="table-wrap">
+<table class="fleet">
+<thead><tr>
+<th scope="col" data-sort="email"><button type="button" class="sort">Account</button></th>
+<th scope="col">Status</th>
+<th scope="col" class="num" data-sort="machines"><button type="button" class="sort">Machines</button></th>
+<th scope="col" class="num" data-sort="credit"><button type="button" class="sort">Credit</button></th>
+<th scope="col" data-sort="joined" aria-sort="descending"><button type="button" class="sort">Signed up</button></th>
+</tr></thead>
+<tbody id="rows"></tbody>
+</table>
+</div>
+<p class="empty" id="none" hidden></p>
+<span class="sr" id="list-status" role="status"></span>
+</section>
+<p class="foot">The list comes from the API's <a href="/docs#listUsers">admin endpoint</a>, which reads every account, so this page loads it only when opened and on Refresh.</p>
+</section>`,
+
   'verify-email': () => `<h1 id="title" tabindex="-1">Verifying your email…</h1>
 <p class="lead" id="message"></p>
 <div class="actions" id="next" hidden>
@@ -625,7 +674,7 @@ ${TIERS.map((t) => `<tr><th scope="row"><code>${t.id}</code></th><td class="opt"
 </section>
 <section id="main" hidden>
 <h1 id="title" tabindex="-1">Private AI customers</h1>
-<p class="lead">Companies that run the n-dexed router on their own network. Each has a license key, made here, that its routers use to report how many machines are enrolled and to download n-dexed. The machines on the n-dexed network are on the <a href="/admin">Admin</a> page.</p>
+<p class="lead">Companies that run the n-dexed router on their own network. Each has a license key, made here, that its routers use to report how many machines are enrolled and to download n-dexed. The machines on the n-dexed network are on the <a href="/admin">Admin</a> page, and every account that has signed up on the <a href="/users">Users</a> page.</p>
 <div class="tiles">
 <div class="tile"><p class="tile-label">Machines in use</p><p class="tile-value" id="total-machines"></p><p class="tile-sub">Enrolled in the routers below</p></div>
 <div class="tile"><p class="tile-label">Routers</p><p class="tile-value" id="total-routers"></p><p class="tile-sub">That reported in the last 24 hours</p></div>
