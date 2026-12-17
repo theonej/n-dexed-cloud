@@ -301,14 +301,19 @@ export class AccountRepo {
     return items.map(toAccount);
   }
 
-  /** Deletes the account item, its usage rollups, payments, payouts and email claim. */
+  /**
+   * Deletes the account item, its usage rollups, payments, payouts, record of
+   * emails, conversations with the administrators (and their lookup items)
+   * and email claim.
+   */
   async purge(account: Account): Promise<void> {
     const keys = await queryAll<{ PK: string; SK: string }>(this.db, {
       KeyConditionExpression: 'PK = :pk',
       ExpressionAttributeValues: { ':pk': pk.account(account.accountId) },
       ProjectionExpression: 'PK, SK',
     });
-    await batchDelete(this.db, keys);
+    const lookups = keys.filter((k) => k.SK.startsWith('CONVO#')).map((k) => key.conversationLookup(k.SK.slice('CONVO#'.length)));
+    await batchDelete(this.db, [...keys, ...lookups]);
     await this.db.doc
       .send(
         new DeleteCommand({

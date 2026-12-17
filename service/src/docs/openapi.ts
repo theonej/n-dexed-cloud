@@ -42,11 +42,13 @@ import {
 import { CREDIT_MAX_USD, CREDIT_MIN_USD, CheckoutInput } from '../billing/service.js';
 import { BTCPAY_INVOICE_MINUTES } from '../billing/btcpay.js';
 import { STRIPE_CHECKOUT_MINUTES } from '../billing/stripe.js';
+import { CONVERSATION_LIST_MAX, CONVERSATION_MAX_MESSAGES } from '../db/conversations.js';
 import { MAX_ROUTERS_PER_CUSTOMER } from '../db/customers.js';
 import { EMAIL_LOG_DAYS } from '../db/emails.js';
 import { AdminEmailsQuery, AdminMachinesQuery, CUSTOMER_DAYS, CreateCustomerInput, NOTES_MAX_LENGTH, UpdateCustomerInput } from '../routes/admin.js';
 import { PaymentsQuery } from '../routes/billing.js';
 import { CONTACTS_PER_HOUR_PER_IP, ContactInput } from '../routes/contact.js';
+import { ConversationMessageInput, StartConversationInput } from '../routes/conversations.js';
 import { DownloadFileQuery, DownloadLinkQuery } from '../routes/downloads.js';
 import { AccountUsageQuery, ReportUsageInput, RequestsQuery, UsageQuery } from '../routes/machines.js';
 import { EarningsQuery, MAX_EARNINGS_MONTHS } from '../routes/earnings.js';
@@ -55,6 +57,7 @@ import { RouterReportInput } from '../routes/routerReports.js';
 import {
   CHECKOUTS_PER_ACCOUNT,
   LOGIN_ATTEMPTS_PER_EMAIL,
+  MESSAGES_PER_ACCOUNT,
   PAYOUT_LINKS_PER_ACCOUNT,
   PASSWORD_RESETS_PER_EMAIL,
   ROUTER_REPORTS_PER_HOUR,
@@ -83,6 +86,8 @@ const REQUEST_SCHEMAS = {
   DeleteAccountRequest: DeleteAccountInput,
   CreateApiKeyRequest: CreateKeyInput,
   ContactRequest,
+  StartConversationRequest: StartConversationInput,
+  ConversationMessageRequest: ConversationMessageInput,
   CheckoutRequest: CheckoutInput,
   ReportUsageRequest: ReportUsageInput,
   RegisterMachineRequest: RegisterInput,
@@ -173,6 +178,16 @@ const RESPONSE_SCHEMAS = {
   AdminUserList: S.AdminUserList,
   AdminEmail: S.AdminEmail,
   AdminEmailList: S.AdminEmailList,
+  Conversation: S.Conversation,
+  ConversationMessage: S.ConversationMessage,
+  ConversationList: S.ConversationList,
+  ConversationDetail: S.ConversationDetail,
+  ConversationMessageResult: S.ConversationMessageResult,
+  AdminConversation: S.AdminConversation,
+  AdminConversationMessage: S.AdminConversationMessage,
+  AdminConversationList: S.AdminConversationList,
+  AdminConversationDetail: S.AdminConversationDetail,
+  AdminConversationMessageResult: S.AdminConversationMessageResult,
 } satisfies Record<string, z.ZodType>;
 
 // ---- operations ----
@@ -233,11 +248,18 @@ const TAGS = [
       'from `GET /v1/forms/token`.',
   },
   {
+    name: 'Messages',
+    description:
+      'Write to the people who run this service, and read their answers: the [messages page](/messages). ' +
+      'Each message is emailed to them; an answer emails you a link to it, not the answer, which shows only here. Needs a session token.',
+  },
+  {
     name: 'Admin',
     description:
       'For the administrators of this service, whose accounts are named in its settings: the whole network at once, ' +
-      'and the companies that run [private AI](/private-ai) with the n-dexed router, with their license keys and the machines their routers report. ' +
-      'Needs a session token of such an account; anyone else gets 403. [/admin](/admin) and [/customers](/customers) are the pages for people.',
+      'the companies that run [private AI](/private-ai) with the n-dexed router, with their license keys and the machines their routers report, ' +
+      'and the messages accounts send them. ' +
+      'Needs a session token of such an account; anyone else gets 403. [/admin](/admin), [/customers](/customers) and [/inbox](/inbox) are some of the pages for people.',
   },
   { name: 'Service', description: 'Health and metadata of the control plane itself.' },
 ] as const;
@@ -314,6 +336,10 @@ const requestNotFound = error('No request with this id in your account (`not_fou
 const notAdmin = error('An API key was sent, or the account is not an administrator of this service (`admin_only`).');
 const customerNotFound = error('No customer with this id (`not_found`).');
 const customerParam = { id: 'The customer id, such as `cust_7a1b2c3d4e5f60718293`.' };
+const conversationParam = { id: 'The conversation id, such as `conv_4e5f60718293a4b5c6d7`.' };
+const conversationFull = error(`The conversation holds ${CONVERSATION_MAX_MESSAGES} messages already (\`conversation_full\`): start a new one.`);
+const notVerifiedOrKey = error('An API key was sent instead of a session token, or the email address is not verified yet (`email_not_verified`).');
+const MESSAGE_EXAMPLE = 'Can my earnings be paid to a bank in Canada?';
 
 /** 30000 → "30 seconds", 600000 → "10 minutes". */
 function duration(ms: number): string {
@@ -1410,6 +1436,80 @@ export function buildOperations(config: Config): Operation[] {
       },
     },
 
+    // ---- messages ----
+    {
+      method: 'get',
+      path: '/v1/conversations',
+      operationId: 'listConversations',
+      tag: 'Messages',
+      summary: 'Your conversations',
+      description: 'Your conversations with the people who run this service, latest message first.',
+      auth: 'session',
+      responses: {
+        '200': { description: 'The conversations.', schema: S.ConversationList },
+        '401': unauthenticated,
+        '403': sessionOnly,
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/conversations',
+      operationId: 'startConversation',
+      tag: 'Messages',
+      summary: 'Write to the team',
+      description:
+        'Starts a conversation with the people who run this service, who are emailed the message. Their answer comes here, and you are emailed a link to it. ' +
+        `Needs a verified email address. ${MESSAGES_PER_ACCOUNT.limit} messages an hour, with those written in conversations.`,
+      auth: 'session',
+      body: {
+        schema: StartConversationInput,
+        examples: { question: { value: { subject: 'Payouts to a bank in Canada', message: MESSAGE_EXAMPLE } } },
+      },
+      responses: {
+        '201': { description: 'Sent: the conversation and its first message.', schema: S.ConversationDetail },
+        '400': invalid,
+        '401': unauthenticated,
+        '403': notVerifiedOrKey,
+        '429': rateLimited,
+      },
+    },
+    {
+      method: 'get',
+      path: '/v1/conversations/{id}',
+      operationId: 'getConversation',
+      tag: 'Messages',
+      summary: 'A conversation',
+      description: 'A conversation of yours and its messages. Getting it marks its answers read.',
+      auth: 'session',
+      pathParams: conversationParam,
+      responses: {
+        '200': { description: 'The conversation.', schema: S.ConversationDetail },
+        '401': unauthenticated,
+        '403': sessionOnly,
+        '404': error('No conversation of yours with this id (`not_found`).'),
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/conversations/{id}/messages',
+      operationId: 'writeInConversation',
+      tag: 'Messages',
+      summary: 'Write back',
+      description: `Adds a message to a conversation of yours, and emails it to the people who run this service. ${MESSAGES_PER_ACCOUNT.limit} messages an hour, with new conversations.`,
+      auth: 'session',
+      pathParams: conversationParam,
+      body: { schema: ConversationMessageInput, examples: { reply: { value: { message: 'Thanks, that works.' } } } },
+      responses: {
+        '201': { description: 'Sent.', schema: S.ConversationMessageResult },
+        '400': invalid,
+        '401': unauthenticated,
+        '403': notVerifiedOrKey,
+        '404': error('No conversation of yours with this id (`not_found`).'),
+        '409': conversationFull,
+        '429': rateLimited,
+      },
+    },
+
     // ---- billing ----
     {
       method: 'get',
@@ -1614,6 +1714,60 @@ export function buildOperations(config: Config): Operation[] {
       },
     },
 
+    {
+      method: 'get',
+      path: '/v1/admin/conversations',
+      operationId: 'listAllConversations',
+      tag: 'Admin',
+      summary: 'Messages from accounts',
+      description:
+        `Every account's conversations with the administrators, latest message first: at most ${CONVERSATION_LIST_MAX.toLocaleString('en-US')}. ` +
+        '`lastFrom` `user` means the account wrote last and waits for an answer. For the [inbox](/inbox).',
+      auth: 'session',
+      responses: {
+        '200': { description: 'The conversations.', schema: S.AdminConversationList },
+        '401': unauthenticated,
+        '403': notAdmin,
+      },
+    },
+    {
+      method: 'get',
+      path: '/v1/admin/conversations/{id}',
+      operationId: 'getAnyConversation',
+      tag: 'Admin',
+      summary: 'A conversation with an account',
+      description: "Any account's conversation and its messages. Unlike the account's own, it does not mark anything read.",
+      auth: 'session',
+      pathParams: conversationParam,
+      responses: {
+        '200': { description: 'The conversation.', schema: S.AdminConversationDetail },
+        '401': unauthenticated,
+        '403': notAdmin,
+        '404': error('No conversation with this id (`not_found`).'),
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/admin/conversations/{id}/messages',
+      operationId: 'answerConversation',
+      tag: 'Admin',
+      summary: 'Answer an account',
+      description:
+        "Adds your answer to an account's conversation, and emails the account's address a link to it. The email does not hold the answer: " +
+        'the account reads it on its messages page, signed in.',
+      auth: 'session',
+      pathParams: conversationParam,
+      body: { schema: ConversationMessageInput, examples: { answer: { value: { message: 'Yes: Stripe pays out to Canadian banks. Set it up on the Earnings page.' } } } },
+      responses: {
+        '201': { description: 'Answered.', schema: S.AdminConversationMessageResult },
+        '400': invalid,
+        '401': unauthenticated,
+        '403': notAdmin,
+        '404': error('No conversation with this id (`not_found`).'),
+        '409': conversationFull,
+      },
+    },
+
     // ---- service ----
     {
       method: 'get',
@@ -1756,7 +1910,7 @@ Errors have OpenAI's shape, so OpenAI SDKs raise them as usual:
 | 402 | No credit for a request only the network can answer | \`insufficient_credit\` |
 | 403 | An API key where a session token is needed, an email address not verified yet, a suspended license key, or an administrator's endpoint | \`email_not_verified\`, \`license_suspended\`, \`admin_only\` |
 | 404 | Not found | \`not_found\`, \`model_not_found\`, \`route_not_found\` |
-| 409 | Conflict | \`email_taken\`, \`already_verified\`, \`machine_limit\`, \`usage_already_reported\`, \`concurrent_update\`, \`network_request\`, \`router_limit\` |
+| 409 | Conflict | \`email_taken\`, \`already_verified\`, \`machine_limit\`, \`usage_already_reported\`, \`concurrent_update\`, \`network_request\`, \`router_limit\`, \`conversation_full\` |
 | 413, 415 | The body is over ${mib} MiB, or is not JSON | |
 | 429 | Too many attempts or emails. Wait \`Retry-After\` seconds. | \`rate_limited\` |
 | 502 | No machine could complete the request | \`machine_failed\`, \`upstream_error\` |

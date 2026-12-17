@@ -1,11 +1,11 @@
 // For the people who run the service: every machine enrolled in the network,
 // whoever owns it; every account that has signed up; the emails sent; and the
-// companies that
-// run private AI with the n-dexed router, their license keys, and the
-// machines their routers report (db/customers.ts). Only a session (never an
-// API key) of an account whose verified address is one of ADMIN_EMAILS gets
-// in; anyone else gets 403. /admin, /users, /emails and /customers are the
-// pages for people.
+// companies that run private AI with the n-dexed router, their license keys,
+// and the machines their routers report (db/customers.ts). Only a session
+// (never an API key) of an account whose verified address is one of
+// ADMIN_EMAILS gets in; anyone else gets 403. /admin, /users, /emails and
+// /customers are the pages for people. The administrators' side of the
+// conversations with accounts is in routes/conversations.ts.
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -98,16 +98,17 @@ export function isAdmin(config: Pick<Config, 'adminEmails'>, account: Pick<Accou
   return Boolean(account.emailVerifiedAt) && config.adminEmails.includes(account.email.toLowerCase());
 }
 
+/** The administrator making a request authenticated with a session; anyone else is refused. */
+export function requireAdmin(config: Pick<Config, 'adminEmails'>, req: FastifyRequest): Account {
+  const p = req.principal;
+  if (p?.kind !== 'session') throw unauthorized();
+  if (!isAdmin(config, p.account)) throw forbidden('only administrators of this service can do this', 'admin_only');
+  return p.account;
+}
+
 export function adminRoutes(app: FastifyInstance, s: Services) {
   const session = { onRequest: async (req: FastifyRequest) => void (await s.authenticate(req, false)) };
-
-  /** The administrator making the request; anyone else is refused. */
-  function admin(req: FastifyRequest): Account {
-    const p = req.principal;
-    if (p?.kind !== 'session') throw unauthorized();
-    if (!isAdmin(s.config, p.account)) throw forbidden('only administrators of this service can do this', 'admin_only');
-    return p.account;
-  }
+  const admin = (req: FastifyRequest) => requireAdmin(s.config, req);
 
   // Newest first, each with its owner. It reads the whole fleet, so it is
   // for the admin page, which loads it when opened and on Refresh.

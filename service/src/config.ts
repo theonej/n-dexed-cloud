@@ -120,6 +120,11 @@ export interface Config {
   adminEmails: string[];
   /** Where messages from the form on the page for companies (/private-ai) are sent. */
   salesEmailTo: string;
+  /**
+   * Who is emailed the messages accounts send the administrators from the
+   * Messages page. None: the administrators themselves (adminEmails).
+   */
+  messagesEmailTo: string[];
   /** The hour (UTC, 0-23) after which the previous day's report is sent. */
   reportHourUtc: number;
 
@@ -218,6 +223,7 @@ export function loadConfig(env: Env = process.env): Config {
     adminEmails: emails(env, 'ADMIN_EMAILS').map((a) => a.toLowerCase()),
     reportHourUtc: hour(env, 'REPORT_HOUR_UTC', 13),
     salesEmailTo: email(env, 'SALES_EMAIL_TO', 'sales@n-dexed.com'),
+    messagesEmailTo: emails(env, 'MESSAGES_EMAIL_TO').map((a) => a.toLowerCase()),
     stripe,
     btcpay: btcpayConfig(env),
     payouts: payoutConfig(env, stripe),

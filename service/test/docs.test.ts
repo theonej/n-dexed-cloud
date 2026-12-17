@@ -409,6 +409,34 @@ describe('responses match the documentation', () => {
     check('GET /v1/admin/emails', await call('GET', '/v1/admin/emails', { token })); // not an administrator
     check('GET /v1/admin/emails', await call('GET', '/v1/admin/emails'));
 
+    // messages: an account writes to the administrators, who answer
+    const noConversation = 'conv_00000000000000000000';
+    check('GET /v1/conversations', await call('GET', '/v1/conversations', { token }));
+    check('GET /v1/conversations', await call('GET', '/v1/conversations', { token: apiKey })); // 403: a session only
+    check('GET /v1/conversations', await call('GET', '/v1/conversations'));
+    check('POST /v1/conversations', await call('POST', '/v1/conversations', { token, body: { subject: 'Payouts', message: ' ' } }));
+    const started = check(
+      'POST /v1/conversations',
+      await call('POST', '/v1/conversations', { token, body: { subject: 'Payouts to a bank in Canada', message: 'Can my earnings be paid there?' } }),
+    );
+    expect(started.status).toBe(201);
+    const conversation = `/v1/conversations/${started.body.conversation.id}`;
+    check('GET /v1/conversations/{id}', await call('GET', conversation, { token }));
+    check('GET /v1/conversations/{id}', await call('GET', `/v1/conversations/${noConversation}`, { token }));
+    check('POST /v1/conversations/{id}/messages', await call('POST', `${conversation}/messages`, { token, body: { message: 'It is a credit union.' } }));
+    check('POST /v1/conversations/{id}/messages', await call('POST', `${conversation}/messages`, { token, body: {} }));
+    check('POST /v1/conversations/{id}/messages', await call('POST', `/v1/conversations/${noConversation}/messages`, { token, body: { message: 'Hello' } }));
+    const answered = `/v1/admin/conversations/${started.body.conversation.id}`;
+    check('GET /v1/admin/conversations', await call('GET', '/v1/admin/conversations', { token: admin.token }));
+    check('GET /v1/admin/conversations', await call('GET', '/v1/admin/conversations', { token })); // not an administrator
+    check('GET /v1/admin/conversations/{id}', await call('GET', answered, { token: admin.token }));
+    check('GET /v1/admin/conversations/{id}', await call('GET', `/v1/admin/conversations/${noConversation}`, { token: admin.token }));
+    check('POST /v1/admin/conversations/{id}/messages', await call('POST', `${answered}/messages`, { token: admin.token, body: { message: 'Yes.' } }));
+    check('POST /v1/admin/conversations/{id}/messages', await call('POST', `${answered}/messages`, { token: admin.token, body: { message: '' } }));
+    check('POST /v1/admin/conversations/{id}/messages', await call('POST', `${answered}/messages`, { token, body: { message: 'Yes.' } })); // not an administrator
+    const read = check('GET /v1/conversations/{id}', await call('GET', conversation, { token }));
+    expect(read.body.conversation).toMatchObject({ messages: 3, lastFrom: 'admin', unread: false });
+
     // private AI: an admin adds a customer, whose router reports its machines and downloads with the license key
     check('GET /v1/admin/customers', await call('GET', '/v1/admin/customers', { token })); // 403: not an admin
     const added = check(
@@ -523,6 +551,16 @@ describe('responses match the documentation', () => {
       'GET /v1/admin/emails 400',
       'GET /v1/admin/emails 401',
       'GET /v1/admin/emails 403',
+      'GET /v1/conversations 401',
+      'GET /v1/conversations 403',
+      'POST /v1/conversations 400',
+      'GET /v1/conversations/{id} 404',
+      'POST /v1/conversations/{id}/messages 400',
+      'POST /v1/conversations/{id}/messages 404',
+      'GET /v1/admin/conversations 403',
+      'GET /v1/admin/conversations/{id} 404',
+      'POST /v1/admin/conversations/{id}/messages 400',
+      'POST /v1/admin/conversations/{id}/messages 403',
       'GET /v1/admin/customers 403',
       'POST /v1/admin/customers 400',
       'GET /v1/admin/customers/{id} 404',

@@ -9,10 +9,12 @@
 //   /api-keys        the account's API keys: create one, revoke one
 //   /earnings        what each machine earned, month by month, and payouts: set them up, see them
 //   /billing         prepaid credit for requests to the network: add some, see payments and spending
+//   /messages        write to the people who run the service, and read their answers
 //   /admin           for the administrators: every machine enrolled in the network, whoever owns it
 //   /users           for the administrators: every account that has signed up
 //   /emails          for the administrators: the emails sent, and whether new accounts confirmed their address
 //   /customers       for the administrators: private AI customers, their license keys and machines
+//   /inbox           for the administrators: the messages accounts send them, and their answers
 //   /verify-email    opened from the emailed link: confirms the address
 //   /reset-password  ask for a reset link; opened from that link: choose a new password
 //
@@ -34,11 +36,12 @@ import { CREDIT_MAX_USD, CREDIT_MIN_USD, CREDIT_SUGGESTED_USD } from '../../bill
 import { NETWORK_FEE_PERCENT, OWNER_SHARE_PERCENT, TIERS, dollars } from '../../pricing/rates.js';
 import { EMAIL_LIST_MAX, EMAIL_LOG_DAYS, type EmailKind } from '../../db/emails.js';
 import { CONTACT_EMAIL_MAX_LENGTH, CUSTOMER_DAYS, CUSTOMER_NAME_MAX_LENGTH, NOTES_MAX_LENGTH } from '../../routes/admin.js';
+import { CONVERSATION_LIST_MAX, CONVERSATION_MAX_MESSAGES, CONVERSATION_MESSAGE_MAX_LENGTH, CONVERSATION_SUBJECT_MAX_LENGTH } from '../../db/conversations.js';
 import { FAVICON, MARK, TRAP_FIELD, esc } from '../shared.js';
 import { ICONS, icon } from '../site/page.js';
 
 export const PAGES = [
-  'signup', 'login', 'account', 'chat', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'users', 'emails', 'customers', 'verify-email', 'reset-password',
+  'signup', 'login', 'account', 'chat', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'messages', 'admin', 'users', 'inbox', 'emails', 'customers', 'verify-email', 'reset-password',
 ] as const;
 export type PageName = (typeof PAGES)[number];
 
@@ -51,18 +54,19 @@ const SIGNED_IN: Partial<Record<PageName, string>> = {
   'api-keys': 'API keys',
   earnings: 'Earnings',
   billing: 'Billing',
+  messages: 'Messages',
   admin: 'Admin',
 };
 /** Pages with no tab of their own: their bar marks the tab they belong under. */
-const TAB_OF: Partial<Record<PageName, PageName>> = { users: 'admin', emails: 'admin', customers: 'admin' };
+const TAB_OF: Partial<Record<PageName, PageName>> = { users: 'admin', inbox: 'admin', emails: 'admin', customers: 'admin' };
 /**
  * The administrators' pages, in the Admin tab's menu. The tab shows only for
  * the administrators, whom the scripts recognize; the server refuses everyone
  * else whatever the page shows.
  */
-const ADMIN_MENU: Partial<Record<PageName, string>> = { admin: 'All machines', users: 'Users', emails: 'Emails', customers: 'Customers' };
+const ADMIN_MENU: Partial<Record<PageName, string>> = { admin: 'All machines', users: 'Users', inbox: 'Inbox', emails: 'Emails', customers: 'Customers' };
 /** The pages that need more than one narrow column, for their tables and lists. */
-const WIDE: readonly PageName[] = ['machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'users', 'emails', 'customers'];
+const WIDE: readonly PageName[] = ['machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'users', 'inbox', 'emails', 'customers'];
 /** The kinds of email, as the emails page names them. */
 const EMAIL_KIND_LABELS: Record<EmailKind, string> = {
   verify_email: 'Verify address',
@@ -72,11 +76,13 @@ const EMAIL_KIND_LABELS: Record<EmailKind, string> = {
   email_changed: 'Address changed',
   sales_inquiry: 'Sales inquiry',
   daily_report: 'Daily report',
+  user_message: 'Message from an account',
+  message_reply: 'Answer to an account',
 };
 /** The periods the emails page offers, in days: up to all the record keeps. */
 const EMAIL_PERIODS = [7, 30, EMAIL_LOG_DAYS];
 /** Pages of one column of reading, wider than a form and narrower than a table. */
-const MEDIUM: readonly PageName[] = ['chat'];
+const MEDIUM: readonly PageName[] = ['chat', 'messages'];
 
 export interface PageOptions {
   /** URLs of the stylesheet and of this page's script. */
@@ -98,8 +104,10 @@ const TITLES: Record<PageName, string> = {
   'api-keys': 'API keys',
   earnings: 'Earnings',
   billing: 'Billing',
+  messages: 'Messages',
   admin: 'Admin',
   users: 'Users',
+  inbox: 'Inbox',
   emails: 'Emails',
   customers: 'Private AI customers',
   'verify-email': 'Verify your email',
@@ -752,6 +760,117 @@ ${Object.entries(EMAIL_KIND_LABELS).map(([kind, label]) => `<option value="${kin
 <span class="sr" id="list-status" role="status"></span>
 </section>
 <p class="foot">The record of emails began when this page was added, so earlier sign-ups show none. Each email is kept for ${EMAIL_LOG_DAYS} days, and deleting an account deletes its emails; the messages themselves are never kept. The lists come from the API's admin endpoints for <a href="/docs#listEmails">emails</a> and <a href="/docs#listUsers">accounts</a>, so this page loads them only when opened, on Refresh and when the period changes.</p>
+</section>`,
+
+  messages: () => `<p class="lead" id="loading">Loading your messages…</p>
+<p class="alert" id="load-error" role="alert"></p>
+<section id="main" hidden>
+<h1 id="title" tabindex="-1">Messages</h1>
+<p class="lead">Questions, problems or ideas? Write to the people who run n-dexed cloud. Their answers appear here, and we email you a link when one does.</p>
+
+<section id="list-view">
+<section class="card" aria-labelledby="new-title">
+<div class="card-head"><h2 id="new-title">New message</h2></div>
+<div class="notice" id="unverified" hidden>
+<p><strong>Verify your email address to send messages.</strong> Open the link we emailed you when you signed up, or send it again from the <a href="/account">Account</a> page.</p>
+</div>
+<form id="compose" method="post" novalidate>
+<div class="field">
+<label for="subject">Subject</label>
+<input id="subject" name="subject" type="text" maxlength="${CONVERSATION_SUBJECT_MAX_LENGTH}" autocomplete="off" required aria-describedby="subject-error">
+<p class="error" id="subject-error"></p>
+</div>
+<div class="field">
+<label for="message">Message</label>
+<textarea id="message" name="message" rows="6" maxlength="${CONVERSATION_MESSAGE_MAX_LENGTH}" required aria-describedby="message-error"></textarea>
+<p class="error" id="message-error"></p>
+</div>
+<p class="alert" id="compose-error" role="alert"></p>
+<div class="actions"><button type="submit" id="compose-submit" class="primary">Send message</button></div>
+</form>
+</section>
+
+<section class="card" aria-labelledby="list-title">
+<div class="card-head"><h2 id="list-title" tabindex="-1">Your messages</h2></div>
+<ul class="conversations" id="conversations"></ul>
+<p class="empty" id="no-conversations" hidden>No messages yet. What you send appears here, with the answers.</p>
+<span class="sr" id="list-status" role="status"></span>
+</section>
+</section>
+
+<section class="card" id="thread" aria-labelledby="thread-title" hidden>
+<p class="back"><a href="/messages" id="back">All messages</a></p>
+<div class="card-head"><h2 id="thread-title" tabindex="-1"></h2></div>
+<p class="alert" id="thread-error" role="alert"></p>
+<ol class="thread" id="thread-messages"></ol>
+<form id="reply" method="post" novalidate>
+<div class="field">
+<label for="reply-message">Write back</label>
+<textarea id="reply-message" name="message" rows="4" maxlength="${CONVERSATION_MESSAGE_MAX_LENGTH}" required aria-describedby="reply-message-error"></textarea>
+<p class="error" id="reply-message-error"></p>
+</div>
+<p class="alert" id="reply-error" role="alert"></p>
+<div class="actions"><button type="submit" id="reply-submit" class="primary">Send</button><span class="status" id="reply-status" role="status"></span></div>
+</form>
+<p class="hint" id="thread-full" hidden>This conversation holds ${CONVERSATION_MAX_MESSAGES} messages, the most it can. To write again, start a new one from <a href="/messages">all messages</a>.</p>
+</section>
+<p class="foot">Messages are kept with your account, and deleted with it. The API has the same: <a href="/docs#listConversations">conversations</a>.</p>
+</section>`,
+
+  inbox: () => `<p class="lead" id="loading">Loading messages…</p>
+<p class="alert" id="load-error" role="alert"></p>
+<section id="denied" hidden>
+<h1>Inbox</h1>
+<p class="lead">This page is for the administrators of n-dexed cloud. To write to them, use the <a href="/messages">Messages</a> page.</p>
+</section>
+<section id="main" hidden>
+<div class="page-head"><h1 id="title" tabindex="-1">Inbox</h1><div class="refresh"><span class="hint" id="updated"></span><button type="button" id="refresh" class="secondary">Refresh</button></div></div>
+<p class="lead">The messages accounts send from their Messages page. Each is emailed to you as well. Answer here: the account is emailed a link to your answer, and reads it signed in.</p>
+<div class="tiles">
+<div class="tile"><p class="tile-label">Waiting for an answer</p><p class="tile-value" id="t-waiting"></p><p class="tile-sub">The account wrote last</p></div>
+<div class="tile"><p class="tile-label">Conversations</p><p class="tile-value" id="t-total"></p><p class="tile-sub" id="t-accounts"></p></div>
+<div class="tile"><p class="tile-label">Latest message</p><p class="tile-value" id="t-latest"></p><p class="tile-sub" id="t-latest-sub"></p></div>
+</div>
+
+<section class="card" id="detail" aria-labelledby="detail-title" hidden>
+<div class="card-head"><h2 id="detail-title" tabindex="-1"></h2><button type="button" id="detail-close" class="link">Close</button></div>
+<p class="hint" id="detail-meta"></p>
+<p class="alert" id="detail-error" role="alert"></p>
+<ol class="thread" id="detail-messages"></ol>
+<form id="answer" method="post" novalidate>
+<div class="field">
+<label for="answer-message">Your answer</label>
+<textarea id="answer-message" name="message" rows="5" maxlength="${CONVERSATION_MESSAGE_MAX_LENGTH}" required aria-describedby="answer-hint answer-message-error"></textarea>
+<p class="hint" id="answer-hint">The account is emailed a link to it, not the answer itself.</p>
+<p class="error" id="answer-message-error"></p>
+</div>
+<p class="alert" id="answer-error" role="alert"></p>
+<div class="actions"><button type="submit" id="answer-submit" class="primary">Send answer</button><span class="status" id="answer-status" role="status"></span></div>
+</form>
+<p class="hint" id="detail-full" hidden>This conversation holds ${CONVERSATION_MAX_MESSAGES} messages, the most it can: the account has to start a new one.</p>
+</section>
+
+<section class="card" aria-labelledby="list-title">
+<div class="card-head"><h2 id="list-title" tabindex="-1">Conversations</h2><p class="hint" id="shown" aria-live="polite"></p></div>
+<div class="filters" role="search" aria-label="Conversations">
+<div class="field grow"><label for="search">Search</label><input type="search" id="search" spellcheck="false" autocomplete="off" placeholder="Subject, address or account id"></div>
+<div class="field"><label for="filter">Show</label><select id="filter">
+<option value="">All</option>
+<option value="waiting">Waiting for an answer</option>
+<option value="answered">Answered</option>
+</select></div>
+</div>
+<div class="table-wrap">
+<table class="fleet">
+<thead><tr><th scope="col">Subject</th><th scope="col">From</th><th scope="col">Status</th><th scope="col" class="num">Messages</th><th scope="col">Latest</th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+</div>
+<p class="empty" id="none" hidden></p>
+<p class="hint" id="truncated" hidden>Only the ${CONVERSATION_LIST_MAX.toLocaleString('en-US')} conversations with the latest messages are listed.</p>
+<span class="sr" id="list-status" role="status"></span>
+</section>
+<p class="foot">Conversations are kept until their account is deleted. The list comes from the API's admin endpoint for <a href="/docs#listAllConversations">conversations</a>, so this page loads it only when opened and on Refresh.</p>
 </section>`,
 
   'verify-email': () => `<h1 id="title" tabindex="-1">Verifying your email…</h1>

@@ -9,6 +9,7 @@ import { BillingService } from './billing/service.js';
 import { AccountRepo } from './db/accounts.js';
 import { ApiKeyRepo } from './db/apiKeys.js';
 import type { Db } from './db/client.js';
+import { ConversationRepo } from './db/conversations.js';
 import { type Customer, CustomerRepo } from './db/customers.js';
 import { EmailLogRepo } from './db/emails.js';
 import { MachineRepo } from './db/machines.js';
@@ -49,6 +50,8 @@ export const VERIFICATION_EMAILS_PER_ACCOUNT = { limit: 5, windowMs: 60 * 60_000
 export const CHECKOUTS_PER_ACCOUNT = { limit: 20, windowMs: 60 * 60_000 };
 /** Links to Stripe's payout pages one account can ask for. */
 export const PAYOUT_LINKS_PER_ACCOUNT = { limit: 30, windowMs: 60 * 60_000 };
+/** Messages one account can send the administrators, new conversations and follow-ups alike. */
+export const MESSAGES_PER_ACCOUNT = { limit: 20, windowMs: 60 * 60_000 };
 
 /** Everything the routes need, wired once per process. */
 export interface Services {
@@ -74,8 +77,17 @@ export interface Services {
   outbox: Outbox;
   /** The record of emails sent, for the administrators. */
   emails: EmailLogRepo;
+  /** Conversations between accounts and the administrators. */
+  conversations: ConversationRepo;
   /** Absolute links for emails, built from config.publicUrl. */
-  links: { verifyEmail(token: string): string; resetPassword(token?: string): string };
+  links: {
+    verifyEmail(token: string): string;
+    resetPassword(token?: string): string;
+    /** A conversation on the account's Messages page. */
+    messages(conversationId: string): string;
+    /** A conversation on the administrators' page. */
+    inbox(conversationId: string): string;
+  };
   sessions: SessionSigner;
   authn: Authenticator;
   upstream: UpstreamClient;
@@ -108,6 +120,8 @@ export interface Services {
     playground: RateLimiter;
     /** Messages from the form on the page for companies, per IP. */
     contact: RateLimiter;
+    /** Messages to the administrators, per account. */
+    messages: RateLimiter;
     /** Checkouts for credit, per account. */
     checkout: RateLimiter;
     /** Links to Stripe's payout onboarding and dashboard, per account. */
@@ -145,6 +159,8 @@ export function createServices(
   const links = {
     verifyEmail: (token: string) => `${publicUrl}/verify-email#${token}`,
     resetPassword: (token?: string) => `${publicUrl}/reset-password${token ? `#${token}` : ''}`,
+    messages: (conversationId: string) => `${publicUrl}/messages?id=${conversationId}`,
+    inbox: (conversationId: string) => `${publicUrl}/inbox?id=${conversationId}`,
   };
   const billing = new BillingService(
     payments,
@@ -190,6 +206,7 @@ export function createServices(
     verificationEmails: new RateLimiter(VERIFICATION_EMAILS_PER_ACCOUNT.limit, VERIFICATION_EMAILS_PER_ACCOUNT.windowMs),
     playground: new RateLimiter(PLAYGROUND_REQUESTS_PER_MINUTE, 60_000),
     contact: new RateLimiter(CONTACTS_PER_HOUR_PER_IP, 60 * 60_000),
+    messages: new RateLimiter(MESSAGES_PER_ACCOUNT.limit, MESSAGES_PER_ACCOUNT.windowMs),
     checkout: new RateLimiter(CHECKOUTS_PER_ACCOUNT.limit, CHECKOUTS_PER_ACCOUNT.windowMs),
     payoutLinks: new RateLimiter(PAYOUT_LINKS_PER_ACCOUNT.limit, PAYOUT_LINKS_PER_ACCOUNT.windowMs),
     routerReports: new RateLimiter(ROUTER_REPORTS_PER_HOUR, 60 * 60_000),
@@ -211,6 +228,7 @@ export function createServices(
     networkPool: new NetworkPool(machines),
     outbox,
     emails,
+    conversations: new ConversationRepo(db),
     links,
     sessions,
     authn,
