@@ -144,6 +144,8 @@ export async function startHarness(
     registerMachine,
     async close() {
       await app.close();
+      // Emails still going out (a welcome on confirming, say), as on shutdown.
+      await services.outbox.idle();
       if (!shared) await dynamo.close();
     },
   };
