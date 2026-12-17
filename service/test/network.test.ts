@@ -32,11 +32,11 @@ afterEach(async () => {
 const LARGE = TIERS.find((t) => t.id === 'large')!;
 const chat = (model: string, extra: Record<string, unknown> = {}) => ({ model, messages: [{ role: 'user', content: 'hi' }], ...extra });
 
-/** An account with a machine serving model, published with this many parameters, and its switch as given. */
-async function host(opts: { model?: string; parameters?: number | null; serveNetwork?: boolean } = {}) {
+/** An account with a machine serving model, published with this many parameters, and its switch as given; node sets how the machine behaves. */
+async function host(opts: { model?: string; parameters?: number | null; serveNetwork?: boolean; node?: Parameters<typeof FakeNode.start>[0] } = {}) {
   const model = opts.model ?? 'llama3.3-70b';
   const u = await h.signup();
-  const n = await node({ model });
+  const n = await node({ ...opts.node, model });
   const m = await h.registerMachine(u.token, n);
   const key = (await h.call('POST', '/v1/account/api-keys', { token: u.token, body: { name: 'machine' } })).body.key as string;
   const published = opts.parameters === null ? { id: model } : { id: model, parameters: opts.parameters ?? 70_553_706_496 };
@@ -350,5 +350,67 @@ describe('what the chat page relies on', () => {
     expect(await balance(owner.u.token)).toBe(0);
     expect(script).toContain('const free = Boolean(x && x.machines > 0);');
     expect(script).toContain('$("no-credit").hidden = balance > 0 || free;');
+  });
+
+  it('sends files to the network, and gets back a document to download and the web pages read', async () => {
+    const sources = [{ title: 'Example', url: 'https://example.com/a' }];
+    const owner = await host({ node: { sources } });
+    const c = await consumer();
+    // As the page sends a conversation: its files, again with every message, and a document asked for.
+    const file = { type: 'file', file: { filename: 'notes.txt', file_data: `data:text/plain;base64,${Buffer.from('Meet at noon.').toString('base64')}` } };
+    const messages = [
+      { role: 'user', content: [file, { type: 'text', text: 'When do we meet?' }] },
+      { role: 'assistant', content: 'At noon.' },
+      { role: 'user', content: 'Make it a PDF' },
+    ];
+    const res = await fetch(`${h.base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${c.u.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'llama3.3-70b', messages, stream: true, stream_options: { include_usage: true }, output_file: { format: 'auto' } }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('x-ndexed-network')).toBe('true');
+    const chunks = (await readEvents(res)).filter((e) => e !== '[DONE]').map((e) => JSON.parse(e));
+    const deltas = chunks.map((ch) => ch.choices?.[0]?.delta ?? {});
+    expect(deltas.some((d) => d.file_progress)).toBe(true);
+    expect(deltas.find((d) => d.file)?.file).toMatchObject({ filename: 'Hello.pdf', mime_type: 'application/pdf', text: 'Hello, world!' });
+    expect(deltas.find((d) => d.sources)?.sources).toEqual(sources);
+    expect(deltas.map((d) => d.content ?? '').join('')).toBe('Here is the PDF document "Hello.pdf".');
+    // The machine got the file and the request for a document as sent.
+    const sent = owner.n.requests.find((r) => r.method === 'POST')!;
+    expect(sent.body?.messages).toEqual(messages);
+    expect(sent.body?.output_file).toEqual({ format: 'auto' });
+    // The page sends them so, and reads what comes back.
+    expect(script).toContain('files.map((f) => ({ type: "file", file: { filename: f.name, file_data: f.data } }))');
+    expect(script).toContain('body.output_file = { format: "auto" };');
+    expect(script).toContain('return readAnswer(res, signal, on, out);');
+    for (const part of ['function attachments(o)', 'function made(f, downloads)', 'function cited(list)', 'delta.file_progress', 'delta.sources']) {
+      expect(script).toContain(part);
+    }
+  });
+
+  it("says when a machine on the network can't take files or be asked for a document", async () => {
+    await host({ node: { readsFiles: false, documents: 'formats' } });
+    const c = await consumer();
+    const file = { type: 'file', file: { filename: 'notes.txt', file_data: Buffer.from('hi').toString('base64') } };
+    // Too old to be asked for a document: the page sends again without asking.
+    const asked = await h.call('POST', '/v1/chat/completions', { token: c.u.token, body: chat('llama3.3-70b', { stream: true, output_file: { format: 'auto' } }) });
+    expect(asked.status).toBe(400);
+    expect(asked.body.error.message).toMatch(/output_file/);
+    expect(script).toContain('out.noDocuments = res.status === 400 && /output_file/.test(error.message || "");');
+    expect((await h.call('POST', '/v1/chat/completions', { token: c.u.token, body: chat('llama3.3-70b') })).status).toBe(200);
+    // Too old to read files: the page says so, as a machine on the network's.
+    const res = await h.call('POST', '/v1/chat/completions', {
+      token: c.u.token,
+      body: { model: 'llama3.3-70b', messages: [{ role: 'user', content: [file, { type: 'text', text: 'Read it' }] }] },
+    });
+    expect(res.status).toBe(400);
+    expect(res.headers.get('x-ndexed-network')).toBe('true');
+    expect(res.body.error.message).toMatch(/content of type "file" is not supported/);
+    expect(script).toContain('if (/content of type "file" is not supported/.test(said)) return "files";');
+    expect(script).toContain('problem(res.status, error, Number(res.headers.get("retry-after")) || 0, out.network)');
+    // Neither refusal is charged.
+    await h.services.recorder.drain();
+    expect(await balance(c.u.token)).toBe(5_000_000 - Math.round(requestCost(LARGE, 11, 4)));
   });
 });

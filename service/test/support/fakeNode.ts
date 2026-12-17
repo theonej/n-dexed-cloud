@@ -32,6 +32,8 @@ export interface FakeNodeOptions {
    * or ignoring the field, as older versions do ("ignores").
    */
   documents: 'auto' | 'formats' | 'ignores';
+  /** Web pages the model read, sent in a streamed answer's own chunk after the first piece of text, as n-dexed sends them. */
+  sources?: { title?: string; url: string }[];
   /** Serve HTTPS with this certificate; with ca, also require client certificates signed by it. */
   tls?: { key: string; cert: string; ca?: string };
 }
@@ -206,6 +208,9 @@ export class FakeNode {
         if (gone) return void this.aborted++;
         if (pdfAsked) progress(i + 1);
         else piece(t);
+        if (i === 0 && chat && this.opts.sources) {
+          send({ ...head, object, choices: [{ index: 0, delta: { sources: this.opts.sources }, finish_reason: null }] });
+        }
         await delay(this.opts.tokenDelayMs);
       }
       if (gone) return void this.aborted++;
