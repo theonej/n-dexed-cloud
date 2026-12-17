@@ -21,6 +21,7 @@ import { playgroundRoutes } from './routes/playground.js';
 import type { ReleaseStore } from './releases/store.js';
 import { routerReportRoutes } from './routes/routerReports.js';
 import { siteRoutes } from './routes/site.js';
+import { unsubscribeRoutes } from './routes/unsubscribe.js';
 import { type Services, createServices } from './services.js';
 import { newId } from './util.js';
 
@@ -143,6 +144,7 @@ export function buildApp(opts: BuildOptions) {
   });
 
   accountRoutes(app, services);
+  unsubscribeRoutes(app, services);
   machineRoutes(app, services);
   earningsRoutes(app, services);
   inferenceRoutes(app, services);

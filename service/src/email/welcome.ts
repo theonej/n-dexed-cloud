@@ -4,7 +4,8 @@
 // (AccountRepo.claimWelcome), so two runs at once, on one task or on several,
 // never send an account two; an email that fails gives its claim back, so the
 // next run tries that account again. Sending again later reaches only the
-// accounts confirmed since.
+// accounts confirmed since. An account that unsubscribed (email/unsubscribe.ts)
+// is not sent it.
 
 import type { FastifyBaseLogger } from 'fastify';
 import type { AccountRepo, AccountSummary } from '../db/accounts.js';
@@ -19,8 +20,10 @@ export interface WelcomeStatus {
   confirmed: number;
   /** Of those, the ones that have had the welcome email. */
   welcomed: number;
-  /** Of those, the ones that have not. */
+  /** Of those, the ones that have not, and have not unsubscribed: sending it reaches these. */
   waiting: number;
+  /** Of the confirmed accounts, the ones that unsubscribed from emails like it. */
+  unsubscribed: number;
   /** Whether this task is sending them now. */
   sending: boolean;
 }
@@ -31,7 +34,12 @@ export class WelcomeEmails {
   constructor(
     private readonly accounts: Pick<AccountRepo, 'listAll' | 'claimWelcome' | 'releaseWelcome'>,
     private readonly outbox: Pick<Outbox, 'send' | 'background'>,
-    private readonly links: { faq: string; messages: string },
+    private readonly links: {
+      faq: string;
+      messages: string;
+      /** The links that unsubscribe an account: the page, and the one for the mail program's button. */
+      unsubscribe: (accountId: string) => { page: string; oneClick: string };
+    },
     private readonly log: FastifyBaseLogger,
     private readonly opts: {
       intervalMs?: number;
@@ -42,7 +50,13 @@ export class WelcomeEmails {
 
   /** The welcome email for an account. */
   email(account: Pick<AccountSummary, 'accountId' | 'email'>): Email {
-    return welcomeEmail({ to: account.email, accountId: account.accountId, faqUrl: this.links.faq, messagesUrl: this.links.messages });
+    return welcomeEmail({
+      to: account.email,
+      accountId: account.accountId,
+      faqUrl: this.links.faq,
+      messagesUrl: this.links.messages,
+      unsubscribe: this.links.unsubscribe(account.accountId),
+    });
   }
 
   /** How many accounts are confirmed, and how many of them have had it. It reads every account. */
@@ -103,10 +117,15 @@ export class WelcomeEmails {
 
   private count(all: AccountSummary[]): WelcomeStatus {
     const confirmed = all.filter((a) => a.emailVerifiedAt);
-    const waiting = confirmed.filter(isWaiting).length;
-    return { confirmed: confirmed.length, welcomed: confirmed.length - waiting, waiting, sending: this.running };
+    return {
+      confirmed: confirmed.length,
+      welcomed: confirmed.filter((a) => a.welcomedAt).length,
+      waiting: confirmed.filter(isWaiting).length,
+      unsubscribed: confirmed.filter((a) => a.unsubscribedAt).length,
+      sending: this.running,
+    };
   }
 }
 
-const isWaiting = (a: AccountSummary) => Boolean(a.emailVerifiedAt) && !a.welcomedAt;
+const isWaiting = (a: AccountSummary) => Boolean(a.emailVerifiedAt) && !a.welcomedAt && !a.unsubscribedAt;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));

@@ -48,6 +48,7 @@ import { EMAIL_LOG_DAYS } from '../db/emails.js';
 import { AdminEmailsQuery, AdminMachinesQuery, CUSTOMER_DAYS, CreateCustomerInput, NOTES_MAX_LENGTH, UpdateCustomerInput } from '../routes/admin.js';
 import { PaymentsQuery } from '../routes/billing.js';
 import { CONTACTS_PER_HOUR_PER_IP, ContactInput } from '../routes/contact.js';
+import { UnsubscribeInput, UnsubscribeQuery } from '../routes/unsubscribe.js';
 import { ConversationMessageInput, StartConversationInput } from '../routes/conversations.js';
 import { DownloadFileQuery, DownloadLinkQuery } from '../routes/downloads.js';
 import { AccountUsageQuery, ReportUsageInput, RequestsQuery, UsageQuery } from '../routes/machines.js';
@@ -79,6 +80,7 @@ const REQUEST_SCHEMAS = {
   SignupRequest,
   LoginRequest: LoginInput,
   VerifyEmailRequest: VerifyEmailInput,
+  UnsubscribeRequest: UnsubscribeInput,
   PasswordResetRequest,
   PasswordResetConfirmRequest: PasswordResetConfirmInput,
   UpdateAccountRequest: UpdateAccountInput,
@@ -181,6 +183,7 @@ const RESPONSE_SCHEMAS = {
   WelcomeEmail: S.WelcomeEmail,
   WelcomeEmailSend: S.WelcomeEmailSend,
   WelcomeEmailTest: S.WelcomeEmailTest,
+  EmailSubscription: S.EmailSubscription,
   Conversation: S.Conversation,
   ConversationMessage: S.ConversationMessage,
   ConversationList: S.ConversationList,
@@ -201,7 +204,7 @@ const TAGS = [
   {
     name: 'Auth',
     description:
-      'Create an account, log in, verify an email address, reset a password. These endpoints need no credentials. ' +
+      'Create an account, log in, verify an email address, reset a password, unsubscribe from emails. These endpoints need no credentials. ' +
       'Signing up and asking for a password reset also need a form token, from `GET /v1/forms/token`.',
   },
   { name: 'Account', description: 'Your account settings. These endpoints need a session token.' },
@@ -524,6 +527,41 @@ export function buildOperations(config: Config): Operation[] {
         '200': { description: 'The account, and a new session token.', schema: S.AuthResult },
         '400': error('The link is invalid, has expired or was already used (`invalid_token`), or the password is too short.'),
         '429': rateLimited,
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/email/unsubscribe',
+      operationId: 'unsubscribe',
+      tag: 'Auth',
+      summary: 'Unsubscribe from emails',
+      description:
+        'Stops the emails an account can do without, such as the welcome email, with the token from the link in one of them. ' +
+        'Emails about the account, such as password resets and answers to its messages, still go out. ' +
+        'Mail programs call it from their Unsubscribe button, as the email\'s `List-Unsubscribe` and `List-Unsubscribe-Post` headers ask ' +
+        '(RFC 8058): with the token in the query and the form body `List-Unsubscribe=One-Click`, which is set aside. ' +
+        'The page at `/unsubscribe`, which the link at the foot of the email opens, sends the token in a JSON body instead. ' +
+        'Links do not expire, and calling it again changes nothing.',
+      auth: 'none',
+      query: queryParams(UnsubscribeQuery, { token: 'The token, as the `List-Unsubscribe` header gives it. Without it, the body must have it.' }),
+      body: { schema: UnsubscribeInput, required: false, examples: { page: { summary: 'From the /unsubscribe page', value: { token: 'acct_0f3c9a1e2b7d4c5a6e8f.Qm9vYmFyYmF6cXV1eGNvcmdlZ3JhdWx0' } } } },
+      responses: {
+        '200': { description: 'Unsubscribed.', schema: S.EmailSubscription },
+        '400': error('The token is missing, or not one of the service\'s, or its account is gone (`invalid_token`).'),
+      },
+    },
+    {
+      method: 'post',
+      path: '/v1/email/resubscribe',
+      operationId: 'resubscribe',
+      tag: 'Auth',
+      summary: 'Subscribe to emails again',
+      description: 'Undoes [unsubscribing](#unsubscribe), with the same token: the account gets the emails it can do without again. The `/unsubscribe` page offers it.',
+      auth: 'none',
+      body: { schema: UnsubscribeInput, examples: { page: { value: { token: 'acct_0f3c9a1e2b7d4c5a6e8f.Qm9vYmFyYmF6cXV1eGNvcmdlZ3JhdWx0' } } } },
+      responses: {
+        '200': { description: 'Subscribed again.', schema: S.EmailSubscription },
+        '400': error('The token is missing, or not one of the service\'s, or its account is gone (`invalid_token`).'),
       },
     },
 
@@ -1724,7 +1762,8 @@ export function buildOperations(config: Config): Operation[] {
       summary: 'The welcome email',
       description:
         'How many accounts have a confirmed address, and how many of them have had the welcome email, which each gets once: ' +
-        'it shows their address and links to the FAQ and to their messages page. It reads every account, so it is for the [emails page](/emails), not for polling often.',
+        'it shows their address and links to the FAQ and to their messages page, and to [unsubscribe](#unsubscribe). ' +
+        'It reads every account, so it is for the [emails page](/emails), not for polling often.',
       auth: 'session',
       responses: {
         '200': { description: 'The counts.', schema: S.WelcomeEmail },
@@ -1738,7 +1777,9 @@ export function buildOperations(config: Config): Operation[] {
       operationId: 'testWelcomeEmail',
       tag: 'Admin',
       summary: 'Send yourself the welcome email',
-      description: 'Sends the welcome email to your own address, to see it as accounts will. It does not count as your welcome.',
+      description:
+        'Sends the welcome email to your own address, to see it as accounts will. It does not count as your welcome. ' +
+        'Its unsubscribe links are for your own account.',
       auth: 'session',
       responses: {
         '200': { description: 'Sent.', schema: S.WelcomeEmailTest },
@@ -1754,7 +1795,7 @@ export function buildOperations(config: Config): Operation[] {
       tag: 'Admin',
       summary: 'Send the welcome email',
       description:
-        'Starts sending the welcome email to every account with a confirmed address that has not had it, one at a time in the background, and answers at once. ' +
+        'Starts sending the welcome email to every account with a confirmed address that has not had it, and has not [unsubscribed](#unsubscribe), one at a time in the background, and answers at once. ' +
         "No account gets it twice, even when this is called again while it runs. An email that fails is tried again the next time. Calling it later reaches only the accounts confirmed since. " +
         'Each email shows on [the list of emails sent](#listEmails) as it goes out.',
       auth: 'session',

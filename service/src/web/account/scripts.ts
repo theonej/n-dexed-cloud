@@ -1289,6 +1289,65 @@ const VERIFY_EMAIL = `
   else show("This link is incomplete", "Open the link from the email again. If you copied it, make sure you copied all of it.", false);
 `;
 
+// Unsubscribes as it opens: opening the link is the one click. Fetching the
+// link, as mail scanners do, unsubscribes nobody, since this script sends the
+// request. The button undoes it, and then does it again.
+const UNSUBSCRIBE = `
+  const token = linkToken();
+  restartOnNewLink();
+  const title = $("title");
+  const message = $("message");
+  const toggle = $("toggle");
+  let action = null;
+
+  /** Shows the outcome, with the button for what can be done next (null: none). */
+  function show(heading, text, next) {
+    title.textContent = heading;
+    message.textContent = text;
+    action = next && next.run;
+    toggle.hidden = !next;
+    delete toggle.dataset.label;
+    if (next) toggle.textContent = next.label;
+    $("next").hidden = false;
+    document.title = heading + " · n-dexed cloud";
+    title.focus();
+  }
+
+  const subscribe = { label: "Subscribe again", run: () => change("/v1/email/resubscribe") };
+  const unsubscribe = { label: "Unsubscribe", run: () => change("/v1/email/unsubscribe") };
+
+  async function change(path) {
+    const r = await api("POST", path, { token });
+    if (r.ok && r.body) {
+      if (r.body.subscribed) return show("You're subscribed again", r.body.email + " gets emails like the welcome email again.", unsubscribe);
+      return show(
+        "You're unsubscribed",
+        r.body.email + " won't get emails like the welcome email anymore. " +
+          "Emails about your account, such as password resets and answers to your messages, still come.",
+        subscribe,
+      );
+    }
+    if (r.status === 400) {
+      forgetLinkToken();
+      return show(
+        "This link doesn't work",
+        "Open the link from the email again. If you copied it, make sure you copied all of it. If the account was deleted, it gets no more emails.",
+        null,
+      );
+    }
+    show("Something went wrong", trouble(r, "Your emails could not be changed"), { label: "Try again", run: () => change(path) });
+  }
+
+  toggle.addEventListener("click", () => {
+    if (!action) return;
+    busy(toggle, "One moment…");
+    action().finally(() => idle(toggle));
+  });
+
+  if (token) change("/v1/email/unsubscribe");
+  else show("This link is incomplete", "Open the link from the email again. If you copied it, make sure you copied all of it.", null);
+`;
+
 const RESET_PASSWORD = `
   const token = linkToken();
   restartOnNewLink();
@@ -4773,7 +4832,9 @@ const EMAILS = `
       return null;
     }
     welcome = r.body;
-    $("welcome-counts").textContent = count(welcome.welcomed) + " of " + plural(welcome.confirmed, "confirmed account", "confirmed accounts") + " had it";
+    $("welcome-counts").textContent =
+      count(welcome.welcomed) + " of " + plural(welcome.confirmed, "confirmed account", "confirmed accounts") + " had it" +
+      (welcome.unsubscribed ? "; " + count(welcome.unsubscribed) + " unsubscribed" : "");
     if (!welcomeSend.disabled) {
       welcomeSend.hidden = welcome.waiting === 0;
       delete welcomeSend.dataset.label;
@@ -4892,6 +4953,7 @@ const BODY: Record<PageName, string> = {
   customers: CUSTOMERS,
   'verify-email': VERIFY_EMAIL,
   'reset-password': RESET_PASSWORD,
+  unsubscribe: UNSUBSCRIBE,
 };
 
 /**

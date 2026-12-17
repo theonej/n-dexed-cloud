@@ -33,6 +33,11 @@ export interface Account {
    * once. Set just before the email goes out, and removed if it fails.
    */
   welcomedAt?: string | undefined;
+  /**
+   * When it unsubscribed from the emails it can do without, such as the
+   * welcome email (email/unsubscribe.ts); unset while it gets them.
+   */
+  unsubscribedAt?: string | undefined;
   createdAt: string;
   updatedAt: string;
 }
@@ -41,7 +46,7 @@ export interface Account {
 export type AccountSummary = Omit<Account, 'passwordHash' | 'sessionVersion'>;
 
 /** The attributes of an account item that AccountSummary holds. */
-const SUMMARY_ATTRIBUTES = ['accountId', 'email', 'name', 'emailVerifiedAt', 'pendingEmail', 'balanceMicros', 'stripeAccountId', 'welcomedAt', 'createdAt', 'updatedAt'];
+const SUMMARY_ATTRIBUTES = ['accountId', 'email', 'name', 'emailVerifiedAt', 'pendingEmail', 'balanceMicros', 'stripeAccountId', 'welcomedAt', 'unsubscribedAt', 'createdAt', 'updatedAt'];
 
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
@@ -228,7 +233,7 @@ export class AccountRepo {
    * Claims the account's welcome email, which it gets once: sets welcomedAt
    * if it has none, and the account still has `email`, confirmed. Returns the
    * time it set, or null when the account is gone, has another address, is
-   * not confirmed or was welcomed already. Only the caller that gets a time
+   * not confirmed, unsubscribed or was welcomed already. Only the caller that gets a time
    * sends the email, so it is never sent twice.
    */
   async claimWelcome(accountId: string, email: string): Promise<string | null> {
@@ -239,7 +244,8 @@ export class AccountRepo {
           TableName: this.db.table,
           Key: key.account(accountId),
           UpdateExpression: 'SET welcomedAt = :now',
-          ConditionExpression: 'email = :email AND attribute_exists(emailVerifiedAt) AND attribute_not_exists(welcomedAt)',
+          ConditionExpression:
+            'email = :email AND attribute_exists(emailVerifiedAt) AND attribute_not_exists(welcomedAt) AND attribute_not_exists(unsubscribedAt)',
           ExpressionAttributeValues: { ':email': normalizeEmail(email), ':now': now },
         }),
       );
@@ -265,6 +271,32 @@ export class AccountRepo {
     } catch (err) {
       // Gone, or claimed again since: nothing to give back.
       if (!isConditionFailed(err)) throw err;
+    }
+  }
+
+  /**
+   * Unsubscribes the account from the emails it can do without, or
+   * subscribes it again; returns null if there is no such account.
+   */
+  async setUnsubscribed(accountId: string, unsubscribed: boolean): Promise<Account | null> {
+    const now = nowIso();
+    try {
+      const out = await this.db.doc.send(
+        new UpdateCommand({
+          TableName: this.db.table,
+          Key: key.account(accountId),
+          UpdateExpression: unsubscribed
+            ? 'SET unsubscribedAt = if_not_exists(unsubscribedAt, :now), updatedAt = :now'
+            : 'REMOVE unsubscribedAt SET updatedAt = :now',
+          ConditionExpression: 'attribute_exists(accountId)',
+          ExpressionAttributeValues: { ':now': now },
+          ReturnValues: 'ALL_NEW',
+        }),
+      );
+      return toAccount(out.Attributes!);
+    } catch (err) {
+      if (isConditionFailed(err)) return null;
+      throw err;
     }
   }
 
@@ -390,6 +422,7 @@ function toAccount(item: Record<string, unknown>): Account {
     balanceMicros: (item.balanceMicros as number | undefined) ?? 0,
     stripeAccountId: item.stripeAccountId as string | undefined,
     welcomedAt: item.welcomedAt as string | undefined,
+    unsubscribedAt: item.unsubscribedAt as string | undefined,
     createdAt: item.createdAt as string,
     updatedAt: item.updatedAt as string,
   };

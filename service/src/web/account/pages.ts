@@ -17,6 +17,7 @@
 //   /inbox           for the administrators: the messages accounts send them, and their answers
 //   /verify-email    opened from the emailed link: confirms the address
 //   /reset-password  ask for a reset link; opened from that link: choose a new password
+//   /unsubscribe     opened from the link at the foot of an email: stops the emails the account can do without
 //
 // They call the JSON API from their scripts (scripts.ts) and keep the session
 // token for the browser tab, where the docs page's Try it uses it too. Links
@@ -42,7 +43,7 @@ import { FAVICON, MARK, TRAP_FIELD, esc } from '../shared.js';
 import { ICONS, icon } from '../site/page.js';
 
 export const PAGES = [
-  'signup', 'login', 'account', 'chat', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'messages', 'admin', 'users', 'inbox', 'emails', 'customers', 'verify-email', 'reset-password',
+  'signup', 'login', 'account', 'chat', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'messages', 'admin', 'users', 'inbox', 'emails', 'customers', 'verify-email', 'reset-password', 'unsubscribe',
 ] as const;
 export type PageName = (typeof PAGES)[number];
 
@@ -114,6 +115,7 @@ const TITLES: Record<PageName, string> = {
   customers: 'Private AI customers',
   'verify-email': 'Verify your email',
   'reset-password': 'Reset your password',
+  unsubscribe: 'Unsubscribe',
 };
 
 export function renderPage(name: PageName, o: PageOptions): string {
@@ -721,7 +723,7 @@ ${EMAIL_PERIODS.map((d) => `<option value="${d}"${d === 30 ? ' selected' : ''}>L
 </div>
 <section class="card" aria-labelledby="welcome-title">
 <div class="card-head"><h2 id="welcome-title">Welcome email</h2><p class="hint" id="welcome-counts"></p></div>
-<p>“${esc(WELCOME_SUBJECT)}” goes once to each account with a confirmed address. It shows their address, and links to the <a href="/#faq">FAQ</a> and to their <a href="/messages">Messages</a> page. Sending it again later reaches only the accounts confirmed since.</p>
+<p>“${esc(WELCOME_SUBJECT)}” goes once to each account with a confirmed address. It shows their address, and links to the <a href="/#faq">FAQ</a> and to their <a href="/messages">Messages</a> page. Sending it again later reaches only the accounts confirmed since. It ends with a link to unsubscribe, and mail programs show their own Unsubscribe button for it; an account that unsubscribed is not sent it.</p>
 <div class="actions"><button type="button" id="welcome-send" class="primary" hidden></button><button type="button" id="welcome-test" class="secondary">Email it to me</button></div>
 <p class="hint" id="welcome-status" role="status" tabindex="-1"></p>
 </section>
@@ -893,6 +895,13 @@ ${Object.entries(EMAIL_KIND_LABELS).map(([kind, label]) => `<option value="${kin
 <div class="actions" id="next" hidden>
 <a class="primary" id="continue" href="/account">Continue to your account</a>
 <button type="button" id="retry" class="secondary" hidden>Try again</button>
+</div>`,
+
+  unsubscribe: () => `<h1 id="title" tabindex="-1">Unsubscribing…</h1>
+<p class="lead" id="message"></p>
+<div class="actions" id="next" hidden>
+<a class="primary" href="/">Go to n-dexed cloud</a>
+<button type="button" id="toggle" class="secondary" hidden></button>
 </div>`,
 
   customers: () => `<p class="lead" id="loading">Loading customers…</p>

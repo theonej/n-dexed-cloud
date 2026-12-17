@@ -425,6 +425,15 @@ describe('responses match the documentation', () => {
     check('POST /v1/admin/welcome-email/send', await call('POST', '/v1/admin/welcome-email/send'));
     await h.services.outbox.idle();
 
+    // unsubscribing, with the link in a welcome email: as the mail program's button does it, as the page does, and undone
+    const oneClick = new URL(h.mailer.sent.findLast((m) => m.kind === 'welcome' && m.to === ADMIN)!.unsubscribeUrl!);
+    const unsubscribeToken = oneClick.searchParams.get('token')!;
+    check('POST /v1/email/unsubscribe', await call('POST', oneClick.pathname + oneClick.search));
+    check('POST /v1/email/unsubscribe', await call('POST', '/v1/email/unsubscribe', { body: { token: unsubscribeToken } }));
+    check('POST /v1/email/unsubscribe', await call('POST', '/v1/email/unsubscribe', { body: { token: `${unsubscribeToken}x` } }));
+    check('POST /v1/email/resubscribe', await call('POST', '/v1/email/resubscribe', { body: { token: unsubscribeToken } }));
+    check('POST /v1/email/resubscribe', await call('POST', '/v1/email/resubscribe', { body: {} }));
+
     // messages: an account writes to the administrators, who answer
     const noConversation = 'conv_00000000000000000000';
     check('GET /v1/conversations', await call('GET', '/v1/conversations', { token }));
@@ -573,6 +582,8 @@ describe('responses match the documentation', () => {
       'POST /v1/admin/welcome-email/test 503',
       'POST /v1/admin/welcome-email/send 401',
       'POST /v1/admin/welcome-email/send 403',
+      'POST /v1/email/unsubscribe 400',
+      'POST /v1/email/resubscribe 400',
       'GET /v1/conversations 401',
       'GET /v1/conversations 403',
       'POST /v1/conversations 400',

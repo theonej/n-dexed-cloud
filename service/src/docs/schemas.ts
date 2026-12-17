@@ -281,7 +281,8 @@ export const WelcomeEmail = z.strictObject({
   subject: z.string().meta({ examples: ['Welcome to n-dexed cloud'] }),
   confirmed: count.meta({ description: 'Accounts with a confirmed address.' }),
   welcomed: count.meta({ description: 'Of those, the ones that have had the welcome email.' }),
-  waiting: count.meta({ description: 'Of those, the ones that have not: sending it reaches these.' }),
+  waiting: count.meta({ description: 'Of those, the ones that have not, and have not unsubscribed: sending it reaches these.' }),
+  unsubscribed: count.meta({ description: 'Of the confirmed accounts, the ones that unsubscribed from emails like it. Those that have not had it never get it.' }),
   sending: z.boolean().meta({ description: 'Whether the server that answered is sending it now. Another server of the service may be.' }),
 });
 
@@ -292,6 +293,17 @@ export const WelcomeEmailSend = WelcomeEmail.extend({
 export const WelcomeEmailTest = z.strictObject({
   object: z.literal('welcome_email_test'),
   to: z.string().meta({ description: 'Your own address, where it was sent.', examples: ['root@example.com'] }),
+});
+
+// ---- unsubscribing ----
+
+export const EmailSubscription = z.strictObject({
+  object: z.literal('email_subscription'),
+  email: z.string().meta({ description: 'The address of the account the link is for.', examples: ['ada@example.com'] }),
+  subscribed: z.boolean().meta({
+    description:
+      'Whether the account gets the emails it can do without, such as the welcome email. Emails about the account, such as password resets and answers to its messages, it always gets.',
+  }),
 });
 
 // ---- conversations with the administrators ----
@@ -1048,6 +1060,7 @@ export type AdminEmailListView = z.infer<typeof AdminEmailList>;
 export type WelcomeEmailView = z.infer<typeof WelcomeEmail>;
 export type WelcomeEmailSendView = z.infer<typeof WelcomeEmailSend>;
 export type WelcomeEmailTestView = z.infer<typeof WelcomeEmailTest>;
+export type EmailSubscriptionView = z.infer<typeof EmailSubscription>;
 export type ConversationView = z.infer<typeof Conversation>;
 export type ConversationMessageView = z.infer<typeof ConversationMessage>;
 export type AdminConversationView = z.infer<typeof AdminConversation>;

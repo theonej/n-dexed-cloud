@@ -37,7 +37,11 @@ async function send(h: Harness, token: string) {
   return res;
 }
 
-const LINKS = { faqUrl: 'https://cloud.example.org/#faq', messagesUrl: 'https://cloud.example.org/messages' };
+const LINKS = {
+  faqUrl: 'https://cloud.example.org/#faq',
+  messagesUrl: 'https://cloud.example.org/messages',
+  unsubscribe: { page: 'https://cloud.example.org/unsubscribe#t0k', oneClick: 'https://cloud.example.org/v1/email/unsubscribe?token=t0k' },
+};
 
 describe('the welcome email', () => {
   it('shows their address, and links to the FAQ and to their Messages page', () => {
@@ -70,7 +74,7 @@ describe('sending it', () => {
     await h.signup(unique('eve'), undefined, { verify: false });
 
     const before = await status(h, root.token);
-    expect(before).toEqual({ object: 'welcome_email', subject: 'Welcome to n-dexed cloud', confirmed: 3, welcomed: 0, waiting: 3, sending: false });
+    expect(before).toEqual({ object: 'welcome_email', subject: 'Welcome to n-dexed cloud', confirmed: 3, welcomed: 0, waiting: 3, unsubscribed: 0, sending: false });
     const res = await send(h, root.token);
     expect(res.status).toBe(202);
     expect(res.body).toEqual({ ...before, sending: true, queued: 3 });
@@ -236,7 +240,14 @@ describe('the Emails page', () => {
 
 describe('the local preview', () => {
   const BASE = 'http://127.0.0.1:8080';
-  const preview = (to: string) => welcomeEmail({ to, accountId: 'acct_preview', faqUrl: `${BASE}/#faq`, messagesUrl: `${BASE}/messages` });
+  const preview = (to: string) =>
+    welcomeEmail({
+      to,
+      accountId: 'acct_preview',
+      faqUrl: `${BASE}/#faq`,
+      messagesUrl: `${BASE}/messages`,
+      unsubscribe: { page: `${BASE}/unsubscribe#t0k`, oneClick: `${BASE}/v1/email/unsubscribe?token=t0k` },
+    });
 
   async function devApp() {
     const lines: string[] = [];
