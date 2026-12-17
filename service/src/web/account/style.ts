@@ -189,7 +189,7 @@ select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px
   grid-template-areas: "brand nav out";
   gap: 0.5rem 1.25rem;
   align-items: center;
-  max-width: 54rem;
+  max-width: 62rem;
   min-height: 3.9rem;
   margin: 0 auto;
   padding: 0.65rem 1.5rem;
@@ -267,7 +267,7 @@ select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px
 .signed + main.wide { padding-top: 2.75rem; }
 
 /* The machines, playground, API keys, earnings, billing and admin pages: wider, for their lists, tables, chart and conversation. */
-main.wide { max-width: 54rem; padding-top: 8vh; }
+main.wide { max-width: 62rem; padding-top: 8vh; }
 [tabindex="-1"]:focus { outline: none; }
 .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; margin: 0 0 1rem; }
 .tile, .card { background: var(--field); border: 1px solid var(--line); border-radius: 12px; }
@@ -607,8 +607,35 @@ code.cell-sub { padding: 0; background: none; font-size: 11.5px; word-break: bre
 .state.net::before { background: var(--accent); border-radius: 2px; }
 .fleet + .empty, .table-wrap + .empty { margin: 0.75rem 0 0; }
 
-/* With the Admin tab there are eight tabs: a little tighter, so they fit beside Log out. Narrower, they get a row of their own. */
-@media (min-width: 921px) {
+/* The messages and inbox pages: conversations with the administrators. */
+.conversations { display: grid; margin: 0; padding: 0; list-style: none; }
+.conversation { display: grid; gap: 0.3rem; padding: 0.8rem 0; border-bottom: 1px solid var(--line); }
+.conversation:first-child { padding-top: 0; }
+.conversation:last-child { padding-bottom: 0; border-bottom: 0; }
+.conversation-subject { justify-self: start; color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
+.conversation.unread .conversation-subject { font-weight: 650; }
+.conversation-meta { display: flex; flex-wrap: wrap; gap: 0.3rem 0.8rem; align-items: center; margin: 0; color: var(--faint); font-size: 13px; }
+.back { margin: 0 0 0.6rem; font-size: 13.5px; }
+.back a { color: var(--muted); }
+.back a::before { content: "← "; }
+.thread { display: grid; gap: 0.75rem; margin: 0 0 1.25rem; padding: 0; list-style: none; }
+.thread:empty { display: none; }
+.note { display: grid; gap: 0.3rem; min-width: 0; padding: 0.75rem 0.95rem 0.85rem; border: 1px solid var(--line); border-radius: 10px; }
+.note.from-admin { background: color-mix(in srgb, var(--accent) 6%, transparent); border-color: color-mix(in srgb, var(--accent) 22%, transparent); }
+.note-head { display: flex; flex-wrap: wrap; gap: 0.2rem 0.75rem; align-items: baseline; justify-content: space-between; margin: 0; font-size: 12.5px; }
+.note-who { color: var(--muted); font-weight: 600; overflow-wrap: anywhere; }
+.note-head time { color: var(--faint); font-variant-numeric: tabular-nums; }
+.note-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.6; }
+.thread + form, .thread ~ form { padding-top: 1.1rem; border-top: 1px solid var(--line); }
+.card > .alert:not(:empty) { margin: 0 0 1rem; }
+.fleet .subject { min-width: 12rem; }
+.fleet tr.waiting .subject .cell-main { font-weight: 650; }
+@media (forced-colors: active) {
+  .note.from-admin { border-color: CanvasText; }
+}
+
+/* With the Admin tab there are nine tabs: a little tighter, so they fit beside Log out. Narrower, they get a row of their own. */
+@media (min-width: 1041px) {
   .nav:has(.drop:not([hidden])) > a { padding-left: 0.45rem; padding-right: 0.45rem; }
   .nav:has(.drop:not([hidden])) .drop-button { padding-left: 0.45rem; padding-right: 0.3rem; }
 }
@@ -618,7 +645,7 @@ code.cell-sub { padding: 0; background: none; font-size: 11.5px; word-break: bre
 }
 
 /* Where the tabs don't fit between the mark and Log out: those two on one row, and the tabs across the whole of the next. */
-@media (max-width: 920px) {
+@media (max-width: 1040px) {
   .masthead { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "brand out" "nav nav"; gap: 0.55rem 1rem; padding: 0.7rem 1.5rem 0.55rem; }
   .nav { margin: 0 -0.25rem; overflow-x: auto; scrollbar-width: none; }
   .nav a { flex: 1 0 auto; padding: 0.5rem; text-align: center; }
@@ -634,7 +661,7 @@ code.cell-sub { padding: 0; background: none; font-size: 11.5px; word-break: bre
   .tile .tile-value { font-size: 1.35rem; }
   .col[aria-pressed="true"] .cap { display: none; }
 }
-/* Phones: tighter tabs, so more of the seven fit on one row; the rest scroll. */
+/* Phones: tighter tabs, so more of them fit on one row; the rest scroll. */
 @media (max-width: 420px) {
   .nav a { padding: 0.4rem 0.3rem; font-size: 13px; }
   .drop-button { padding: 0.4rem 0.2rem 0.4rem 0.3rem; font-size: 13px; }

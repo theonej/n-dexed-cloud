@@ -10,6 +10,8 @@ const PRODUCT = 'n-dexed cloud';
 
 interface Parts {
   kind: EmailKind;
+  /** The account it is about, for the record of emails sent. */
+  accountId?: string;
   to: string;
   subject: string;
   title: string;
@@ -47,7 +49,7 @@ ${p.notes.map((s) => para(s, 'margin:0 0 12px;color:#8e9198;font-size:13px')).jo
 </body>
 </html>
 `;
-  return { kind: p.kind, to: p.to, subject: p.subject, text, html };
+  return { kind: p.kind, to: p.to, subject: p.subject, text, html, ...(p.accountId ? { accountId: p.accountId } : {}) };
 }
 
 function duration(minutes: number): string {
@@ -115,6 +117,57 @@ export function emailChangedEmail(o: { to: string; newEmail: string }): Email {
     title: 'Your email address was changed',
     paragraphs: [`Your ${PRODUCT} account now uses ${o.newEmail} instead of ${o.to}. Sign-in and password resets use the new address.`],
     notes: ['If you did not make this change, someone else may know your password.'],
+  });
+}
+
+/**
+ * A message an account sent the administrators from its Messages page, for
+ * the address that gets them. The answer is written on the page (url), which
+ * keeps it with the conversation and emails the account a link: replying to
+ * this email would reach the sender address, not them.
+ */
+export function userMessageEmail(o: {
+  to: string;
+  accountId: string;
+  from: { name: string; email: string };
+  subject: string;
+  body: string;
+  /** Whether it starts the conversation, or follows earlier messages. */
+  first: boolean;
+  /** The conversation on the administrators' page. */
+  url: string;
+}): Email {
+  return compose({
+    kind: 'user_message',
+    accountId: o.accountId,
+    to: o.to,
+    subject: `${o.first ? 'Message' : 'Reply'} from ${o.from.email}: ${o.subject}`,
+    title: `${o.from.name} ${o.first ? 'sent you a message' : 'wrote back'}`,
+    paragraphs: [
+      `From: ${o.from.name} <${o.from.email}>`,
+      `Subject: ${o.subject}`,
+      ...o.body.split(/\n+/).map((s) => s.trim()).filter(Boolean),
+    ],
+    action: { label: 'Answer', url: o.url },
+    notes: ["Answer on the page: replying to this email doesn't reach them. They get an email with a link to your answer."],
+  });
+}
+
+/**
+ * Tells an account the administrators answered it. The answer is not in the
+ * email: the link opens it on the Messages page, which needs the account to
+ * be signed in.
+ */
+export function messageReplyEmail(o: { to: string; accountId: string; subject: string; url: string }): Email {
+  return compose({
+    kind: 'message_reply',
+    accountId: o.accountId,
+    to: o.to,
+    subject: `New reply: ${o.subject}`,
+    title: 'You have a reply',
+    paragraphs: [`The ${PRODUCT} team answered your message “${o.subject}”.`],
+    action: { label: 'Read the reply', url: o.url },
+    notes: ['Log in to your account to read it: the reply is not in this email.'],
   });
 }
 

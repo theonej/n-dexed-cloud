@@ -8,6 +8,7 @@
 // Bodies produced by machines are loose: n-dexed may add fields.
 
 import { z } from 'zod';
+import { CONVERSATION_LIST_MAX, CONVERSATION_MAX_MESSAGES } from '../db/conversations.js';
 import { EMAIL_KINDS, EMAIL_LIST_MAX } from '../db/emails.js';
 
 const timestamp = z.iso.datetime();
@@ -254,10 +255,11 @@ export const AdminEmail = z.strictObject({
   kind: z.enum(EMAIL_KINDS).meta({
     description:
       'What it was: `verify_email` (a new account\'s address), `confirm_new_email` (a change of address), `password_reset`, `password_changed`, ' +
-      '`email_changed` (to the old address, once a change is confirmed), `sales_inquiry` (the form for companies) or `daily_report`.',
+      '`email_changed` (to the old address, once a change is confirmed), `sales_inquiry` (the form for companies), `daily_report`, ' +
+      '`user_message` (an account wrote to the administrators) or `message_reply` (an administrator answered an account).',
   }),
   to: z.string().meta({ examples: ['ada@example.com'] }),
-  accountId: z.string().nullable().meta({ description: 'The account it was about. `null` for sales inquiries and daily reports.' }),
+  accountId: z.string().nullable().meta({ description: 'The account it was about: for a `user_message`, the account that wrote. `null` for sales inquiries and daily reports.' }),
   status: z.enum(['sent', 'failed']).meta({ description: '`sent`: the mail service accepted it, which does not mean it arrived. `failed`: it refused or could not be reached.' }),
   error: z.string().nullable().meta({ description: 'For a failed email, the mail service\'s error name.', examples: [null, 'MessageRejected'] }),
   sentAt: timestamp,
@@ -270,6 +272,69 @@ export const AdminEmailList = z.strictObject({
   truncated: z.boolean().meta({ description: `Whether there were more emails in those days than the most one answer lists (${EMAIL_LIST_MAX.toLocaleString('en-US')}), which are the newest.` }),
   data: z.array(AdminEmail),
 });
+
+// ---- conversations with the administrators ----
+
+const author = z.enum(['user', 'admin']);
+
+export const Conversation = z.strictObject({
+  id: z.string().meta({ examples: ['conv_4e5f60718293a4b5c6d7'] }),
+  object: z.literal('conversation'),
+  subject: z.string().meta({ examples: ['Payouts to a bank in Canada'] }),
+  messages: count.meta({ description: `How many messages it holds, at most ${CONVERSATION_MAX_MESSAGES}.` }),
+  lastFrom: author.meta({ description: 'Who wrote the latest message: `user`, the account, or `admin`, the n-dexed team.' }),
+  lastMessageAt: timestamp,
+  unread: z.boolean().meta({ description: 'Whether the latest message is an answer you have not opened yet. Getting the conversation opens it.' }),
+  createdAt: timestamp,
+});
+
+export const ConversationMessage = z.strictObject({
+  id: z.string().meta({ examples: ['msg_0a1b2c3d4e5f60718293'] }),
+  object: z.literal('message'),
+  from: author.meta({ description: '`user`: written by the account. `admin`: an answer from the n-dexed team.' }),
+  body: z.string().meta({ examples: ['Can my earnings be paid to a bank in Canada?'] }),
+  createdAt: timestamp,
+});
+
+export const ConversationList = z.strictObject({ object: z.literal('list'), data: z.array(Conversation) });
+
+export const ConversationDetail = z.strictObject({
+  conversation: Conversation,
+  messages: z.array(ConversationMessage).meta({ description: 'Oldest first.' }),
+});
+
+export const ConversationMessageResult = z.strictObject({ conversation: Conversation, message: ConversationMessage });
+
+export const AdminConversation = Conversation.omit({ unread: true }).extend({
+  account: z
+    .strictObject({
+      id: z.string().meta({ examples: ['acct_5d1e2f3a4b5c6d7e8f90'] }),
+      email: z.string().nullable().meta({ description: 'Its address now. `null`: the account no longer exists.', examples: ['ada@example.com'] }),
+      name: z.string().nullable().meta({ examples: ['Ada'] }),
+    })
+    .meta({ description: 'The account that wrote.' }),
+  readByUserAt: timestamp.nullable().meta({ description: 'When the account last opened the conversation, which marks the answers before it read.' }),
+});
+
+export const AdminConversationMessage = ConversationMessage.extend({
+  author: z.string().nullable().meta({
+    description: "For an administrator's answer, the address of the administrator who wrote it, or `null` if that account no longer exists. `null` for the account's own messages.",
+    examples: [null, 'root@example.com'],
+  }),
+});
+
+export const AdminConversationList = z.strictObject({
+  object: z.literal('list'),
+  truncated: z.boolean().meta({ description: `Whether there were more conversations than the most one answer lists (${CONVERSATION_LIST_MAX.toLocaleString('en-US')}), which are those with the latest messages.` }),
+  data: z.array(AdminConversation),
+});
+
+export const AdminConversationDetail = z.strictObject({
+  conversation: AdminConversation,
+  messages: z.array(AdminConversationMessage).meta({ description: 'Oldest first.' }),
+});
+
+export const AdminConversationMessageResult = z.strictObject({ conversation: AdminConversation, message: AdminConversationMessage });
 
 export const RegisteredMachine = z.strictObject({
   machine: Machine,
@@ -959,6 +1024,10 @@ export const WebhookReceived = z.strictObject({ received: z.literal(true) });
 export type AccountView = z.infer<typeof Account>;
 export type AdminUserListView = z.infer<typeof AdminUserList>;
 export type AdminEmailListView = z.infer<typeof AdminEmailList>;
+export type ConversationView = z.infer<typeof Conversation>;
+export type ConversationMessageView = z.infer<typeof ConversationMessage>;
+export type AdminConversationView = z.infer<typeof AdminConversation>;
+export type AdminConversationMessageView = z.infer<typeof AdminConversationMessage>;
 export type ApiKeyView = z.infer<typeof ApiKey>;
 export type CustomerView = z.infer<typeof Customer>;
 export type CustomerRouterView = z.infer<typeof CustomerRouter>;

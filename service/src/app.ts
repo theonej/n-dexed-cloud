@@ -11,6 +11,7 @@ import { adminRoutes } from './routes/admin.js';
 import { billingRoutes } from './routes/billing.js';
 import { docsRoutes } from './routes/docs.js';
 import { contactRoutes } from './routes/contact.js';
+import { conversationRoutes } from './routes/conversations.js';
 import { downloadRoutes } from './routes/downloads.js';
 import { earningsRoutes } from './routes/earnings.js';
 import { payoutRoutes } from './routes/payouts.js';
@@ -148,6 +149,7 @@ export function buildApp(opts: BuildOptions) {
   playgroundRoutes(app, services);
   downloadRoutes(app, services);
   contactRoutes(app, services);
+  conversationRoutes(app, services);
   billingRoutes(app, services);
   payoutRoutes(app, services);
   routerReportRoutes(app, services);

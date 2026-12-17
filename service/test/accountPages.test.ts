@@ -292,8 +292,8 @@ describe('what the pages rely on from the API', () => {
 });
 
 describe('the machines and API keys pages', () => {
-  const TABS = ['account', 'chat', 'machines', 'playground', 'api-keys', 'earnings', 'billing'] as const;
-  const ADMIN_PAGES = ['admin', 'users', 'emails', 'customers'] as const;
+  const TABS = ['account', 'chat', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'messages'] as const;
+  const ADMIN_PAGES = ['admin', 'users', 'inbox', 'emails', 'customers'] as const;
   const SIGNED_IN = [...TABS, ...ADMIN_PAGES] as const;
 
   it('link the signed-in pages to one another, each marking itself, in a bar with the mark and Log out', () => {
@@ -310,7 +310,7 @@ describe('the machines and API keys pages', () => {
       expect(nav, page).toContain(
         `<div class="drop"${admin ? '' : ' hidden'}><button type="button" class="drop-button${admin ? ' current' : ''}" aria-expanded="false" aria-controls="admin-menu">Admin<svg`,
       );
-      expect(nav, page).toMatch(/<div class="drop-menu" id="admin-menu" hidden><a href="\/admin"[^>]*>All machines<\/a><a href="\/users"[^>]*>Users<\/a><a href="\/emails"[^>]*>Emails<\/a><a href="\/customers"[^>]*>Customers<\/a><\/div><\/div><\/nav>$/);
+      expect(nav, page).toMatch(/<div class="drop-menu" id="admin-menu" hidden><a href="\/admin"[^>]*>All machines<\/a><a href="\/users"[^>]*>Users<\/a><a href="\/inbox"[^>]*>Inbox<\/a><a href="\/emails"[^>]*>Emails<\/a><a href="\/customers"[^>]*>Customers<\/a><\/div><\/div><\/nav>$/);
       expect(nav.match(/ hidden/g) ?? [], page).toHaveLength(admin ? 1 : 2);
       // The mark leads to the website; Log out comes after the tabs.
       expect(bar, page).toMatch(/^<header class="top signed"><div class="masthead"><a class="brand" href="\/"><svg class="mark"/);

@@ -7,6 +7,7 @@
 // forgets it; sessions are signed tokens that expire on their own, and changing
 // the password ends all of them.
 
+import { CONVERSATION_MAX_MESSAGES } from '../../db/conversations.js';
 import { MACHINE_NAME_MAX_LENGTH } from '../../machines/service.js';
 import {
   PLAYGROUND_MAX_DOCUMENT_BYTES,
@@ -293,8 +294,12 @@ const LOGIN = `
   const next = new URLSearchParams(location.search).get("next");
   // The billing page, back from a checkout, keeps the payment it is waiting for.
   const back = /^\\/billing(\\?payment=pay_[0-9a-f]{20}(&cancelled=1)?)?$/;
+  // The messages pages, opened from an email's link to a conversation.
+  const conversation = /^\\/(messages|inbox)(\\?id=conv_[0-9a-f]{20})?$/;
   const destination =
-    next === "/downloads" || next === "/earnings" || next === "/admin" || next === "/users" || next === "/emails" || next === "/customers" || back.test(next || "") ? next : "/account";
+    next === "/downloads" || next === "/earnings" || next === "/admin" || next === "/users" || next === "/emails" || next === "/customers" || back.test(next || "") || conversation.test(next || "")
+      ? next
+      : "/account";
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -4040,6 +4045,497 @@ const CUSTOMERS = `
   load();
 `;
 
+/**
+ * What the messages and inbox pages share, after MANAGE_HELPERS: a
+ * conversation's messages as items of a list, and following a link to a
+ * conversation within the page.
+ */
+const THREAD_HELPERS = `
+  const CONVERSATION_ID = /^conv_[0-9a-f]{20}$/;
+  const plural = (n, one, many) => count(n) + " " + (n === 1 ? one : many);
+  const state = (label, kind) => make("span", "state " + kind, label);
+
+  /** One message: who wrote it (who names them), when, and what, as written. */
+  function note(m, who) {
+    const li = make("li", "note " + (m.from === "admin" ? "from-admin" : "from-user"));
+    const head = make("p", "note-head");
+    head.append(make("span", "note-who", who(m)), time(m.createdAt, moment(m.createdAt)));
+    li.append(head, make("p", "note-body", m.body));
+    return li;
+  }
+
+  /** A link that opens a conversation on this page; with a modifier key, the browser opens it as usual. */
+  function opener(href, text, open) {
+    const a = link(href, text);
+    a.addEventListener("click", (event) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      open();
+    });
+    return a;
+  }
+
+  /** The conversation the address names, if any. */
+  function linkedConversation() {
+    const id = new URLSearchParams(location.search).get("id");
+    return id && CONVERSATION_ID.test(id) ? id : null;
+  }
+
+  /** Where a 400 points, by the field its message names. */
+  function fieldOf(r, fields) {
+    if (r.status !== 400) return null;
+    const message = r.error.message || "";
+    for (const [name, input] of fields) if (message.startsWith(name + ":")) return input;
+    return null;
+  }
+`;
+
+const MESSAGES = `
+  const token = session.get();
+  if (!token) {
+    location.replace("/login?next=" + encodeURIComponent(location.pathname + location.search));
+    return;
+  }
+  function signOut() {
+    session.clear();
+    location.replace("/login");
+  }
+  $("logout").addEventListener("click", signOut);
+
+  const listView = $("list-view");
+  const thread = $("thread");
+  const compose = $("compose");
+  const subject = $("subject");
+  const message = $("message");
+  const composeSubmit = $("compose-submit");
+  const reply = $("reply");
+  const replyMessage = $("reply-message");
+  const replySubmit = $("reply-submit");
+  clearOnInput([subject, message, replyMessage]);
+
+  /** The account's conversations, latest message first. */
+  let conversations = [];
+  let verified = false;
+  /** The conversation showing, or null while the list shows. */
+  let showing = null;
+  const who = (m) => (m.from === "admin" ? "n-dexed cloud" : "You");
+
+  async function load() {
+    const [a, c] = await Promise.all([api("GET", "/v1/account", undefined, token), api("GET", "/v1/conversations", undefined, token)]);
+    if (a.status === 401 || c.status === 401) return signOut();
+    $("loading").hidden = true;
+    const failed = !a.ok || !a.body ? a : !c.ok || !c.body ? c : null;
+    if (failed) {
+      $("load-error").textContent = trouble(failed, "Could not load your messages");
+      return;
+    }
+    // The Admin tab shows for administrators only.
+    const adminTab = document.querySelector(".nav .drop");
+    if (adminTab) adminTab.hidden = !session.admin(a.body.admin === true);
+    verified = a.body.emailVerified === true;
+    $("unverified").hidden = verified;
+    compose.hidden = !verified;
+    conversations = c.body.data;
+    $("main").hidden = false;
+    renderList();
+    const linked = linkedConversation();
+    if (linked) await open(linked, false);
+  }
+
+  function renderList() {
+    $("conversations").replaceChildren(...conversations.map(item));
+    $("no-conversations").hidden = conversations.length > 0;
+  }
+
+  function item(c) {
+    const li = make("li", "conversation" + (c.unread ? " unread" : ""));
+    const a = opener("/messages?id=" + c.id, c.subject, () => open(c.id, true));
+    a.className = "conversation-subject";
+    const meta = make("p", "conversation-meta");
+    meta.append(
+      c.unread ? state("New answer", "busy") : c.lastFrom === "admin" ? state("Answered", "ok") : state("Waiting for an answer", "wait"),
+      make("span", "", plural(c.messages, "message", "messages")),
+      time(c.lastMessageAt, ago(c.lastMessageAt)),
+    );
+    li.append(a, meta);
+    return li;
+  }
+
+  /** Puts a conversation, as the server returned it, in the list: latest message first. */
+  function remember(c) {
+    conversations = [c, ...conversations.filter((x) => x.id !== c.id)].sort((x, y) => y.lastMessageAt.localeCompare(x.lastMessageAt));
+    renderList();
+  }
+
+  function showList(push) {
+    showing = null;
+    if (push) history.pushState(null, "", "/messages");
+    thread.hidden = true;
+    listView.hidden = false;
+    $("list-title").focus();
+  }
+
+  function showThread(c, messages) {
+    $("thread-title").textContent = c.subject;
+    $("thread-error").textContent = "";
+    $("thread-messages").replaceChildren(...messages.map((m) => note(m, who)));
+    const full = c.messages >= ${CONVERSATION_MAX_MESSAGES};
+    reply.hidden = full || !verified;
+    $("thread-full").hidden = !full;
+  }
+
+  async function open(id, push) {
+    showing = id;
+    if (push) history.pushState(null, "", "/messages?id=" + id);
+    listView.hidden = true;
+    thread.hidden = false;
+    $("thread-title").textContent = "Loading…";
+    $("thread-error").textContent = "";
+    $("thread-messages").replaceChildren();
+    $("reply-status").textContent = "";
+    $("reply-error").textContent = "";
+    reply.hidden = true;
+    $("thread-full").hidden = true;
+    const r = await api("GET", "/v1/conversations/" + id, undefined, token);
+    if (r.status === 401) return signOut();
+    // Another conversation, or the list, was opened meanwhile.
+    if (showing !== id) return;
+    if (!r.ok || !r.body) {
+      $("thread-title").textContent = "Message";
+      $("thread-error").textContent =
+        r.status === 404
+          ? "This conversation isn't in this account. If an email led you here, log out and log in with the address it was sent to."
+          : trouble(r, "Could not load the conversation");
+    } else {
+      showThread(r.body.conversation, r.body.messages);
+      // Opening it marked its answers read.
+      remember(r.body.conversation);
+    }
+    $("thread-title").focus();
+  }
+
+  $("back").addEventListener("click", (event) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    showList(true);
+  });
+  addEventListener("popstate", () => {
+    const id = linkedConversation();
+    if (id) open(id, false);
+    else showList(false);
+  });
+
+  compose.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (composeSubmit.disabled) return;
+    $("compose-error").textContent = "";
+    const problems = [];
+    if (!subject.value.trim()) problems.push([subject, "Enter a subject."]);
+    if (!message.value.trim()) problems.push([message, "Write your message."]);
+    if (report(problems)) return;
+    busy(composeSubmit, "Sending…");
+    const r = await api("POST", "/v1/conversations", { subject: subject.value, message: message.value }, token);
+    idle(composeSubmit);
+    if (r.status === 401) return signOut();
+    if (r.status === 201 && r.body) {
+      subject.value = "";
+      message.value = "";
+      remember(r.body.conversation);
+      showing = r.body.conversation.id;
+      history.pushState(null, "", "/messages?id=" + showing);
+      listView.hidden = true;
+      thread.hidden = false;
+      showThread(r.body.conversation, r.body.messages);
+      $("reply-error").textContent = "";
+      $("reply-status").textContent = "Sent. We'll email you when there's an answer.";
+      $("thread-title").focus();
+      return;
+    }
+    if (r.error.code === "email_not_verified") {
+      verified = false;
+      $("unverified").hidden = false;
+      compose.hidden = true;
+      return;
+    }
+    const field = fieldOf(r, [["subject", subject], ["message", message]]);
+    if (field) return fail(field, field === subject ? "Use one line of text." : "This message can't be sent as it is: " + r.error.message + ".");
+    $("compose-error").textContent = trouble(r, "Could not send the message");
+  });
+
+  reply.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (replySubmit.disabled || !showing) return;
+    const id = showing;
+    $("reply-error").textContent = "";
+    $("reply-status").textContent = "";
+    if (report(replyMessage.value.trim() ? [] : [[replyMessage, "Write your message."]])) return;
+    busy(replySubmit, "Sending…");
+    const r = await api("POST", "/v1/conversations/" + id + "/messages", { message: replyMessage.value }, token);
+    idle(replySubmit);
+    if (r.status === 401) return signOut();
+    if (showing !== id) return;
+    if (r.status === 201 && r.body) {
+      replyMessage.value = "";
+      $("thread-messages").append(note(r.body.message, who));
+      remember(r.body.conversation);
+      if (r.body.conversation.messages >= ${CONVERSATION_MAX_MESSAGES}) {
+        reply.hidden = true;
+        $("thread-full").hidden = false;
+      }
+      $("reply-status").textContent = "Sent. We'll email you when there's an answer.";
+      return;
+    }
+    if (r.error.code === "conversation_full") {
+      reply.hidden = true;
+      $("thread-full").hidden = false;
+      return;
+    }
+    if (r.status === 404) return void ($("reply-error").textContent = "This conversation no longer exists.");
+    if (fieldOf(r, [["message", replyMessage]])) return fail(replyMessage, "This message can't be sent as it is: " + r.error.message + ".");
+    $("reply-error").textContent = trouble(r, "Could not send the message");
+  });
+
+  load();
+`;
+
+const INBOX = `
+  const token = session.get();
+  if (!token) {
+    location.replace("/login?next=" + encodeURIComponent(location.pathname + location.search));
+    return;
+  }
+  function signOut() {
+    session.clear();
+    location.replace("/login");
+  }
+  $("logout").addEventListener("click", signOut);
+
+  const search = $("search");
+  const filter = $("filter");
+  const listStatus = $("list-status");
+  const detail = $("detail");
+  const answer = $("answer");
+  const answerMessage = $("answer-message");
+  const answerSubmit = $("answer-submit");
+  clearOnInput([answerMessage]);
+
+  /** Every conversation, latest message first. */
+  let conversations = [];
+  let loadedAt = 0;
+  let loading = null;
+  /** The conversation whose messages show, if any. */
+  let shownId = null;
+
+  const FILTERS = {
+    "": () => true,
+    waiting: (c) => c.lastFrom === "user",
+    answered: (c) => c.lastFrom === "admin",
+  };
+  /** The account as the page names it. */
+  const sender = (c) => c.account.name || c.account.email || "A deleted account";
+  const withHaystack = (c) => ({ ...c, haystack: [c.subject, c.account.email || "", c.account.name || "", c.account.id, c.id].join(" ").toLowerCase() });
+
+  function denied() {
+    session.admin(false);
+    $("loading").hidden = true;
+    $("main").hidden = true;
+    $("denied").hidden = false;
+  }
+
+  /** Fetches every conversation and shows them; one fetch at a time. */
+  function load() {
+    loading ??= (async () => {
+      const r = await api("GET", "/v1/admin/conversations", undefined, token);
+      loading = null;
+      if (r.status === 401) return signOut();
+      if (r.status === 403) return denied();
+      $("loading").hidden = true;
+      if (!r.ok || !r.body) {
+        // A failed refresh keeps showing what was loaded before.
+        if (loadedAt) return void (listStatus.textContent = trouble(r, "Could not refresh"));
+        $("load-error").textContent = trouble(r, "Could not load the messages");
+        return;
+      }
+      session.admin(true);
+      conversations = r.body.data.map(withHaystack);
+      $("truncated").hidden = !r.body.truncated;
+      loadedAt = Date.now();
+      $("load-error").textContent = "";
+      $("main").hidden = false;
+      renderAll();
+      stamp();
+    })();
+    return loading;
+  }
+
+  function renderAll() {
+    tiles();
+    counts();
+    render();
+  }
+
+  function tiles() {
+    const latest = conversations[0];
+    $("t-waiting").textContent = count(conversations.filter(FILTERS.waiting).length);
+    $("t-total").textContent = count(conversations.length);
+    $("t-accounts").textContent = "From " + plural(new Set(conversations.map((c) => c.account.id)).size, "account", "accounts");
+    $("t-latest").textContent = latest ? ago(latest.lastMessageAt) : "\\u2014";
+    $("t-latest-sub").textContent = latest ? (latest.lastFrom === "user" ? "From " + sender(latest) : "Your answer to " + sender(latest)) : "None yet";
+  }
+
+  /** Each choice of the filter says how many it has. */
+  function counts() {
+    for (const option of filter.options) {
+      option.dataset.label ??= option.textContent;
+      option.textContent = option.dataset.label + " (" + count(conversations.filter(FILTERS[option.value]).length) + ")";
+    }
+  }
+
+  function render() {
+    const query = search.value.trim().toLowerCase();
+    const keep = FILTERS[filter.value] || FILTERS[""];
+    const kept = conversations.filter(keep);
+    const list = kept.filter((c) => !query || c.haystack.includes(query));
+    $("rows").replaceChildren(...list.map(row));
+    const none = $("none");
+    none.hidden = list.length > 0;
+    none.textContent = conversations.length === 0 ? "No messages yet." : kept.length === 0 && filter.value === "waiting" ? "Nothing is waiting for an answer." : "No conversation matches.";
+    $("shown").textContent = list.length === kept.length ? plural(kept.length, "conversation", "conversations") : count(list.length) + " of " + count(kept.length) + " shown";
+  }
+
+  function when(iso) {
+    const cell = make("td", "when");
+    cell.append(time(iso, day(iso)), make("span", "cell-sub", ago(iso)));
+    return cell;
+  }
+
+  function row(c) {
+    const tr = make("tr", c.lastFrom === "user" ? "waiting" : "");
+    const th = make("th", "subject");
+    th.scope = "row";
+    const a = opener("/inbox?id=" + c.id, c.subject, () => details(c.id, true));
+    a.className = "cell-main";
+    th.append(a);
+    const from = make("td", "owner");
+    from.append(make("span", "cell-main address", sender(c)));
+    if (c.account.email && c.account.name) from.append(make("span", "cell-sub address", c.account.email));
+    from.append(make("code", "cell-sub", c.account.id));
+    const status = make("td");
+    if (c.lastFrom === "user") status.append(state("Waiting", "wait"));
+    else {
+      status.append(state("Answered", "ok"));
+      const read = c.readByUserAt && c.readByUserAt >= c.lastMessageAt;
+      status.append(make("span", "cell-sub", read ? "Read" : "Not read yet"));
+    }
+    tr.append(th, from, status, make("td", "num", count(c.messages)), when(c.lastMessageAt));
+    return tr;
+  }
+
+  /** Puts a conversation, as the server returned it, in the list. */
+  function remember(c) {
+    conversations = [withHaystack(c), ...conversations.filter((x) => x.id !== c.id)].sort((x, y) => y.lastMessageAt.localeCompare(x.lastMessageAt));
+    renderAll();
+  }
+
+  function full(c) {
+    const isFull = c.messages >= ${CONVERSATION_MAX_MESSAGES};
+    answer.hidden = isFull;
+    $("detail-full").hidden = !isFull;
+  }
+
+  async function details(id, focus) {
+    shownId = id;
+    history.replaceState(null, "", "/inbox?id=" + id);
+    detail.hidden = false;
+    $("detail-title").textContent = "Loading…";
+    $("detail-meta").textContent = "";
+    $("detail-error").textContent = "";
+    $("answer-error").textContent = "";
+    $("answer-status").textContent = "";
+    $("detail-messages").replaceChildren();
+    answer.hidden = true;
+    $("detail-full").hidden = true;
+    if (focus) $("detail-title").focus();
+    const r = await api("GET", "/v1/admin/conversations/" + id, undefined, token);
+    if (r.status === 401) return signOut();
+    if (r.status === 403) return denied();
+    // Another conversation was opened, or this one closed, meanwhile.
+    if (shownId !== id) return;
+    if (!r.ok || !r.body) {
+      $("detail-title").textContent = "Conversation";
+      $("detail-error").textContent = r.status === 404 ? "This conversation no longer exists: its account may have been deleted." : trouble(r, "Could not load the conversation");
+    } else {
+      const c = r.body.conversation;
+      $("detail-title").textContent = c.subject;
+      const meta = [c.account.email ? (c.account.name ? c.account.name + " <" + c.account.email + ">" : c.account.email) : "A deleted account", c.account.id, "started " + day(c.createdAt)];
+      $("detail-meta").textContent = meta.join(" · ");
+      const name = (m) => (m.from === "admin" ? m.author || "An administrator" : sender(c));
+      $("detail-messages").replaceChildren(...r.body.messages.map((m) => note(m, name)));
+      full(c);
+      remember(c);
+    }
+    if (focus) $("detail-title").focus();
+  }
+
+  $("detail-close").addEventListener("click", () => {
+    shownId = null;
+    detail.hidden = true;
+    history.replaceState(null, "", "/inbox");
+    $("list-title").focus();
+  });
+
+  answer.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (answerSubmit.disabled || !shownId) return;
+    const id = shownId;
+    $("answer-error").textContent = "";
+    $("answer-status").textContent = "";
+    if (report(answerMessage.value.trim() ? [] : [[answerMessage, "Write your answer."]])) return;
+    busy(answerSubmit, "Sending…");
+    const r = await api("POST", "/v1/admin/conversations/" + id + "/messages", { message: answerMessage.value }, token);
+    idle(answerSubmit);
+    if (r.status === 401) return signOut();
+    if (r.status === 403) return denied();
+    if (shownId !== id) return;
+    if (r.status === 201 && r.body) {
+      const c = r.body.conversation;
+      answerMessage.value = "";
+      $("detail-messages").append(note(r.body.message, (m) => m.author || "An administrator"));
+      remember(c);
+      full(c);
+      $("answer-status").textContent = c.account.email ? "Sent. " + c.account.email + " is emailed a link to it." : "Sent.";
+      return;
+    }
+    if (r.error.code === "conversation_full") return full({ messages: ${CONVERSATION_MAX_MESSAGES} });
+    if (r.status === 404) return void ($("answer-error").textContent = "This conversation no longer exists: its account may have been deleted.");
+    if (fieldOf(r, [["message", answerMessage]])) return fail(answerMessage, "This answer can't be sent as it is: " + r.error.message + ".");
+    $("answer-error").textContent = trouble(r, "Could not send the answer");
+  });
+
+  /** How long ago the list was loaded, kept current while the page is open. */
+  function stamp() {
+    if (loadedAt) $("updated").textContent = "Updated " + ago(new Date(loadedAt).toISOString());
+  }
+  setInterval(stamp, 30_000);
+
+  search.addEventListener("input", render);
+  filter.addEventListener("change", render);
+  $("refresh").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    busy(button, "Refreshing…");
+    listStatus.textContent = "";
+    await load();
+    idle(button);
+    if (!listStatus.textContent) listStatus.textContent = "Refreshed: " + plural(conversations.length, "conversation", "conversations") + ".";
+  });
+
+  load().then(() => {
+    const linked = linkedConversation();
+    if (linked && !$("main").hidden) details(linked, true);
+  });
+`;
+
 const EMAILS = `
   const token = session.get();
   if (!token) {
@@ -4282,8 +4778,10 @@ const BODY: Record<PageName, string> = {
   'api-keys': API_KEYS,
   earnings: EARNINGS,
   billing: BILLING,
+  messages: MESSAGES,
   admin: ADMIN,
   users: USERS,
+  inbox: INBOX,
   emails: EMAILS,
   customers: CUSTOMERS,
   'verify-email': VERIFY_EMAIL,
@@ -4293,8 +4791,9 @@ const BODY: Record<PageName, string> = {
 /**
  * Code some pages need besides the shared code: the account page offers
  * n-dexed for download; the chat, machines, playground, API keys, billing,
- * admin, users, emails and customers pages build lists; and the chat and playground pages
- * hold conversations, with files.
+ * messages, admin, users, inbox, emails and customers pages build lists; the
+ * chat and playground pages hold conversations with models, with files; and
+ * the messages and inbox pages show conversations with the administrators.
  */
 const EXTRA: Partial<Record<PageName, string>> = {
   account: DOWNLOAD_HELPERS,
@@ -4303,8 +4802,10 @@ const EXTRA: Partial<Record<PageName, string>> = {
   playground: MANAGE_HELPERS + CONVERSATION_HELPERS,
   'api-keys': MANAGE_HELPERS,
   billing: MANAGE_HELPERS,
+  messages: MANAGE_HELPERS + THREAD_HELPERS,
   admin: MANAGE_HELPERS,
   users: MANAGE_HELPERS,
+  inbox: MANAGE_HELPERS + THREAD_HELPERS,
   emails: MANAGE_HELPERS,
   customers: MANAGE_HELPERS,
 };

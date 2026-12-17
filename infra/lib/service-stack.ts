@@ -81,6 +81,11 @@ export interface ServiceStackProps extends StackProps {
    */
   readonly salesEmailTo?: string;
   /**
+   * The addresses emailed the messages accounts send the administrators from
+   * the Messages page. Without any, the administrators (adminEmails).
+   */
+  readonly messagesEmailTo?: string[];
+  /**
    * The S3 bucket of n-dexed binaries that signed-in people download, as the
    * n-dexed repository's release workflow publishes them. The service can list
    * it and read its objects, and hands out presigned links to them. Without
@@ -168,6 +173,15 @@ function salesEnvironment(salesEmailTo: string | undefined): Record<string, stri
   if (!to) return {};
   if (!/^[^\s@<>,]+@[^\s@<>,]+\.[^\s@<>,]+$/.test(to)) throw new Error(`salesEmailTo must be one email address; got ${JSON.stringify(to)}`);
   return { SALES_EMAIL_TO: to };
+}
+
+/** Who is emailed accounts' messages to the administrators, for the container; the administrators without any. */
+function messagesEnvironment(messagesEmailTo: string[] | undefined): Record<string, string> {
+  const list = (messagesEmailTo ?? []).map((a) => a.trim()).filter(Boolean);
+  for (const a of list) {
+    if (!/^[^\s@<>,]+@[^\s@<>,]+\.[^\s@<>,]+$/.test(a)) throw new Error(`messagesEmailTo must be addresses separated by commas; got ${JSON.stringify(a)}`);
+  }
+  return list.length ? { MESSAGES_EMAIL_TO: list.join(',') } : {};
 }
 
 /** The payout settings' container environment; checked here so a bad value fails the synth, not the tasks. */
@@ -338,6 +352,7 @@ export class ServiceStack extends Stack {
           ...reportEnvironment(props.report),
           ...adminEnvironment(props.adminEmails),
           ...salesEnvironment(props.salesEmailTo),
+          ...messagesEnvironment(props.messagesEmailTo),
           ...(props.binaries ? { BINARIES_BUCKET: props.binaries.bucket } : {}),
           ...(props.binaries?.region ? { BINARIES_REGION: props.binaries.region } : {}),
           ...paymentsEnvironment(props.payments),

@@ -18,6 +18,9 @@
 //   Stats start, report  STATS                 SINCE, REPORT#<yyyy-mm-dd>
 //   Email sent           ACCOUNT#<id>          SENT#<ISO time>#<emailId>  EMAILS / <ISO time>#<emailId> (db/emails.ts)
 //   Email sent, no acct  EMAILS                SENT#<ISO time>#<emailId>  EMAILS / <ISO time>#<emailId>
+//   Conversation         ACCOUNT#<id>          CONVO#<conversationId>     CONVERSATIONS / <latest message ISO time>#<conversationId>
+//   Conversation message ACCOUNT#<id>          CONVOMSG#<conversationId>#<ISO time>#<messageId>
+//   Conversation lookup  CONVO#<conversationId> CONVO                     (names the account: db/conversations.ts)
 //   Customer             CUSTOMER#<id>         CUSTOMER                   CUSTOMERS / CUSTOMER#<created>#<id>
 //   Customer's router    CUSTOMER#<id>         ROUTER#<routerId>
 //   Customer peak/day    CUSTOMER#<id>         REPORT#D#<yyyy-mm-dd>      (most machines reported that day)
@@ -27,7 +30,8 @@
 // db/customers.ts.
 //
 // GSI1 lists an account's machines and API keys, all customers, the emails
-// sent, and the accounts that have set up payouts (payees). GSI2 is
+// sent, every conversation with the administrators, and the accounts that
+// have set up payouts (payees). GSI2 is
 // sparse (only enabled machines carry it) and keys-only: it finds machines
 // whose health check is due.
 // "expiresAt" is the TTL attribute (epoch seconds).
@@ -55,6 +59,8 @@ export const key = {
   license: (hash: string) => ({ PK: `LICENSE#${hash}`, SK: 'LICENSE' }),
   payout: (accountId: string, payoutId: string) => ({ PK: `ACCOUNT#${accountId}`, SK: `PAYOUT#${payoutId}` }),
   payoutRun: (month: string) => ({ PK: 'PAYOUTS', SK: `RUN#${month}` }),
+  conversation: (accountId: string, conversationId: string) => ({ PK: `ACCOUNT#${accountId}`, SK: `CONVO#${conversationId}` }),
+  conversationLookup: (conversationId: string) => ({ PK: `CONVO#${conversationId}`, SK: 'CONVO' }),
 };
 
 export const pk = {
