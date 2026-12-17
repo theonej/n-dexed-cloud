@@ -251,7 +251,7 @@ const LOGIN = `
   // The billing page, back from a checkout, keeps the payment it is waiting for.
   const back = /^\\/billing(\\?payment=pay_[0-9a-f]{20}(&cancelled=1)?)?$/;
   const destination =
-    next === "/downloads" || next === "/earnings" || next === "/admin" || next === "/customers" || back.test(next || "") ? next : "/account";
+    next === "/downloads" || next === "/earnings" || next === "/admin" || next === "/users" || next === "/customers" || back.test(next || "") ? next : "/account";
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -3464,6 +3464,196 @@ const ADMIN = `
   load();
 `;
 
+const USERS = `
+  const token = session.get();
+  if (!token) {
+    location.replace("/login?next=/users");
+    return;
+  }
+  function signOut() {
+    session.clear();
+    location.replace("/login");
+  }
+  $("logout").addEventListener("click", signOut);
+
+  const rows = $("rows");
+  const search = $("search");
+  const filter = $("filter");
+  const listStatus = $("list-status");
+  /** Every account, each with the text search looks in. */
+  let users = [];
+  let loadedAt = 0;
+  let loading = null;
+  /** The column the table is sorted by: newest first until a header is chosen. */
+  let sort = { key: "joined", descending: true };
+
+  const DAY = 86400000;
+  const within = (u, days) => loadedAt - Date.parse(u.createdAt) <= days * DAY;
+  /** Which accounts each choice of the filter shows. */
+  const FILTERS = {
+    "": () => true,
+    verified: (u) => Boolean(u.emailVerifiedAt),
+    unverified: (u) => !u.emailVerifiedAt,
+    machines: (u) => u.machines > 0,
+    credit: (u) => u.balanceMicros > 0,
+    payouts: (u) => u.payoutAccount,
+    admins: (u) => u.admin,
+  };
+  const text = (a, b) => a.localeCompare(b, "en", { sensitivity: "base" });
+  const SORTS = {
+    email: (a, b) => text(a.email, b.email),
+    machines: (a, b) => a.machines - b.machines || a.onlineMachines - b.onlineMachines,
+    credit: (a, b) => a.balanceMicros - b.balanceMicros,
+    joined: (a, b) => a.createdAt.localeCompare(b.createdAt),
+  };
+  /** Columns of words start A to Z; columns of numbers and dates, largest or newest first. */
+  const FIRST_DESCENDING = new Set(["machines", "credit", "joined"]);
+
+  const plural = (n, one, many) => count(n) + " " + (n === 1 ? one : many);
+  // Credit is in micros (millionths of a dollar), shown exactly.
+  const places = (micros) => Math.max(2, String(Math.abs(micros) % 1000000).padStart(6, "0").replace(/0+$/, "").length);
+  /** "$25.00", "$0.000112", "−$0.50". */
+  function money(micros) {
+    const abs = Math.abs(micros);
+    const fraction = String(abs % 1000000).padStart(6, "0").slice(0, places(micros));
+    return (micros < 0 ? "\\u2212" : "") + "$" + count(Math.floor(abs / 1000000)) + "." + fraction;
+  }
+
+  /** Fetches every account and shows them; one fetch at a time. */
+  function load() {
+    loading ??= (async () => {
+      const r = await api("GET", "/v1/admin/users", undefined, token);
+      loading = null;
+      if (r.status === 401) return signOut();
+      $("loading").hidden = true;
+      if (r.status === 403) {
+        session.admin(false);
+        $("main").hidden = true;
+        $("denied").hidden = false;
+        return;
+      }
+      if (!r.ok || !r.body) {
+        // A failed refresh keeps showing what was loaded before.
+        if (loadedAt) return void (listStatus.textContent = trouble(r, "Could not refresh"));
+        $("load-error").textContent = trouble(r, "Could not load the accounts");
+        return;
+      }
+      session.admin(true);
+      users = r.body.data.map((u) => ({ ...u, haystack: [u.email, u.name, u.id, u.pendingEmail || ""].join(" ").toLowerCase() }));
+      loadedAt = Date.now();
+      $("load-error").textContent = "";
+      $("main").hidden = false;
+      tiles();
+      counts();
+      render();
+      stamp();
+    })();
+    return loading;
+  }
+
+  function tiles() {
+    const n = (keep) => users.filter(keep).length;
+    $("t-users").textContent = count(users.length);
+    $("t-verified").textContent = count(n(FILTERS.verified)) + " verified";
+    $("t-week").textContent = count(n((u) => within(u, 7)));
+    $("t-month").textContent = count(n((u) => within(u, 30))) + " in 30 days";
+    $("t-owners").textContent = count(n(FILTERS.machines));
+    $("t-online").textContent = count(n((u) => u.onlineMachines > 0)) + " with one online now";
+    $("t-credit").textContent = count(n(FILTERS.credit));
+    $("t-credit-total").textContent = money(users.reduce((sum, u) => sum + Math.max(0, u.balanceMicros), 0)) + " in all";
+  }
+
+  /** Each choice of the filter says how many accounts it has. */
+  function counts() {
+    for (const option of filter.options) {
+      option.dataset.label ??= option.textContent;
+      option.textContent = option.dataset.label + " (" + count(users.filter(FILTERS[option.value]).length) + ")";
+    }
+  }
+
+  function render() {
+    const query = search.value.trim().toLowerCase();
+    const keep = FILTERS[filter.value] || FILTERS[""];
+    const shown = users.filter((u) => keep(u) && (!query || u.haystack.includes(query)));
+    const compare = SORTS[sort.key];
+    const direction = sort.descending ? -1 : 1;
+    shown.sort((a, b) => direction * compare(a, b) || b.createdAt.localeCompare(a.createdAt));
+    rows.replaceChildren(...shown.map(row));
+
+    const none = $("none");
+    none.hidden = shown.length > 0;
+    none.textContent = users.length === 0 ? "Nobody has signed up yet." : "No account matches.";
+    const total = users.filter(keep).length;
+    $("shown").textContent = shown.length === total ? plural(total, "account", "accounts") : count(shown.length) + " of " + count(total) + " shown";
+    for (const th of document.querySelectorAll("th[data-sort]")) {
+      if (th.dataset.sort === sort.key) th.setAttribute("aria-sort", sort.descending ? "descending" : "ascending");
+      else th.removeAttribute("aria-sort");
+    }
+  }
+
+  const state = (label, kind) => make("span", "state " + kind, label);
+
+  function row(u) {
+    const tr = make("tr");
+
+    const who = make("th", "owner");
+    who.scope = "row";
+    who.append(make("span", "cell-main address", u.email));
+    if (u.name) who.append(make("span", "cell-sub", u.name));
+    if (u.pendingEmail) who.append(make("span", "cell-sub", "Changing to " + u.pendingEmail));
+    who.append(make("code", "cell-sub", u.id));
+
+    const states = make("span", "states");
+    states.append(u.emailVerifiedAt ? state("Verified", "ok") : state("Not verified", "wait"));
+    if (u.admin) states.append(state("Admin", "net"));
+    if (u.payoutAccount) states.append(state("Payouts started", "off"));
+    const status = make("td");
+    status.append(states);
+
+    const machines = make("td", "num quiet", "0");
+    if (u.machines > 0) {
+      machines.className = "num";
+      machines.replaceChildren(make("span", "cell-main", count(u.machines)), make("span", "cell-sub", count(u.onlineMachines) + " online"));
+    }
+
+    const credit = make("td", "num", money(u.balanceMicros));
+    if (u.balanceMicros === 0) credit.classList.add("quiet");
+
+    const joined = make("td", "when");
+    joined.append(time(u.createdAt, day(u.createdAt)), make("span", "cell-sub", ago(u.createdAt)));
+
+    tr.append(who, status, machines, credit, joined);
+    return tr;
+  }
+
+  /** How long ago the list was loaded, kept current while the page is open. */
+  function stamp() {
+    if (loadedAt) $("updated").textContent = "Updated " + ago(new Date(loadedAt).toISOString());
+  }
+  setInterval(stamp, 30_000);
+
+  search.addEventListener("input", render);
+  filter.addEventListener("change", render);
+  for (const th of document.querySelectorAll("th[data-sort]")) {
+    th.querySelector("button").addEventListener("click", () => {
+      const key = th.dataset.sort;
+      sort = key === sort.key ? { key, descending: !sort.descending } : { key, descending: FIRST_DESCENDING.has(key) };
+      render();
+    });
+  }
+  $("refresh").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    busy(button, "Refreshing…");
+    listStatus.textContent = "";
+    await load();
+    idle(button);
+    if (!listStatus.textContent) listStatus.textContent = "Refreshed: " + plural(users.length, "account", "accounts") + ".";
+  });
+
+  load();
+`;
+
 const CUSTOMERS = `
   const token = session.get();
   if (!token) {
@@ -3818,6 +4008,7 @@ const BODY: Record<PageName, string> = {
   earnings: EARNINGS,
   billing: BILLING,
   admin: ADMIN,
+  users: USERS,
   customers: CUSTOMERS,
   'verify-email': VERIFY_EMAIL,
   'reset-password': RESET_PASSWORD,
@@ -3826,7 +4017,7 @@ const BODY: Record<PageName, string> = {
 /**
  * Code some pages need besides the shared code: the account page offers
  * n-dexed for download; the chat, machines, playground, API keys, billing,
- * admin and customers pages build lists; and the chat and playground pages
+ * admin, users and customers pages build lists; and the chat and playground pages
  * hold conversations, with files.
  */
 const EXTRA: Partial<Record<PageName, string>> = {
@@ -3837,6 +4028,7 @@ const EXTRA: Partial<Record<PageName, string>> = {
   'api-keys': MANAGE_HELPERS,
   billing: MANAGE_HELPERS,
   admin: MANAGE_HELPERS,
+  users: MANAGE_HELPERS,
   customers: MANAGE_HELPERS,
 };
 

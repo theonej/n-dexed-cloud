@@ -1,7 +1,7 @@
 import { DeleteCommand, GetCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { conflict, notFound } from '../errors.js';
 import { newId, nowIso } from '../util.js';
-import { type Db, batchDelete, batchGet, failedConditions, isConditionFailed, isTransactionConditionFailed, queryAll } from './client.js';
+import { type Db, batchDelete, batchGet, failedConditions, isConditionFailed, isTransactionConditionFailed, queryAll, scanAll } from './client.js';
 import { GSI1, PAYEES_PARTITION, key, pk } from './table.js';
 
 export interface Account {
@@ -31,6 +31,12 @@ export interface Account {
   createdAt: string;
   updatedAt: string;
 }
+
+/** An account as the administrators' list of them has it: without its password hash or session version. */
+export type AccountSummary = Omit<Account, 'passwordHash' | 'sessionVersion'>;
+
+/** The attributes of an account item that AccountSummary holds. */
+const SUMMARY_ATTRIBUTES = ['accountId', 'email', 'name', 'emailVerifiedAt', 'pendingEmail', 'balanceMicros', 'stripeAccountId', 'createdAt', 'updatedAt'];
 
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
@@ -93,6 +99,26 @@ export class AccountRepo {
       const a = toAccount(item);
       return [a.accountId, a];
     }));
+  }
+
+  /**
+   * Every account, without the password hash or session version, which the
+   * scan does not read out (eventually consistent). No index lists every
+   * account, so it scans the whole table: for the administrators' users
+   * page, which loads it when opened and on Refresh, not for anything that
+   * runs often.
+   */
+  async listAll(): Promise<AccountSummary[]> {
+    const items = await scanAll<Record<string, unknown>>(this.db, {
+      FilterExpression: 'SK = :sk',
+      ExpressionAttributeValues: { ':sk': key.account('').SK },
+      ProjectionExpression: SUMMARY_ATTRIBUTES.map((_, i) => `#a${i}`).join(', '),
+      ExpressionAttributeNames: Object.fromEntries(SUMMARY_ATTRIBUTES.map((name, i) => [`#a${i}`, name])),
+    });
+    return items.map((item) => {
+      const { passwordHash: _p, sessionVersion: _s, ...summary } = toAccount(item);
+      return summary;
+    });
   }
 
   async findByEmail(email: string): Promise<Account | null> {

@@ -222,6 +222,25 @@ export const AdminMachine = Machine.extend({
 
 export const AdminMachineList = z.strictObject({ object: z.literal('list'), data: z.array(AdminMachine) });
 
+export const AdminUser = z.strictObject({
+  id: z.string().meta({ examples: ['acct_5d1e2f3a4b5c6d7e8f90'] }),
+  object: z.literal('user'),
+  email: z.string().meta({ examples: ['ada@example.com'] }),
+  name: z.string().meta({ examples: ['Ada'] }),
+  emailVerifiedAt: timestamp.nullable().meta({ description: 'When the address was confirmed. `null`: not yet.' }),
+  pendingEmail: z.string().nullable().meta({ description: 'A new address waiting to be confirmed, if any.' }),
+  admin: z.boolean().meta({ description: 'Whether the account administers this service.' }),
+  balanceMicros: z.number().int().meta({ description: 'Credit for the network, in micros (millionths of a dollar). The last request before it runs out can take it a little below zero.' }),
+  payoutAccount: z.boolean().meta({
+    description: 'Whether it has a Stripe account to be paid its earnings through, made when it started setting up payouts. Whether Stripe has all it needs is on the account\'s own Earnings page.',
+  }),
+  machines: count.meta({ description: 'Machines registered to it, not counting removed ones.' }),
+  onlineMachines: count.meta({ description: 'Of those, how many are online.' }),
+  createdAt: timestamp.meta({ description: 'When it signed up.' }),
+});
+
+export const AdminUserList = z.strictObject({ object: z.literal('list'), data: z.array(AdminUser) });
+
 export const RegisteredMachine = z.strictObject({
   machine: Machine,
   machineApiKey: z.string().optional().meta({
@@ -908,6 +927,7 @@ export const Checkout = z.strictObject({
 export const WebhookReceived = z.strictObject({ received: z.literal(true) });
 
 export type AccountView = z.infer<typeof Account>;
+export type AdminUserListView = z.infer<typeof AdminUserList>;
 export type ApiKeyView = z.infer<typeof ApiKey>;
 export type CustomerView = z.infer<typeof Customer>;
 export type CustomerRouterView = z.infer<typeof CustomerRouter>;

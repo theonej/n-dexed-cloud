@@ -1,16 +1,17 @@
 // For the people who run the service: every machine enrolled in the network,
-// whoever owns it, and the companies that run private AI with the n-dexed
-// router, their license keys, and the machines their routers report
-// (db/customers.ts). Only a session (never an API key) of an account whose
-// verified address is one of ADMIN_EMAILS gets in; anyone else gets 403.
-// /admin and /customers are the pages for people.
+// whoever owns it; every account that has signed up; and the companies that
+// run private AI with the n-dexed router, their license keys, and the
+// machines their routers report (db/customers.ts). Only a session (never an
+// API key) of an account whose verified address is one of ADMIN_EMAILS gets
+// in; anyone else gets 403. /admin, /users and /customers are the pages for
+// people.
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Config } from '../config.js';
 import type { Account } from '../db/accounts.js';
 import { type Customer, type CustomerRouter, counts } from '../db/customers.js';
-import type { CustomerRouterView, CustomerView } from '../docs/schemas.js';
+import type { AdminUserListView, CustomerRouterView, CustomerView } from '../docs/schemas.js';
 import { forbidden, notFound, parse, unauthorized } from '../errors.js';
 import { machineView } from '../machines/service.js';
 import type { Services } from '../services.js';
@@ -87,7 +88,7 @@ const customerNotFound = () => notFound('no customer with this id');
  * Whether the account administers the service. Its address must be verified,
  * so signing up with an administrator's address, unconfirmed, gives nothing.
  */
-export function isAdmin(config: Pick<Config, 'adminEmails'>, account: Account): boolean {
+export function isAdmin(config: Pick<Config, 'adminEmails'>, account: Pick<Account, 'email' | 'emailVerifiedAt'>): boolean {
   return Boolean(account.emailVerifiedAt) && config.adminEmails.includes(account.email.toLowerCase());
 }
 
@@ -118,6 +119,41 @@ export function adminRoutes(app: FastifyInstance, s: Services) {
         const owner = owners.get(m.accountId);
         return { ...machineView(m), owner: { id: m.accountId, email: owner?.email ?? null, name: owner?.name ?? null } };
       }),
+    };
+  });
+
+  // Every account, newest first, with its machines. It reads the whole table
+  // and the whole fleet, so it is for the users page, which loads it when
+  // opened and on Refresh.
+  app.get('/v1/admin/users', session, async (req): Promise<AdminUserListView> => {
+    const account = admin(req);
+    const [accounts, machines] = await Promise.all([s.accounts.listAll(), s.machines.listAll()]);
+    const owned = new Map<string, { machines: number; online: number }>();
+    for (const m of machines) {
+      if (m.status === 'deleted') continue;
+      const o = owned.get(m.accountId) ?? { machines: 0, online: 0 };
+      o.machines++;
+      if (m.status === 'online') o.online++;
+      owned.set(m.accountId, o);
+    }
+    accounts.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.accountId.localeCompare(b.accountId));
+    req.log.info({ accountId: account.accountId, users: accounts.length }, 'admin listed every account');
+    return {
+      object: 'list',
+      data: accounts.map((a) => ({
+        id: a.accountId,
+        object: 'user',
+        email: a.email,
+        name: a.name,
+        emailVerifiedAt: a.emailVerifiedAt ?? null,
+        pendingEmail: a.pendingEmail ?? null,
+        admin: isAdmin(s.config, a),
+        balanceMicros: a.balanceMicros ?? 0,
+        payoutAccount: Boolean(a.stripeAccountId),
+        machines: owned.get(a.accountId)?.machines ?? 0,
+        onlineMachines: owned.get(a.accountId)?.online ?? 0,
+        createdAt: a.createdAt,
+      })),
     };
   });
 
