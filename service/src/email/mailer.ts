@@ -1,8 +1,10 @@
 // Sending email: SES in production. Tests use MemoryMailer; local development
-// prints messages instead (scripts/dev.ts).
+// prints messages instead (scripts/dev.ts). The Outbox records each email it
+// sends or fails to send (db/emails.ts), for the administrators' Emails page.
 
 import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
 import type { FastifyBaseLogger } from 'fastify';
+import type { EmailKind, EmailLogRepo } from '../db/emails.js';
 import { unavailable } from '../errors.js';
 
 export interface Email {
@@ -12,6 +14,10 @@ export interface Email {
   html: string;
   /** Where replies go, when not to the sender. */
   replyTo?: string;
+  /** What it is, for the record of emails sent. */
+  kind: EmailKind;
+  /** The account it is about, if any: deleting the account deletes its record. */
+  accountId?: string | undefined;
 }
 
 export interface Mailer {
@@ -69,6 +75,7 @@ export class Outbox {
   constructor(
     private readonly mailer: Mailer,
     private readonly log: FastifyBaseLogger,
+    private readonly emails: Pick<EmailLogRepo, 'record'> | null = null,
   ) {}
 
   async send(email: Email): Promise<void> {
@@ -92,13 +99,25 @@ export class Outbox {
   }
 
   private async deliver(email: Email): Promise<boolean> {
+    let error: string | undefined;
     try {
       await this.mailer.send(email);
-      this.log.info({ subject: email.subject }, 'email sent');
-      return true;
+      this.log.info({ kind: email.kind, subject: email.subject }, 'email sent');
     } catch (err) {
-      this.log.error({ err, subject: email.subject }, 'email not sent');
-      return false;
+      error = (err instanceof Error && err.name ? err.name : 'Error').slice(0, 100);
+      this.log.error({ err, kind: email.kind, subject: email.subject }, 'email not sent');
+    }
+    await this.remember(email, error);
+    return error === undefined;
+  }
+
+  /** Records the email, sent or not. A failure to record it is only logged: the email matters more. */
+  private async remember(email: Email, error: string | undefined): Promise<void> {
+    if (!this.emails) return;
+    try {
+      await this.emails.record({ kind: email.kind, to: email.to, accountId: email.accountId, status: error === undefined ? 'sent' : 'failed', error });
+    } catch (err) {
+      this.log.error({ err, kind: email.kind }, 'could not record an email');
     }
   }
 }

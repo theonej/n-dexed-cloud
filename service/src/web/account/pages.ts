@@ -11,6 +11,7 @@
 //   /billing         prepaid credit for requests to the network: add some, see payments and spending
 //   /admin           for the administrators: every machine enrolled in the network, whoever owns it
 //   /users           for the administrators: every account that has signed up
+//   /emails          for the administrators: the emails sent, and whether new accounts confirmed their address
 //   /customers       for the administrators: private AI customers, their license keys and machines
 //   /verify-email    opened from the emailed link: confirms the address
 //   /reset-password  ask for a reset link; opened from that link: choose a new password
@@ -31,12 +32,13 @@ import {
 } from '../../playground/playground.js';
 import { CREDIT_MAX_USD, CREDIT_MIN_USD, CREDIT_SUGGESTED_USD } from '../../billing/service.js';
 import { NETWORK_FEE_PERCENT, OWNER_SHARE_PERCENT, TIERS, dollars } from '../../pricing/rates.js';
+import { EMAIL_LIST_MAX, EMAIL_LOG_DAYS, type EmailKind } from '../../db/emails.js';
 import { CONTACT_EMAIL_MAX_LENGTH, CUSTOMER_DAYS, CUSTOMER_NAME_MAX_LENGTH, NOTES_MAX_LENGTH } from '../../routes/admin.js';
 import { FAVICON, MARK, esc } from '../shared.js';
 import { ICONS, icon } from '../site/page.js';
 
 export const PAGES = [
-  'signup', 'login', 'account', 'chat', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'users', 'customers', 'verify-email', 'reset-password',
+  'signup', 'login', 'account', 'chat', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'users', 'emails', 'customers', 'verify-email', 'reset-password',
 ] as const;
 export type PageName = (typeof PAGES)[number];
 
@@ -52,14 +54,27 @@ const SIGNED_IN: Partial<Record<PageName, string>> = {
   admin: 'Admin',
 };
 /** Pages with no tab of their own: their bar marks the tab they belong under. */
-const TAB_OF: Partial<Record<PageName, PageName>> = { users: 'admin', customers: 'admin' };
+const TAB_OF: Partial<Record<PageName, PageName>> = { users: 'admin', emails: 'admin', customers: 'admin' };
 /**
- * Tabs shown only to the administrators, whom the scripts recognize; the
- * server refuses everyone else whatever the page shows.
+ * The administrators' pages, in the Admin tab's menu. The tab shows only for
+ * the administrators, whom the scripts recognize; the server refuses everyone
+ * else whatever the page shows.
  */
-const ADMIN_ONLY: readonly PageName[] = ['admin'];
+const ADMIN_MENU: Partial<Record<PageName, string>> = { admin: 'All machines', users: 'Users', emails: 'Emails', customers: 'Customers' };
 /** The pages that need more than one narrow column, for their tables and lists. */
-const WIDE: readonly PageName[] = ['machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'users', 'customers'];
+const WIDE: readonly PageName[] = ['machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin', 'users', 'emails', 'customers'];
+/** The kinds of email, as the emails page names them. */
+const EMAIL_KIND_LABELS: Record<EmailKind, string> = {
+  verify_email: 'Verify address',
+  confirm_new_email: 'Confirm new address',
+  password_reset: 'Password reset',
+  password_changed: 'Password changed',
+  email_changed: 'Address changed',
+  sales_inquiry: 'Sales inquiry',
+  daily_report: 'Daily report',
+};
+/** The periods the emails page offers, in days: up to all the record keeps. */
+const EMAIL_PERIODS = [7, 30, EMAIL_LOG_DAYS];
 /** Pages of one column of reading, wider than a form and narrower than a table. */
 const MEDIUM: readonly PageName[] = ['chat'];
 
@@ -85,6 +100,7 @@ const TITLES: Record<PageName, string> = {
   billing: 'Billing',
   admin: 'Admin',
   users: 'Users',
+  emails: 'Emails',
   customers: 'Private AI customers',
   'verify-email': 'Verify your email',
   'reset-password': 'Reset your password',
@@ -96,7 +112,7 @@ export function renderPage(name: PageName, o: PageOptions): string {
   // sits at the end. Otherwise the header heads the page's column.
   const tab = TAB_OF[name] ?? name;
   const links = Object.entries(SIGNED_IN).map(([page, label]) =>
-    navLink(`/${page}`, label, page === tab, ADMIN_ONLY.includes(page as PageName) && page !== tab),
+    page === 'admin' ? adminMenu(name, tab === page) : navLink(`/${page}`, label, page === tab),
   );
   const bar =
     tab in SIGNED_IN
@@ -126,8 +142,24 @@ ${header}${BODIES[name](o)}
 /** The mark and name, as on the website, leading back to it. */
 const BRAND = `<a class="brand" href="/">${MARK}<span>n-dexed cloud</span></a>`;
 
-const navLink = (href: string, label: string, current: boolean, hidden = false) =>
-  `<a href="${href}"${current ? ' aria-current="page"' : ''}${hidden ? ' hidden' : ''}>${label}</a>`;
+const navLink = (href: string, label: string, current: boolean) => `<a href="${href}"${current ? ' aria-current="page"' : ''}>${label}</a>`;
+
+const CHEVRON = icon('<path d="M6 9.5l6 6 6-6"/>');
+
+/**
+ * The Admin tab: a button that opens a menu of the administrators' pages, so
+ * that more of them never widen the bar. It is hidden until the script knows
+ * an administrator is signed in, except on those pages; the script opens and
+ * places the menu (scripts.ts).
+ */
+function adminMenu(page: PageName, current: boolean): string {
+  const items = Object.entries(ADMIN_MENU).map(([p, label]) => navLink(`/${p}`, label, p === page));
+  return (
+    `<div class="drop"${current ? '' : ' hidden'}>` +
+    `<button type="button" class="drop-button${current ? ' current' : ''}" aria-expanded="false" aria-controls="admin-menu">Admin${CHEVRON}</button>` +
+    `<div class="drop-menu" id="admin-menu" hidden>${items.join('')}</div></div>`
+  );
+}
 
 /** The chat page's icons, drawn like the website's. */
 const CHAT_ICONS = {
@@ -657,6 +689,68 @@ ${TIERS.map((t) => `<tr><th scope="row"><code>${t.id}</code></th><td class="opt"
 <span class="sr" id="list-status" role="status"></span>
 </section>
 <p class="foot">The list comes from the API's <a href="/docs#listUsers">admin endpoint</a>, which reads every account, so this page loads it only when opened and on Refresh.</p>
+</section>`,
+
+  emails: () => `<p class="lead" id="loading">Loading emails…</p>
+<p class="alert" id="load-error" role="alert"></p>
+<section id="denied" hidden>
+<h1>Emails</h1>
+<p class="lead">This page is for the administrators of n-dexed cloud. Your own account is on the <a href="/account">Account</a> page.</p>
+</section>
+<section id="main" hidden>
+<div class="page-head"><h1 id="title" tabindex="-1">Emails</h1><div class="refresh"><span class="hint" id="updated"></span><label class="sr" for="days">Period</label><select id="days">
+${EMAIL_PERIODS.map((d) => `<option value="${d}"${d === 30 ? ' selected' : ''}>Last ${d} days</option>`).join('\n')}
+</select><button type="button" id="refresh" class="secondary">Refresh</button></div></div>
+<p class="lead">Whether new accounts confirmed their address, and every email n-dexed cloud sent. Sent means the mail service accepted an email; whether it arrived is not recorded.</p>
+<div class="tiles four">
+<div class="tile"><p class="tile-label">Sign-ups</p><p class="tile-value" id="t-signups"></p><p class="tile-sub" id="t-since"></p></div>
+<div class="tile"><p class="tile-label">Confirmed</p><p class="tile-value" id="t-confirmed"></p><p class="tile-sub" id="t-confirmed-of"></p></div>
+<div class="tile"><p class="tile-label">Emails sent</p><p class="tile-value" id="t-sent"></p><p class="tile-sub" id="t-failed"></p></div>
+<div class="tile"><p class="tile-label">Verification emails</p><p class="tile-value" id="t-verify"></p><p class="tile-sub" id="t-verify-to"></p></div>
+</div>
+<section class="card" aria-labelledby="signups-title">
+<div class="card-head"><h2 id="signups-title">Sign-ups</h2><p class="hint" id="signups-shown" aria-live="polite"></p></div>
+<div class="filters" role="search" aria-label="Sign-ups">
+<div class="field grow"><label for="signup-search">Search</label><input type="search" id="signup-search" spellcheck="false" autocomplete="off" placeholder="Email or id"></div>
+<div class="field"><label for="signup-filter">Show</label><select id="signup-filter">
+<option value="">All</option>
+<option value="confirmed">Confirmed</option>
+<option value="waiting">Not confirmed</option>
+</select></div>
+</div>
+<div class="table-wrap">
+<table class="fleet">
+<thead><tr><th scope="col">Account</th><th scope="col">Address</th><th scope="col">Verification emails</th><th scope="col">Signed up</th></tr></thead>
+<tbody id="signup-rows"></tbody>
+</table>
+</div>
+<p class="empty" id="signups-none" hidden></p>
+</section>
+<section class="card" aria-labelledby="emails-title">
+<div class="card-head"><h2 id="emails-title">Emails sent</h2><p class="hint" id="emails-shown" aria-live="polite"></p></div>
+<div class="filters" role="search" aria-label="Emails sent">
+<div class="field grow"><label for="email-search">Search</label><input type="search" id="email-search" spellcheck="false" autocomplete="off" placeholder="Address or account id"></div>
+<div class="field"><label for="email-kind">Kind</label><select id="email-kind">
+<option value="">All</option>
+${Object.entries(EMAIL_KIND_LABELS).map(([kind, label]) => `<option value="${kind}">${label}</option>`).join('\n')}
+</select></div>
+<div class="field"><label for="email-status">Status</label><select id="email-status">
+<option value="">All</option>
+<option value="sent">Sent</option>
+<option value="failed">Failed</option>
+</select></div>
+</div>
+<div class="table-wrap">
+<table class="fleet">
+<thead><tr><th scope="col">To</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col">Sent</th></tr></thead>
+<tbody id="email-rows"></tbody>
+</table>
+</div>
+<p class="empty" id="emails-none" hidden></p>
+<p class="hint" id="truncated" hidden>Only the newest ${EMAIL_LIST_MAX.toLocaleString('en-US')} emails of these days are listed, so older sign-ups may show fewer verification emails than were sent.</p>
+<span class="sr" id="list-status" role="status"></span>
+</section>
+<p class="foot">The record of emails began when this page was added, so earlier sign-ups show none. Each email is kept for ${EMAIL_LOG_DAYS} days, and deleting an account deletes its emails; the messages themselves are never kept. The lists come from the API's admin endpoints for <a href="/docs#listEmails">emails</a> and <a href="/docs#listUsers">accounts</a>, so this page loads them only when opened, on Refresh and when the period changes.</p>
 </section>`,
 
   'verify-email': () => `<h1 id="title" tabindex="-1">Verifying your email…</h1>

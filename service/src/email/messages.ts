@@ -2,12 +2,14 @@
 // carry their token after "#", so it never reaches server or proxy logs: the
 // page reads it and sends it in a request body.
 
+import type { EmailKind } from '../db/emails.js';
 import { esc } from '../web/shared.js';
 import type { Email } from './mailer.js';
 
 const PRODUCT = 'n-dexed cloud';
 
 interface Parts {
+  kind: EmailKind;
   to: string;
   subject: string;
   title: string;
@@ -45,7 +47,7 @@ ${p.notes.map((s) => para(s, 'margin:0 0 12px;color:#8e9198;font-size:13px')).jo
 </body>
 </html>
 `;
-  return { to: p.to, subject: p.subject, text, html };
+  return { kind: p.kind, to: p.to, subject: p.subject, text, html };
 }
 
 function duration(minutes: number): string {
@@ -56,6 +58,7 @@ function duration(minutes: number): string {
 /** Confirms the address of a new account, or the new address of an existing one. */
 export function verificationEmail(o: { to: string; url: string; ttlMinutes: number; change: boolean }): Email {
   return compose({
+    kind: o.change ? 'confirm_new_email' : 'verify_email',
     to: o.to,
     subject: o.change ? `Confirm your new email address for ${PRODUCT}` : `Verify your email address for ${PRODUCT}`,
     title: o.change ? 'Confirm your new email address' : 'Verify your email address',
@@ -76,6 +79,7 @@ export function verificationEmail(o: { to: string; url: string; ttlMinutes: numb
 
 export function passwordResetEmail(o: { to: string; url: string; ttlMinutes: number }): Email {
   return compose({
+    kind: 'password_reset',
     to: o.to,
     subject: `Reset your ${PRODUCT} password`,
     title: 'Reset your password',
@@ -90,6 +94,7 @@ export function passwordResetEmail(o: { to: string; url: string; ttlMinutes: num
 
 export function passwordChangedEmail(o: { to: string; resetUrl: string }): Email {
   return compose({
+    kind: 'password_changed',
     to: o.to,
     subject: `Your ${PRODUCT} password was changed`,
     title: 'Your password was changed',
@@ -104,6 +109,7 @@ export function passwordChangedEmail(o: { to: string; resetUrl: string }): Email
 /** Sent to the old address once a change of address is confirmed. */
 export function emailChangedEmail(o: { to: string; newEmail: string }): Email {
   return compose({
+    kind: 'email_changed',
     to: o.to,
     subject: `Your ${PRODUCT} email address was changed`,
     title: 'Your email address was changed',
@@ -130,6 +136,7 @@ export function salesInquiryEmail(o: {
   const message = (o.message ?? '').split(/\n+/).map((s) => s.trim()).filter(Boolean);
   return {
     ...compose({
+      kind: 'sales_inquiry',
       to: o.to,
       subject: `Private AI: ${o.company}${computers ? `, ${computers}` : ''}`,
       title: `${o.name} at ${o.company} wants to talk about Private AI`,

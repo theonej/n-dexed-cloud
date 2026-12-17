@@ -193,10 +193,50 @@ const COMMON = `
   function forgetLinkToken() {
     history.replaceState(null, "", location.pathname + location.search);
   }
-  // The Admin tab, for administrators; logging in and the account page note who is one.
-  if (session.admin()) document.querySelector('.nav a[href="/admin"]')?.removeAttribute("hidden");
+  // The Admin tab, for administrators (logging in and the account page note
+  // who is one), opens a menu of their pages. The menu hangs from the bar
+  // rather than from the tabs, which scroll sideways on narrow screens and
+  // would cut it off, so it is placed below the button when it opens.
+  const adminTab = document.querySelector(".nav .drop");
+  if (adminTab) {
+    if (session.admin()) adminTab.hidden = false;
+    const button = adminTab.querySelector(".drop-button");
+    const menu = adminTab.querySelector(".drop-menu");
+    const bar = adminTab.closest("header");
+    const place = () => {
+      const b = button.getBoundingClientRect();
+      const top = bar.getBoundingClientRect();
+      const room = document.documentElement.clientWidth - menu.offsetWidth - 8;
+      menu.style.top = Math.round(b.bottom - top.top + 6) + "px";
+      menu.style.left = Math.round(Math.max(8, Math.min(b.left, room)) - top.left) + "px";
+    };
+    const show = (open) => {
+      button.setAttribute("aria-expanded", String(open));
+      menu.hidden = !open;
+      if (open) place();
+    };
+    button.addEventListener("click", () => show(menu.hidden));
+    adminTab.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || menu.hidden) return;
+      show(false);
+      button.focus();
+    });
+    // Tabbing past the menu closes it. A click elsewhere closes it too; a
+    // click on one of its links can leave focus nowhere, so that is left to
+    // the click.
+    adminTab.addEventListener("focusout", (event) => {
+      if (event.relatedTarget && !adminTab.contains(event.relatedTarget)) show(false);
+    });
+    document.addEventListener("click", (event) => {
+      if (!adminTab.contains(event.target)) show(false);
+    });
+    adminTab.parentElement.addEventListener("scroll", () => show(false), { passive: true });
+    addEventListener("resize", () => menu.hidden || place());
+    // Back to a page kept in memory: closed, as it was left.
+    addEventListener("pageshow", () => show(false));
+  }
   // Where the bar's tabs do not all fit, they scroll: bring this page's into view.
-  document.querySelector(".nav [aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  document.querySelector(".nav > a[aria-current], .nav .drop-button.current")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 
   /** A link pasted into a tab already on its page changes only the hash, which loads nothing: start over. */
   function restartOnNewLink() {
@@ -251,7 +291,7 @@ const LOGIN = `
   // The billing page, back from a checkout, keeps the payment it is waiting for.
   const back = /^\\/billing(\\?payment=pay_[0-9a-f]{20}(&cancelled=1)?)?$/;
   const destination =
-    next === "/downloads" || next === "/earnings" || next === "/admin" || next === "/users" || next === "/customers" || back.test(next || "") ? next : "/account";
+    next === "/downloads" || next === "/earnings" || next === "/admin" || next === "/users" || next === "/emails" || next === "/customers" || back.test(next || "") ? next : "/account";
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -312,7 +352,7 @@ const ACCOUNT = `
         account = r.body;
         if (session.admin() !== (account.admin === true)) {
           session.admin(account.admin === true);
-          const tab = document.querySelector('.nav a[href="/admin"]');
+          const tab = document.querySelector(".nav .drop");
           if (tab) tab.hidden = account.admin !== true;
         }
         return render();
@@ -3997,6 +4037,238 @@ const CUSTOMERS = `
   load();
 `;
 
+const EMAILS = `
+  const token = session.get();
+  if (!token) {
+    location.replace("/login?next=/emails");
+    return;
+  }
+  function signOut() {
+    session.clear();
+    location.replace("/login");
+  }
+  $("logout").addEventListener("click", signOut);
+
+  const days = $("days");
+  const signupSearch = $("signup-search");
+  const signupFilter = $("signup-filter");
+  const emailSearch = $("email-search");
+  const emailKind = $("email-kind");
+  const emailStatus = $("email-status");
+  const listStatus = $("list-status");
+  /** The kinds of email, named as the filter names them. */
+  const KINDS = {};
+  for (const option of emailKind.options) if (option.value) KINDS[option.value] = option.textContent;
+
+  /** The accounts that signed up in the period, newest first, each with its verification emails. */
+  let signups = [];
+  /** The emails sent in the period, newest first. */
+  let emails = [];
+  let since = "";
+  let loadedAt = 0;
+  let loading = null;
+
+  const SIGNUP_FILTERS = {
+    "": () => true,
+    confirmed: (u) => Boolean(u.emailVerifiedAt),
+    waiting: (u) => !u.emailVerifiedAt,
+  };
+  const KIND_FILTERS = { "": () => true };
+  for (const kind of Object.keys(KINDS)) KIND_FILTERS[kind] = (e) => e.kind === kind;
+  const STATUS_FILTERS = {
+    "": () => true,
+    sent: (e) => e.status === "sent",
+    failed: (e) => e.status === "failed",
+  };
+  const plural = (n, one, many) => count(n) + " " + (n === 1 ? one : many);
+  const state = (label, kind) => make("span", "state " + kind, label);
+  const sent = (list) => list.filter((e) => e.status === "sent");
+
+  /** Fetches the emails of the period and the accounts, and shows them; one fetch at a time. */
+  function load() {
+    loading ??= (async () => {
+      const period = days.value;
+      const [e, u] = await Promise.all([
+        api("GET", "/v1/admin/emails?days=" + encodeURIComponent(period), undefined, token),
+        api("GET", "/v1/admin/users", undefined, token),
+      ]);
+      loading = null;
+      if (e.status === 401 || u.status === 401) return signOut();
+      $("loading").hidden = true;
+      if (e.status === 403 || u.status === 403) {
+        session.admin(false);
+        $("main").hidden = true;
+        $("denied").hidden = false;
+        return;
+      }
+      const failed = !e.ok || !e.body ? e : !u.ok || !u.body ? u : null;
+      if (failed) {
+        // A failed refresh keeps showing what was loaded before.
+        if (loadedAt) return void (listStatus.textContent = trouble(failed, "Could not refresh"));
+        $("load-error").textContent = trouble(failed, "Could not load the emails");
+        return;
+      }
+      session.admin(true);
+      since = e.body.since;
+      emails = e.body.data.map((m) => ({ ...m, haystack: (m.to + " " + (m.accountId || "")).toLowerCase() }));
+      const verifications = new Map();
+      for (const m of emails) {
+        if (m.kind !== "verify_email" || !m.accountId) continue;
+        if (!verifications.has(m.accountId)) verifications.set(m.accountId, []);
+        verifications.get(m.accountId).push(m);
+      }
+      const start = Date.parse(since);
+      signups = u.body.data
+        .filter((a) => Date.parse(a.createdAt) >= start)
+        .map((a) => ({ ...a, verifications: verifications.get(a.id) || [], haystack: (a.email + " " + a.id).toLowerCase() }));
+      $("truncated").hidden = !e.body.truncated;
+      loadedAt = Date.now();
+      $("load-error").textContent = "";
+      $("main").hidden = false;
+      tiles();
+      counts();
+      renderSignups();
+      renderEmails();
+      stamp();
+      // The period changed while this was loading: load that one.
+      if (days.value !== period) await load();
+    })();
+    return loading;
+  }
+
+  function tiles() {
+    const confirmed = signups.filter(SIGNUP_FILTERS.confirmed).length;
+    const verify = sent(emails.filter(KIND_FILTERS.verify_email));
+    const failures = emails.length - sent(emails).length;
+    $("t-signups").textContent = count(signups.length);
+    $("t-since").textContent = "Since " + day(since);
+    $("t-confirmed").textContent = signups.length ? Math.round((confirmed / signups.length) * 100) + "%" : "\\u2014";
+    $("t-confirmed-of").textContent = count(confirmed) + " of " + plural(signups.length, "sign-up", "sign-ups");
+    $("t-sent").textContent = count(sent(emails).length);
+    $("t-failed").textContent = failures ? count(failures) + " failed" : "None failed";
+    $("t-verify").textContent = count(verify.length);
+    $("t-verify-to").textContent = "To " + plural(new Set(verify.map((e) => e.accountId)).size, "account", "accounts");
+  }
+
+  /** Each choice of a filter says how many it has. */
+  function counts() {
+    const label = (select, list, filters) => {
+      for (const option of select.options) {
+        option.dataset.label ??= option.textContent;
+        option.textContent = option.dataset.label + " (" + count(list.filter(filters[option.value]).length) + ")";
+      }
+    };
+    label(signupFilter, signups, SIGNUP_FILTERS);
+    label(emailKind, emails, KIND_FILTERS);
+    label(emailStatus, emails, STATUS_FILTERS);
+  }
+
+  /** "3 accounts", or "2 of 3 shown" while searching. */
+  const shown = (n, total, one, many) => (n === total ? plural(total, one, many) : count(n) + " of " + count(total) + " shown");
+
+  function renderSignups() {
+    const query = signupSearch.value.trim().toLowerCase();
+    const keep = SIGNUP_FILTERS[signupFilter.value] || SIGNUP_FILTERS[""];
+    const list = signups.filter((u) => keep(u) && (!query || u.haystack.includes(query)));
+    $("signup-rows").replaceChildren(...list.map(signupRow));
+    const none = $("signups-none");
+    none.hidden = list.length > 0;
+    none.textContent = signups.length === 0 ? "Nobody signed up in these days." : "No sign-up matches.";
+    $("signups-shown").textContent = shown(list.length, signups.filter(keep).length, "sign-up", "sign-ups");
+  }
+
+  function renderEmails() {
+    const query = emailSearch.value.trim().toLowerCase();
+    const keepKind = KIND_FILTERS[emailKind.value] || KIND_FILTERS[""];
+    const keepStatus = STATUS_FILTERS[emailStatus.value] || STATUS_FILTERS[""];
+    const kept = emails.filter((e) => keepKind(e) && keepStatus(e));
+    const list = kept.filter((e) => !query || e.haystack.includes(query));
+    $("email-rows").replaceChildren(...list.map(emailRow));
+    const none = $("emails-none");
+    none.hidden = list.length > 0;
+    none.textContent = emails.length === 0 ? "No email was sent in these days." : "No email matches.";
+    $("emails-shown").textContent = shown(list.length, kept.length, "email", "emails");
+  }
+
+  function when(iso) {
+    const cell = make("td", "when");
+    cell.append(time(iso, day(iso)), make("span", "cell-sub", ago(iso)));
+    return cell;
+  }
+
+  function signupRow(u) {
+    const tr = make("tr");
+    const who = make("th", "owner");
+    who.scope = "row";
+    who.append(make("span", "cell-main address", u.email), make("code", "cell-sub", u.id));
+
+    const address = make("td");
+    if (u.emailVerifiedAt) {
+      const on = make("span", "cell-sub");
+      on.append(time(u.emailVerifiedAt, day(u.emailVerifiedAt)));
+      address.append(state("Confirmed", "ok"), on);
+    } else address.append(state("Not confirmed", "wait"));
+
+    const mails = make("td");
+    const delivered = sent(u.verifications);
+    const failures = u.verifications.length - delivered.length;
+    if (!u.verifications.length) {
+      mails.className = "quiet";
+      mails.textContent = "None recorded";
+    } else {
+      mails.append(make("span", "cell-main", count(delivered.length) + " sent"));
+      // Newest first, so the first is the latest.
+      if (delivered.length) mails.append(make("span", "cell-sub", "Last " + ago(delivered[0].sentAt)));
+      if (failures) mails.append(state(count(failures) + " failed", "bad"));
+    }
+
+    tr.append(who, address, mails, when(u.createdAt));
+    return tr;
+  }
+
+  function emailRow(e) {
+    const tr = make("tr");
+    const to = make("th", "owner");
+    to.scope = "row";
+    to.append(make("span", "cell-main address", e.to));
+    if (e.accountId) to.append(make("code", "cell-sub", e.accountId));
+    const kind = make("td", "", KINDS[e.kind] || e.kind);
+    const status = make("td");
+    status.append(e.status === "sent" ? state("Sent", "ok") : state("Failed", "bad"));
+    if (e.error) status.append(make("span", "cell-sub", e.error));
+    tr.append(to, kind, status, when(e.sentAt));
+    return tr;
+  }
+
+  /** How long ago the lists were loaded, kept current while the page is open. */
+  function stamp() {
+    if (loadedAt) $("updated").textContent = "Updated " + ago(new Date(loadedAt).toISOString());
+  }
+  setInterval(stamp, 30_000);
+
+  signupSearch.addEventListener("input", renderSignups);
+  signupFilter.addEventListener("change", renderSignups);
+  emailSearch.addEventListener("input", renderEmails);
+  emailKind.addEventListener("change", renderEmails);
+  emailStatus.addEventListener("change", renderEmails);
+  days.addEventListener("change", async () => {
+    listStatus.textContent = "";
+    await load();
+    if (!listStatus.textContent) listStatus.textContent = "Showing the last " + days.value + " days.";
+  });
+  $("refresh").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    busy(button, "Refreshing…");
+    listStatus.textContent = "";
+    await load();
+    idle(button);
+    if (!listStatus.textContent) listStatus.textContent = "Refreshed: " + plural(emails.length, "email", "emails") + ".";
+  });
+
+  load();
+`;
+
 const BODY: Record<PageName, string> = {
   signup: SIGNUP,
   login: LOGIN,
@@ -4009,6 +4281,7 @@ const BODY: Record<PageName, string> = {
   billing: BILLING,
   admin: ADMIN,
   users: USERS,
+  emails: EMAILS,
   customers: CUSTOMERS,
   'verify-email': VERIFY_EMAIL,
   'reset-password': RESET_PASSWORD,
@@ -4017,7 +4290,7 @@ const BODY: Record<PageName, string> = {
 /**
  * Code some pages need besides the shared code: the account page offers
  * n-dexed for download; the chat, machines, playground, API keys, billing,
- * admin, users and customers pages build lists; and the chat and playground pages
+ * admin, users, emails and customers pages build lists; and the chat and playground pages
  * hold conversations, with files.
  */
 const EXTRA: Partial<Record<PageName, string>> = {
@@ -4029,6 +4302,7 @@ const EXTRA: Partial<Record<PageName, string>> = {
   billing: MANAGE_HELPERS,
   admin: MANAGE_HELPERS,
   users: MANAGE_HELPERS,
+  emails: MANAGE_HELPERS,
   customers: MANAGE_HELPERS,
 };
 

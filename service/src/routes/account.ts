@@ -99,9 +99,13 @@ export function accountRoutes(app: FastifyInstance, s: Services) {
   /** A message with a link that confirms `email`: the account's address, or the one it waits to move to. */
   async function verification(account: Account, email: string): Promise<Email> {
     const token = await s.tokens.issue('verify_email', account, email, verifyMinutes * 60);
-    return verificationEmail({ to: email, url: s.links.verifyEmail(token), ttlMinutes: verifyMinutes, change: email !== account.email });
+    const message = verificationEmail({ to: email, url: s.links.verifyEmail(token), ttlMinutes: verifyMinutes, change: email !== account.email });
+    return { ...message, accountId: account.accountId };
   }
-  const passwordChanged = (account: Account) => async () => passwordChangedEmail({ to: account.email, resetUrl: s.links.resetPassword() });
+  const passwordChanged = (account: Account) => async (): Promise<Email> => ({
+    ...passwordChangedEmail({ to: account.email, resetUrl: s.links.resetPassword() }),
+    accountId: account.accountId,
+  });
 
   app.post('/v1/auth/signup', async (req, reply) => {
     s.limits.signup.hit(req.ip);
@@ -133,7 +137,7 @@ export function accountRoutes(app: FastifyInstance, s: Services) {
     if (used.email === account.pendingEmail) {
       const moved = await s.accounts.confirmEmailChange(account, used.email);
       if (!moved) throw invalidLink();
-      s.outbox.later(async () => emailChangedEmail({ to: account.email, newEmail: moved.email }));
+      s.outbox.later(async () => ({ ...emailChangedEmail({ to: account.email, newEmail: moved.email }), accountId: account.accountId }));
       req.log.info({ accountId: account.accountId }, 'email changed');
       return { account: view(moved) };
     }
@@ -151,7 +155,7 @@ export function accountRoutes(app: FastifyInstance, s: Services) {
       const account = await s.accounts.findByEmail(email);
       if (!account) return null;
       const token = await s.tokens.issue('reset_password', account, account.email, resetMinutes * 60);
-      return passwordResetEmail({ to: account.email, url: s.links.resetPassword(token), ttlMinutes: resetMinutes });
+      return { ...passwordResetEmail({ to: account.email, url: s.links.resetPassword(token), ttlMinutes: resetMinutes }), accountId: account.accountId };
     });
     return reply.code(202).send({ status: 'accepted' });
   });

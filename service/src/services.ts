@@ -9,6 +9,7 @@ import { AccountRepo } from './db/accounts.js';
 import { ApiKeyRepo } from './db/apiKeys.js';
 import type { Db } from './db/client.js';
 import { type Customer, CustomerRepo } from './db/customers.js';
+import { EmailLogRepo } from './db/emails.js';
 import { MachineRepo } from './db/machines.js';
 import { PaymentRepo } from './db/payments.js';
 import { PayoutRepo } from './db/payouts.js';
@@ -70,6 +71,8 @@ export interface Services {
   /** Other accounts' machines that serve the network, for requests the caller's own machines cannot answer. */
   networkPool: NetworkPool;
   outbox: Outbox;
+  /** The record of emails sent, for the administrators. */
+  emails: EmailLogRepo;
   /** Absolute links for emails, built from config.publicUrl. */
   links: { verifyEmail(token: string): string; resetPassword(token?: string): string };
   sessions: SessionSigner;
@@ -133,7 +136,8 @@ export function createServices(
   const usage = new UsageRepo(db, machines, config.usageRecordTtlDays);
   const tokens = new TokenRepo(db);
   const payments = new PaymentRepo(db);
-  const outbox = new Outbox(mailer, log);
+  const emails = new EmailLogRepo(db);
+  const outbox = new Outbox(mailer, log, emails);
   const publicUrl = config.publicUrl ?? `http://localhost:${config.port}`;
   const links = {
     verifyEmail: (token: string) => `${publicUrl}/verify-email#${token}`,
@@ -203,6 +207,7 @@ export function createServices(
     payoutJob,
     networkPool: new NetworkPool(machines),
     outbox,
+    emails,
     links,
     sessions,
     authn,

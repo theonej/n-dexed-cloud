@@ -8,6 +8,7 @@
 // Bodies produced by machines are loose: n-dexed may add fields.
 
 import { z } from 'zod';
+import { EMAIL_KINDS, EMAIL_LIST_MAX } from '../db/emails.js';
 
 const timestamp = z.iso.datetime();
 const count = z.number().int().nonnegative();
@@ -240,6 +241,29 @@ export const AdminUser = z.strictObject({
 });
 
 export const AdminUserList = z.strictObject({ object: z.literal('list'), data: z.array(AdminUser) });
+
+export const AdminEmail = z.strictObject({
+  id: z.string().meta({ examples: ['email_0a1b2c3d4e5f60718293'] }),
+  object: z.literal('email'),
+  kind: z.enum(EMAIL_KINDS).meta({
+    description:
+      'What it was: `verify_email` (a new account\'s address), `confirm_new_email` (a change of address), `password_reset`, `password_changed`, ' +
+      '`email_changed` (to the old address, once a change is confirmed), `sales_inquiry` (the form for companies) or `daily_report`.',
+  }),
+  to: z.string().meta({ examples: ['ada@example.com'] }),
+  accountId: z.string().nullable().meta({ description: 'The account it was about. `null` for sales inquiries and daily reports.' }),
+  status: z.enum(['sent', 'failed']).meta({ description: '`sent`: the mail service accepted it, which does not mean it arrived. `failed`: it refused or could not be reached.' }),
+  error: z.string().nullable().meta({ description: 'For a failed email, the mail service\'s error name.', examples: [null, 'MessageRejected'] }),
+  sentAt: timestamp,
+});
+
+export const AdminEmailList = z.strictObject({
+  object: z.literal('list'),
+  days: count.meta({ description: 'The days asked for.' }),
+  since: timestamp.meta({ description: 'The start of those days: the emails listed were sent at or after it.' }),
+  truncated: z.boolean().meta({ description: `Whether there were more emails in those days than the most one answer lists (${EMAIL_LIST_MAX.toLocaleString('en-US')}), which are the newest.` }),
+  data: z.array(AdminEmail),
+});
 
 export const RegisteredMachine = z.strictObject({
   machine: Machine,
@@ -928,6 +952,7 @@ export const WebhookReceived = z.strictObject({ received: z.literal(true) });
 
 export type AccountView = z.infer<typeof Account>;
 export type AdminUserListView = z.infer<typeof AdminUserList>;
+export type AdminEmailListView = z.infer<typeof AdminEmailList>;
 export type ApiKeyView = z.infer<typeof ApiKey>;
 export type CustomerView = z.infer<typeof Customer>;
 export type CustomerRouterView = z.infer<typeof CustomerRouter>;
