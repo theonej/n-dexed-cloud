@@ -99,6 +99,7 @@ export function buildApp(opts: BuildOptions) {
         'POST /v1/auth/verify-email',
         'POST /v1/auth/password-reset',
         'POST /v1/auth/password-reset/confirm',
+        'GET /v1/forms/token',
       ],
       account: [
         'GET|PATCH|DELETE /v1/account',

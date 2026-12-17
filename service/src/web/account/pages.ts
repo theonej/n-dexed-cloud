@@ -34,7 +34,7 @@ import { CREDIT_MAX_USD, CREDIT_MIN_USD, CREDIT_SUGGESTED_USD } from '../../bill
 import { NETWORK_FEE_PERCENT, OWNER_SHARE_PERCENT, TIERS, dollars } from '../../pricing/rates.js';
 import { EMAIL_LIST_MAX, EMAIL_LOG_DAYS, type EmailKind } from '../../db/emails.js';
 import { CONTACT_EMAIL_MAX_LENGTH, CUSTOMER_DAYS, CUSTOMER_NAME_MAX_LENGTH, NOTES_MAX_LENGTH } from '../../routes/admin.js';
-import { FAVICON, MARK, esc } from '../shared.js';
+import { FAVICON, MARK, TRAP_FIELD, esc } from '../shared.js';
 import { ICONS, icon } from '../site/page.js';
 
 export const PAGES = [
@@ -205,6 +205,7 @@ const BODIES: Record<PageName, (o: PageOptions) => string> = {
 <form id="signup" method="post" novalidate>
 ${emailField('email')}
 ${newPasswordFields('Password')}
+${TRAP_FIELD}
 <p class="agree">By creating an account, you agree to the <a href="/terms">Terms of Service</a>.</p>
 ${formEnd('Create account')}
 </form>
@@ -855,6 +856,7 @@ ${Object.entries(EMAIL_KIND_LABELS).map(([kind, label]) => `<option value="${kin
 <p class="lead">Enter the email address of your account, and we will send you a link to choose a new password.</p>
 <form id="request-form" method="post" novalidate>
 ${emailField('username')}
+${TRAP_FIELD}
 ${formEnd('Send link', 'request-')}
 </form>
 <p class="foot"><a href="/login">Back to log in</a></p>

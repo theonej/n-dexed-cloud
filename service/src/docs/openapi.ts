@@ -7,6 +7,7 @@
 
 import type { OpenAPIV3 } from 'openapi-types';
 import { z } from 'zod';
+import { FormTokenField } from '../auth/forms.js';
 import type { Config } from '../config.js';
 import {
   PLAYGROUND_MAX_DOCUMENT_BYTES,
@@ -64,18 +65,24 @@ import * as S from './schemas.js';
 type Schema = OpenAPIV3.SchemaObject;
 type Header = OpenAPIV3.HeaderObject;
 
+// The forms' requests, which carry a form token (auth/forms.ts) that the
+// routes read before the form itself.
+const SignupRequest = SignupInput.extend(FormTokenField);
+const PasswordResetRequest = PasswordResetInput.extend(FormTokenField);
+const ContactRequest = ContactInput.extend(FormTokenField);
+
 /** Components shown as clients send them: fields with defaults are optional. */
 const REQUEST_SCHEMAS = {
-  SignupRequest: SignupInput,
+  SignupRequest,
   LoginRequest: LoginInput,
   VerifyEmailRequest: VerifyEmailInput,
-  PasswordResetRequest: PasswordResetInput,
+  PasswordResetRequest,
   PasswordResetConfirmRequest: PasswordResetConfirmInput,
   UpdateAccountRequest: UpdateAccountInput,
   ChangePasswordRequest: ChangePasswordInput,
   DeleteAccountRequest: DeleteAccountInput,
   CreateApiKeyRequest: CreateKeyInput,
-  ContactRequest: ContactInput,
+  ContactRequest,
   CheckoutRequest: CheckoutInput,
   ReportUsageRequest: ReportUsageInput,
   RegisterMachineRequest: RegisterInput,
@@ -102,6 +109,7 @@ const RESPONSE_SCHEMAS = {
   VerificationEmailSent: S.VerificationEmailSent,
   PasswordResetAccepted: S.PasswordResetAccepted,
   ContactSent: S.ContactSent,
+  FormToken: S.FormToken,
   Session: S.Session,
   AuthResult: S.AuthResult,
   AccountResult: S.AccountResult,
@@ -174,7 +182,9 @@ type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
 const TAGS = [
   {
     name: 'Auth',
-    description: 'Create an account, log in, verify an email address, reset a password. These endpoints need no credentials.',
+    description:
+      'Create an account, log in, verify an email address, reset a password. These endpoints need no credentials. ' +
+      'Signing up and asking for a password reset also need a form token, from `GET /v1/forms/token`.',
   },
   { name: 'Account', description: 'Your account settings. These endpoints need a session token.' },
   {
@@ -218,7 +228,9 @@ const TAGS = [
   },
   {
     name: 'Contact',
-    description: 'For the form on the [page for companies](/private-ai): a message to n-dexed\'s sales team. Needs no credentials.',
+    description:
+      'For the form on the [page for companies](/private-ai): a message to n-dexed\'s sales team. Needs no credentials, but a form token, ' +
+      'from `GET /v1/forms/token`.',
   },
   {
     name: 'Admin',
@@ -272,6 +284,13 @@ function error(description: string, headers?: Record<string, Header>): Documente
 }
 
 const invalid = error('The request is invalid. `error.message` names the field and the problem.');
+/** What a form token looks like, for the examples. */
+const FORM_TOKEN = 'mj9x2k1a.Xr3vN0aB4c5d6e7f8g9h0i';
+/** For the forms that need a form token. */
+const invalidForm = error(
+  'The request is invalid: `error.message` names the field and the problem. Or the form token is missing, made up or has run out ' +
+    '(`invalid_form_token`), or the form was sent less than its `waitSeconds` after getting it (`form_too_soon`).',
+);
 const unauthenticated = error('The credentials are missing, invalid or expired (`invalid_credentials`).', {
   'WWW-Authenticate': { description: 'Bearer realm="n-dexed-cloud"', schema: { type: 'string' } },
 });
@@ -366,6 +385,21 @@ export function buildOperations(config: Config): Operation[] {
   return [
     // ---- auth ----
     {
+      method: 'get',
+      path: '/v1/forms/token',
+      operationId: 'getFormToken',
+      tag: 'Auth',
+      summary: 'Get a form token',
+      description:
+        'Signing up, asking for a password reset and writing to the sales team need one, as `formToken`: it shows that a person filled in the form. ' +
+        `The pages get one when they open, and send the form no sooner than \`waitSeconds\` (${config.formWaitSeconds}) after that. ` +
+        `A token works for ${duration(config.formTokenTtlSeconds * 1000)}, for as many forms as the rate limits allow.`,
+      auth: 'none',
+      responses: {
+        '200': { description: 'A token, and how long to wait before sending the form with it.', schema: S.FormToken },
+      },
+    },
+    {
       method: 'post',
       path: '/v1/auth/signup',
       operationId: 'signup',
@@ -376,12 +410,12 @@ export function buildOperations(config: Config): Operation[] {
         'the address is emailed to it: creating API keys and registering machines need a verified address.',
       auth: 'none',
       body: {
-        schema: SignupInput,
-        examples: { signup: { value: { email: 'ada@example.com', password: 'correct horse battery', name: 'Ada' } } },
+        schema: SignupRequest,
+        examples: { signup: { value: { email: 'ada@example.com', password: 'correct horse battery', name: 'Ada', formToken: FORM_TOKEN } } },
       },
       responses: {
         '201': { description: 'The account, and a session token.', schema: S.AuthResult },
-        '400': invalid,
+        '400': invalidForm,
         '409': error('An account with this email exists (`email_taken`).'),
         '429': rateLimited,
       },
@@ -435,10 +469,10 @@ export function buildOperations(config: Config): Operation[] {
         `The link works once, for ${duration(config.passwordResetTtlMinutes * 60_000)}. Limited to ` +
         `${config.passwordResetsPerHourPerIp} requests per hour per IP address and ${PASSWORD_RESETS_PER_EMAIL.limit} per hour per address.`,
       auth: 'none',
-      body: { schema: PasswordResetInput, examples: { reset: { value: { email: 'ada@example.com' } } } },
+      body: { schema: PasswordResetRequest, examples: { reset: { value: { email: 'ada@example.com', formToken: FORM_TOKEN } } } },
       responses: {
         '202': { description: 'Accepted: if an account uses the address, the email is on its way.', schema: S.PasswordResetAccepted },
-        '400': invalid,
+        '400': invalidForm,
         '429': rateLimited,
       },
     },
@@ -1354,7 +1388,7 @@ export function buildOperations(config: Config): Operation[] {
         `the email is sent, so a \`503\` means it was not: send it again later. Limited to ${CONTACTS_PER_HOUR_PER_IP} messages per hour per IP address.`,
       auth: 'none',
       body: {
-        schema: ContactInput,
+        schema: ContactRequest,
         examples: {
           contact: {
             value: {
@@ -1363,13 +1397,14 @@ export function buildOperations(config: Config): Operation[] {
               company: 'Analytical Engines Ltd',
               machines: 40,
               message: 'We want our engineers to use AI without code leaving the company.',
+              formToken: FORM_TOKEN,
             },
           },
         },
       },
       responses: {
         '200': { description: 'Sent to the sales team.', schema: S.ContactSent },
-        '400': invalid,
+        '400': invalidForm,
         '429': rateLimited,
         '503': emailUnavailable,
       },

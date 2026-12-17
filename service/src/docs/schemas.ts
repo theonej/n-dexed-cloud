@@ -63,6 +63,12 @@ export const PasswordResetAccepted = z.strictObject({ status: z.literal('accepte
 
 export const ContactSent = z.strictObject({ status: z.literal('sent') });
 
+export const FormToken = z.strictObject({
+  token: z.string().meta({ description: 'Send it as `formToken` with the form.', examples: ['mj9x2k1a.Xr3vN0aB4c5d6e7f8g9h0i'] }),
+  waitSeconds: z.int().meta({ description: 'Seconds to wait after getting the token before sending the form: sooner is refused.', examples: [3] }),
+  expiresInSeconds: z.int().meta({ description: 'Seconds after getting the token that it stops working.', examples: [7200] }),
+});
+
 export const Session = z.strictObject({
   token: z.string().meta({ description: 'Send as "Authorization: Bearer <token>".', examples: ['eyJhbGciOiJIUzI1NiJ9…'] }),
   expiresAt: timestamp,

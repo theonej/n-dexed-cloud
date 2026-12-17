@@ -166,6 +166,7 @@ describe('responses match the documentation', () => {
     check('GET /healthz', await call('GET', '/healthz'));
 
     // auth
+    check('GET /v1/forms/token', await call('GET', '/v1/forms/token'));
     const signup = check('POST /v1/auth/signup', await call('POST', '/v1/auth/signup', { body: { email, password, name: 'Ada' } }));
     expect(signup.status).toBe(201);
     check('POST /v1/auth/signup', await call('POST', '/v1/auth/signup', { body: { email, password } })); // 409

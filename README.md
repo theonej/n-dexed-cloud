@@ -111,6 +111,8 @@ Anthropic's prices were taken from its pricing page on December 12, 2026; `rates
 
 **The contact form** on `/private-ai` sends `POST /v1/contact` ([service/src/routes/contact.ts](service/src/routes/contact.ts)): a name, work email and company, and optionally how many computers and a message. Each message is emailed through SES to `SALES_EMAIL_TO` (sales@n-dexed.com unless set), with Reply-To set to the sender, so answering the email answers them. The message is not stored: the record of emails sent notes only that one went to the sales address, and when. The request waits for SES: if it can't take the email, the answer is `503` and the form asks the sender to try again, so no message is lost without them knowing. One IP address can send 10 an hour on each task. Single-line fields refuse control characters, so nothing typed can add a line to the subject.
 
+**Form tokens and the trap for bots.** Sign-up, asking for a password reset and the contact form send email to whatever address they are given, so bots post them straight to the API, as fast as they can ([service/src/auth/forms.ts](service/src/auth/forms.ts)). Each of those requests needs a `formToken`, which the page gets from `GET /v1/forms/token` when it opens: the server refuses a request without one (`invalid_form_token`), or sent less than `FORM_WAIT_SECONDS` after the token was issued (`form_too_soon`), about the least a person takes to fill in the form. The page waits out what is left of that time itself, so a quick person sees "Sending…" a moment longer and is never refused. A token is its issue time and an HMAC of it (keyed from `JWT_SECRET`), so the server stores nothing; it works for `FORM_TOKEN_TTL_SECONDS`, for as many forms as the rate limits allow, and the page gets a new one when its own is about to run out. The forms also hide a field that people never see, labelled to be left empty, which bots that fill in every field fill in. The page sends it as `trap`, and then the contact form and the reset answer as if all went well and send nothing; a sign-up is refused as an old token is. Each refusal is logged as `form refused`, with the form and the reason. There is no captcha.
+
 **`/terms`** is the terms of service ([service/src/web/terms/page.ts](service/src/web/terms/page.ts)). It covers accounts, prices, acceptable use, the software, suspension, disclaimers and liability, and has a section for machine owners: models they may serve, keeping requests private, and reporting tokens honestly. Its fee section says that n-dexed keeps 5% of every amount paid for a request on the network, and the owner of the machine that served it gets 95%. That percentage is `NETWORK_FEE_PERCENT` in [rates.ts](service/src/pricing/rates.ts), which the page and the home page's FAQ both read. Its payouts paragraph comes from the payout settings: while they are off, it says payouts will be described before they begin; when they are on, it gives the schedule (Stripe, accounts in the United States only, the day, the hold and the minimum, in whole cents, with failed payouts paid later). The terms name no company, governing law or contact address yet. The page's date is `TERMS_UPDATED`, or `PAYOUT_TERMS_UPDATED` while payouts are on: change it with the text.
 
 People use the account pages ([service/src/web/account/](service/src/web/account/)), which call the same API:
@@ -148,12 +150,13 @@ Send a session token, an API key or (for routers) a license key as `Authorizatio
 
 | Endpoint | Auth | |
 | --- | --- | --- |
-| `POST /v1/auth/signup` | none | `{email, password, name?}` → `{account, session: {token, expiresAt}}`. Passwords need at least 10 characters. Emails a verification link. |
+| `GET /v1/forms/token` | none | `{token, waitSeconds, expiresInSeconds}`: the `formToken` that sign-up, a password reset and the contact form need, sent at least `waitSeconds` later. |
+| `POST /v1/auth/signup` | none | `{email, password, name?, formToken}` → `{account, session: {token, expiresAt}}`. Passwords need at least 10 characters. Emails a verification link. |
 | `POST /v1/auth/login` | none | `{email, password}` → `{account, session}`. Rate limited per IP and per email. |
 | `POST /v1/auth/verify-email` | none | `{token}` from the emailed link → `{account}`. Verifies the address, or completes an email change. |
-| `POST /v1/auth/password-reset` | none | `{email}` → `202`, whether or not an account uses it. Emails a reset link. |
+| `POST /v1/auth/password-reset` | none | `{email, formToken}` → `202`, whether or not an account uses it. Emails a reset link. |
 | `POST /v1/auth/password-reset/confirm` | none | `{token, password}` → `{account, session}`. Ends every other session. |
-| `POST /v1/contact` | none | `{name, email, company, machines?, message?}` → `{status: "sent"}` once the message is emailed to the sales team, with replies going to `email`. `503` if it could not be sent. |
+| `POST /v1/contact` | none | `{name, email, company, machines?, message?, formToken}` → `{status: "sent"}` once the message is emailed to the sales team, with replies going to `email`. `503` if it could not be sent. |
 | `GET /v1/account` | session | The account, with `emailVerified`, `pendingEmail` and `admin`. |
 | `PATCH /v1/account` | session | `{name?, email?, currentPassword?}`. A new email needs `currentPassword` and takes effect when its link is opened. |
 | `POST /v1/account/verification-email` | session | Sends the link again, to the new address if a change is pending. `409` if there is nothing to verify. |
@@ -370,6 +373,8 @@ The service reads its configuration from the environment ([service/src/config.ts
 | `ALLOW_PRIVATE_UPSTREAMS`, `ALLOW_PLAINTEXT_UPSTREAMS` | false | Development only. |
 | `SIGNUPS_PER_HOUR_PER_IP`, `LOGINS_PER_MINUTE_PER_IP` | 20, 30 | Per task. Opening emailed links has its own limit, at the login rate. |
 | `PASSWORD_RESETS_PER_HOUR_PER_IP` | 20 | Per task. Also 3 an hour per address, and 5 verification emails an hour per account. |
+| `FORM_WAIT_SECONDS`, `FORM_TOKEN_TTL_SECONDS` | 3, 7200 | How soon after getting a form token a sign-up, password reset or message to sales can be sent with it, and how long it works. |
+| `REQUIRE_FORM_TOKENS` | true | `false` lets those forms through without a token, for local tools. The tests turn it off, but for [test/forms.test.ts](service/test/forms.test.ts). |
 | `EMAIL_VERIFICATION_TTL_HOURS`, `PASSWORD_RESET_TTL_MINUTES` | 48, 60 | How long emailed links work. |
 | `MAX_MACHINES_PER_ACCOUNT`, `MAX_API_KEYS_PER_ACCOUNT` | 100, 50 | |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | none | Card payments through Stripe Checkout: a restricted key (`rk_…`), and the webhook endpoint's signing secret (`whsec_…`). Both or neither; without them, card payments are off. |

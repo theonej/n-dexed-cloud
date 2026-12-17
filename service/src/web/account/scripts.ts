@@ -19,6 +19,7 @@ import {
 } from '../../playground/playground.js';
 import { TIERS, dollars } from '../../pricing/rates.js';
 import { DOWNLOAD_HELPERS } from '../downloads/helpers.js';
+import { FORM_CHECK_JS } from '../shared.js';
 import type { PageName } from './pages.js';
 
 export const SESSION_KEY = 'ndx-session';
@@ -113,6 +114,8 @@ const COMMON = `
     if (r.status === 0) return "Could not reach the server. Check your connection and try again.";
     if (r.status === 429) return "Too many attempts. Try again in " + wait(r) + ".";
     if (r.error.code === "email_unavailable") return "The email could not be sent. Try again in a minute.";
+    if (r.error.code === "invalid_form_token") return "This page has expired. Reload it and try again.";
+    if (r.error.code === "form_too_soon") return "Wait a few seconds, then try again.";
     if (r.status >= 500) return "Something went wrong on our side. Try again in a moment.";
     return what + ": " + (r.error.message || "status " + r.status) + ".";
   }
@@ -244,7 +247,7 @@ const COMMON = `
   }
 `;
 
-const SIGNUP = `
+const SIGNUP = `${FORM_CHECK_JS}
   const form = $("signup");
   const email = $("email");
   const password = $("password");
@@ -262,7 +265,7 @@ const SIGNUP = `
     if (report(emailProblems(email).concat(passwordProblems())) || !canSignIn(formError)) return;
 
     busy(submit, "Creating account…");
-    const r = await api("POST", "/v1/auth/signup", { email: email.value, password: password.value });
+    const r = await api("POST", "/v1/auth/signup", { email: email.value, password: password.value, ...(await formCheck(form)) });
     if (r.ok && r.body && r.body.session && session.set(r.body.session.token)) {
       location.assign("/account?welcome");
       return;
@@ -1289,7 +1292,7 @@ const RESET_PASSWORD = `
     for (const id of ["request", "sent", "choose", "invalid"]) $(id).hidden = id !== section;
   }
 
-  if (!token) {
+  if (!token) {${FORM_CHECK_JS}
     const form = $("request-form");
     const email = $("email");
     const submit = $("request-submit");
@@ -1303,7 +1306,7 @@ const RESET_PASSWORD = `
       if (report(emailProblems(email))) return;
 
       busy(submit, "Sending…");
-      const r = await api("POST", "/v1/auth/password-reset", { email: email.value });
+      const r = await api("POST", "/v1/auth/password-reset", { email: email.value, ...(await formCheck(form)) });
       idle(submit);
       if (r.ok) {
         $("sent-to").textContent = email.value;

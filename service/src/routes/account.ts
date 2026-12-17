@@ -5,10 +5,13 @@
 // it can create API keys or register machines. Changing the address waits
 // for a link sent to the new one; the account keeps its old address until
 // then. Password-reset links work once, for a short time, and stop working
-// if the password or address changes first.
+// if the password or address changes first. Sign-up and asking for a reset
+// need a form token, which the pages get from GET /v1/forms/token
+// (auth/forms.ts).
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { invalidFormToken } from '../auth/forms.js';
 import { dummyPasswordHash, hashPassword, verifyPassword } from '../auth/passwords.js';
 import { type Account, normalizeEmail } from '../db/accounts.js';
 import type { ApiKey } from '../db/apiKeys.js';
@@ -107,8 +110,18 @@ export function accountRoutes(app: FastifyInstance, s: Services) {
     accountId: account.accountId,
   });
 
+  // For the pages with forms that send email or create accounts: a token that
+  // they send back with the form, at least a few seconds later.
+  app.get('/v1/forms/token', async (_req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return s.forms.issue();
+  });
+
   app.post('/v1/auth/signup', async (req, reply) => {
     s.limits.signup.hit(req.ip);
+    // An account cannot be pretended: a bot that filled in the trap is told
+    // what an old token is told.
+    if (s.forms.screen(req, 'signup').trapped) throw invalidFormToken();
     const input = parse(SignupInput, req.body);
     const account = await s.accounts.create({
       email: input.email,
@@ -147,8 +160,11 @@ export function accountRoutes(app: FastifyInstance, s: Services) {
 
   app.post('/v1/auth/password-reset', async (req, reply) => {
     s.limits.passwordReset.hit(req.ip);
+    const { trapped } = s.forms.screen(req, 'password-reset');
     const { email } = parse(PasswordResetInput, req.body);
     s.limits.passwordResetByEmail.hit(normalizeEmail(email));
+    // A bot that filled in the trap gets the same answer, and no email goes.
+    if (trapped) return reply.code(202).send({ status: 'accepted' });
     // The answer is the same whether or not an account uses the address, and
     // the lookup happens after it is sent, so its timing reveals nothing either.
     s.outbox.later(async () => {
