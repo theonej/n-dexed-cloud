@@ -6,7 +6,7 @@
 //   /chat            ask the models on the network, paid from credit
 //   /machines        the machines registered to the account: rename, pause, check, remove
 //   /playground      send a machine messages and watch it answer; none of it counts as usage
-//   /api-keys        the account's API keys: create one, revoke one
+//   /api-keys        the account's API keys: create one, revoke one; and memory: turn it off, forget facts
 //   /earnings        what each machine earned, month by month, and payouts: set them up, see them
 //   /billing         prepaid credit for requests to the network: add some, see payments and spending
 //   /messages        write to the people who run the service, and read their answers
@@ -460,7 +460,19 @@ ${formEnd('Log in')}
 <p class="empty" id="no-keys" hidden>No keys yet. Create one above to use the API.</p>
 <span class="sr" id="list-status" role="status"></span>
 </section>
-<p class="foot">An account can have up to ${o.maxApiKeys} keys. They can also be managed through the API: <a href="/docs#createApiKey">API keys</a>.</p>
+
+<section class="card" aria-labelledby="memory-title">
+<div class="card-head"><h2 id="memory-title" tabindex="-1">Memory</h2><p class="hint" id="memory-count"></p></div>
+<p>After each reply on the Chat page, or to a chat request with one of your keys, the model notes any lasting facts that the message stated about the person who sent it, such as their name, their job or how they like answers. It gets them with later chats. An app that names its users in a request's <code>user</code> field gets a memory for each one. The facts go to the machine that answers, which may be another member's on the network. Noting them takes a few tokens, which count as usage.</p>
+<p><button type="button" id="memory-switch" class="switch" role="switch" aria-checked="true" aria-describedby="memory-hint"><span class="track"></span><span>Remember what people tell the models</span></button></p>
+<p class="hint" id="memory-hint">When it is off, requests neither get facts nor add any. The facts kept so far stay until you forget them. An app can leave one request out with <code>"memory": false</code>.</p>
+<p class="alert" id="memory-error" role="alert"></p>
+<div id="memories"></div>
+<p class="empty" id="no-memories" hidden>Nothing remembered yet.</p>
+<p><button type="button" id="forget-all" class="secondary danger-text" hidden>Forget everything</button></p>
+<span class="sr" id="memory-status" role="status"></span>
+</section>
+<p class="foot">An account can have up to ${o.maxApiKeys} keys. They can also be managed through the API: <a href="/docs#createApiKey">API keys</a>. So can memory: <a href="/docs#listMemories">Memory</a>.</p>
 </section>
 
 <dialog id="revoke-dialog" aria-labelledby="revoke-title" aria-describedby="revoke-text">
@@ -468,6 +480,13 @@ ${formEnd('Log in')}
 <p id="revoke-text"></p>
 <p class="alert" id="revoke-error" role="alert"></p>
 <div class="actions end"><button type="button" id="revoke-cancel" class="secondary">Cancel</button><button type="button" id="revoke-confirm" class="danger">Revoke key</button></div>
+</dialog>
+
+<dialog id="forget-dialog" aria-labelledby="forget-title" aria-describedby="forget-text">
+<h2 id="forget-title">Forget everything?</h2>
+<p id="forget-text"></p>
+<p class="alert" id="forget-error" role="alert"></p>
+<div class="actions end"><button type="button" id="forget-cancel" class="secondary">Cancel</button><button type="button" id="forget-confirm" class="danger">Forget everything</button></div>
 </dialog>`,
 
   earnings: () => `<p class="lead" id="loading">Loading your earnings…</p>

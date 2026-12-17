@@ -55,6 +55,7 @@ import { AccountUsageQuery, ReportUsageInput, RequestsQuery, UsageQuery } from '
 import { EarningsQuery, MAX_EARNINGS_MONTHS } from '../routes/earnings.js';
 import { NETWORK_FEE_PERCENT, OWNER_SHARE_PERCENT, TIERS, dollars as usd } from '../pricing/rates.js';
 import { RouterReportInput } from '../routes/routerReports.js';
+import { MemoriesQuery } from '../routes/memories.js';
 import {
   CHECKOUTS_PER_ACCOUNT,
   LOGIN_ATTEMPTS_PER_EMAIL,
@@ -123,6 +124,10 @@ const RESPONSE_SCHEMAS = {
   ApiKey: S.ApiKey,
   CreatedApiKey: S.CreatedApiKey,
   ApiKeyList: S.ApiKeyList,
+  Memory: S.Memory,
+  MemoryList: S.MemoryList,
+  DeletedMemory: S.DeletedMemory,
+  DeletedMemories: S.DeletedMemories,
   Machine: S.Machine,
   PublishedModel: S.PublishedModel,
   MachineStatus: S.MachineStatus,
@@ -211,6 +216,12 @@ const TAGS = [
   {
     name: 'API keys',
     description: 'Long-lived credentials for programs and OpenAI SDKs. Managing them needs a session token.',
+  },
+  {
+    name: 'Memory',
+    description:
+      "What the models remember about the people your apps talk to: facts they learned in the account's chat completions, such as a name, a job or how someone likes answers, " +
+      "which they get with later requests (see `memory` and `user` under Create a chat completion). Session token or API key, so apps can show their users what is remembered, and forget it.",
   },
   { name: 'Machines', description: 'Register the machines that run `n-dexed serve`, and watch their status.' },
   { name: 'Usage', description: 'Token usage per machine and per account. Days and hours are UTC.' },
@@ -580,17 +591,18 @@ export function buildOperations(config: Config): Operation[] {
       path: '/v1/account',
       operationId: 'updateAccount',
       tag: 'Account',
-      summary: 'Change your name or email',
+      summary: 'Change your name, email or memory',
       description:
         'Send the fields to change. Changing the email needs the current password, as `currentPassword`. The new ' +
         'address is emailed a link and shows as `pendingEmail`; the account keeps its current address until the link ' +
-        'is opened. Sending the current address cancels a change in progress.',
+        'is opened. Sending the current address cancels a change in progress. `memory: false` turns memory off.',
       auth: 'session',
       body: {
         schema: UpdateAccountInput,
         examples: {
           name: { summary: 'Change the name', value: { name: 'Ada Lovelace' } },
           email: { summary: 'Change the email', value: { email: 'ada@lovelace.dev', currentPassword: 'correct horse battery' } },
+          memory: { summary: 'Turn memory off', value: { memory: false } },
         },
       },
       responses: {
@@ -706,6 +718,52 @@ export function buildOperations(config: Config): Operation[] {
         '403': sessionOnly,
         '404': error('No API key with this id in your account (`not_found`).'),
       },
+    },
+
+    // ---- memory ----
+    {
+      method: 'get',
+      path: '/v1/memories',
+      operationId: 'listMemories',
+      tag: 'Memory',
+      summary: 'List what the models remember',
+      description:
+        "The facts the models learned about one user of your apps (a request's `user`), or about the people in requests without a user, oldest first. " +
+        "With `all=true`, every fact of the account. `enabled` says whether memory is on.",
+      auth: 'any',
+      query: queryParams(MemoriesQuery, {
+        user: "Whose facts: a request's `user`. Without it, those of requests without a user.",
+        all: '`true`: every fact of the account, whoever it is about.',
+      }),
+      responses: { '200': { description: 'The facts.', schema: S.MemoryList }, '400': invalid, '401': unauthenticated },
+    },
+    {
+      method: 'delete',
+      path: '/v1/memories/{memoryId}',
+      operationId: 'deleteMemory',
+      tag: 'Memory',
+      summary: 'Forget a fact',
+      auth: 'any',
+      pathParams: { memoryId: 'The fact id, such as `mem_0a1b2c3d4e5f60718293`.' },
+      responses: {
+        '200': { description: 'Forgotten.', schema: S.DeletedMemory },
+        '401': unauthenticated,
+        '404': error('No fact with this id in your account (`not_found`).'),
+      },
+    },
+    {
+      method: 'delete',
+      path: '/v1/memories',
+      operationId: 'deleteMemories',
+      tag: 'Memory',
+      summary: 'Forget the facts about a user',
+      description: 'Every fact about one user, or about the people in requests without a user. With `all=true`, every fact of the account.',
+      auth: 'any',
+      query: queryParams(MemoriesQuery, {
+        user: "Whose facts: a request's `user`. Without it, those of requests without a user.",
+        all: '`true`: every fact of the account.',
+      }),
+      responses: { '200': { description: 'How many were forgotten.', schema: S.DeletedMemories }, '400': invalid, '401': unauthenticated },
     },
 
     // ---- machines ----
@@ -1015,7 +1073,8 @@ export function buildOperations(config: Config): Operation[] {
         'OpenAI-compatible. The request goes to one of your machines that is online, serves `model` and is idle; ' +
         `if all are busy, it waits up to ${duration(config.queueTimeoutMs)}. The body is passed to the machine as is, ` +
         'and the machine (n-dexed) validates it.\n\n' +
-        'With `"stream": true` the answer arrives as server-sent events while it is generated.',
+        'With `"stream": true` the answer arrives as server-sent events while it is generated.\n\n' +
+        "The request gets the account's memory, unless it sends `memory` itself or the account turned memory off: see `memory`, `user` and the Memory endpoints.",
       auth: 'any',
       body: {
         schema: S.ChatCompletionRequest,
@@ -1060,6 +1119,13 @@ export function buildOperations(config: Config): Operation[] {
             value: {
               messages: [{ role: 'user', content: 'Write a one-page report on our Q4 sales.' }],
               output_file: { format: 'pdf' },
+            },
+          },
+          memory: {
+            summary: "Remember each of your app's users",
+            value: {
+              messages: [{ role: 'user', content: "I'm a nurse on night shifts. How should I plan my sleep?" }],
+              user: 'user-1842',
             },
           },
         },

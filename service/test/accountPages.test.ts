@@ -363,6 +363,30 @@ describe('the machines and API keys pages', () => {
     expect(script).toContain('r.status !== 404');
   });
 
+  it('shows, turns off and forgets memory the way the API keys page expects', async () => {
+    const script = PAGE_SCRIPTS['api-keys'];
+    const html = await (await fetch(`${h.base}/api-keys`)).text();
+    expect(html).toContain('id="memory-switch" class="switch" role="switch"');
+    expect(html).toContain('id="forget-dialog"');
+    const { token, account } = await h.signup();
+    await h.services.memories.remember(account.id, 'alice', ['The user is a nurse']);
+
+    expect(script).toContain('api("GET", "/v1/memories?all=true", undefined, token)');
+    const listed = (await h.call('GET', '/v1/memories?all=true', { token })).body;
+    expect(listed).toMatchObject({ enabled: true, data: [{ fact: 'The user is a nurse', user: 'alice' }] });
+    expect(script).toContain('memoryOn = a.body.memory !== false');
+    expect((await h.call('GET', '/v1/account', { token })).body.memory).toBe(true);
+
+    expect(script).toContain('api("PATCH", "/v1/account", { memory: on }, token)');
+    expect((await h.call('PATCH', '/v1/account', { token, body: { memory: false } })).body.memory).toBe(false);
+
+    expect(script).toContain('api("DELETE", "/v1/memories/" + encodeURIComponent(x.id), undefined, token)');
+    expect((await h.call('DELETE', `/v1/memories/${listed.data[0].id}`, { token })).status).toBe(200);
+    expect((await h.call('DELETE', `/v1/memories/${listed.data[0].id}`, { token })).status).toBe(404);
+    expect(script).toContain('api("DELETE", "/v1/memories?all=true", undefined, token)');
+    expect((await h.call('DELETE', '/v1/memories?all=true', { token })).body).toEqual({ object: 'list', deleted: 0 });
+  });
+
   it('tells the API keys page when the account is unverified, or has all the keys it can', async () => {
     const script = PAGE_SCRIPTS['api-keys'];
     const unverified = await h.signup(undefined, undefined, { verify: false });

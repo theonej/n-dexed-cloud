@@ -38,6 +38,11 @@ export interface Account {
    * welcome email (email/unsubscribe.ts); unset while it gets them.
    */
   unsubscribedAt?: string | undefined;
+  /**
+   * false turns memory off: the models neither get nor learn facts for the
+   * account's API requests (db/memories.ts). On unless turned off.
+   */
+  memory?: boolean | undefined;
   createdAt: string;
   updatedAt: string;
 }
@@ -149,6 +154,26 @@ export class AccountRepo {
           ConditionExpression: 'attribute_exists(PK)',
           ExpressionAttributeNames: { '#name': 'name' },
           ExpressionAttributeValues: { ':name': name, ':now': nowIso() },
+          ReturnValues: 'ALL_NEW',
+        }),
+      );
+      return toAccount(out.Attributes!);
+    } catch (err) {
+      if (isConditionFailed(err)) throw notFound('account not found');
+      throw err;
+    }
+  }
+
+  async setMemory(accountId: string, on: boolean): Promise<Account> {
+    try {
+      const out = await this.db.doc.send(
+        new UpdateCommand({
+          TableName: this.db.table,
+          Key: key.account(accountId),
+          UpdateExpression: 'SET #memory = :on, updatedAt = :now',
+          ConditionExpression: 'attribute_exists(PK)',
+          ExpressionAttributeNames: { '#memory': 'memory' },
+          ExpressionAttributeValues: { ':on': on, ':now': nowIso() },
           ReturnValues: 'ALL_NEW',
         }),
       );
@@ -411,7 +436,7 @@ export class AccountRepo {
 }
 
 function toAccount(item: Record<string, unknown>): Account {
-  return {
+  const a: Account = {
     accountId: item.accountId as string,
     email: item.email as string,
     name: item.name as string,
@@ -426,4 +451,6 @@ function toAccount(item: Record<string, unknown>): Account {
     createdAt: item.createdAt as string,
     updatedAt: item.updatedAt as string,
   };
+  if (typeof item.memory === 'boolean') a.memory = item.memory;
+  return a;
 }

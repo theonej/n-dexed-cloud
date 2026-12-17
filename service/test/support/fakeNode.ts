@@ -34,6 +34,12 @@ export interface FakeNodeOptions {
   documents: 'auto' | 'formats' | 'ignores';
   /** Web pages the model read, sent in a streamed answer's own chunk after the first piece of text, as n-dexed sends them. */
   sources?: { title?: string; url: string }[];
+  /**
+   * What the model learns from a chat request with memory.learn, as n-dexed
+   * sends it: in message.memory.learned, or in a stream chunk of its own
+   * before the last.
+   */
+  learned: string[];
   /** Serve HTTPS with this certificate; with ca, also require client certificates signed by it. */
   tls?: { key: string; cert: string; ca?: string };
 }
@@ -67,6 +73,7 @@ export class FakeNode {
       readsPdfs: true,
       readsSpreadsheets: true,
       documents: 'auto',
+      learned: [],
       ...opts,
     };
   }
@@ -177,10 +184,12 @@ export class FakeNode {
       const tokens = this.opts.tokens;
       const usage = { prompt_tokens: this.opts.promptTokens, completion_tokens: tokens.length, total_tokens: this.opts.promptTokens + tokens.length };
       const head = { id: 'cmpl-test', created: 1, model: this.opts.model };
+      const learn = chat && (body.memory as { learn?: unknown } | undefined)?.learn === true;
+      const memory = learn ? { memory: { learned: this.opts.learned } } : {};
       if (body.stream !== true) {
         const text = tokens.join('');
         const choice = chat
-          ? { index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }
+          ? { index: 0, message: { role: 'assistant', content: text, ...memory }, finish_reason: 'stop' }
           : { index: 0, text, logprobs: null, finish_reason: 'stop' };
         json(res, 200, { ...head, object: chat ? 'chat.completion' : 'text_completion', choices: [choice], usage });
         this.completed++;
@@ -220,6 +229,7 @@ export class FakeNode {
         send({ ...head, object, choices: [{ index: 0, delta: { file }, finish_reason: null }] });
         piece('Here is the PDF document "Hello.pdf".');
       }
+      if (learn) send({ ...head, object, choices: [{ index: 0, delta: memory, finish_reason: null }] });
       send({ ...head, object, choices: [chat ? { index: 0, delta: {}, finish_reason: 'stop' } : { index: 0, text: '', logprobs: null, finish_reason: 'stop' }] });
       const so = body.stream_options as { include_usage?: boolean } | undefined;
       if (so?.include_usage) send({ ...head, object, choices: [], usage });

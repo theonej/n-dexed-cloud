@@ -17,6 +17,7 @@ import { earningsRoutes } from './routes/earnings.js';
 import { payoutRoutes } from './routes/payouts.js';
 import { inferenceRoutes } from './routes/inference.js';
 import { machineRoutes } from './routes/machines.js';
+import { memoryRoutes } from './routes/memories.js';
 import { playgroundRoutes } from './routes/playground.js';
 import type { ReleaseStore } from './releases/store.js';
 import { routerReportRoutes } from './routes/routerReports.js';
@@ -148,6 +149,7 @@ export function buildApp(opts: BuildOptions) {
   machineRoutes(app, services);
   earningsRoutes(app, services);
   inferenceRoutes(app, services);
+  memoryRoutes(app, services);
   playgroundRoutes(app, services);
   downloadRoutes(app, services);
   contactRoutes(app, services);

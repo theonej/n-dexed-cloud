@@ -13,6 +13,9 @@
 //   4. Relay the response, release the machine, record usage and, for the
 //      network, what it cost.
 //
+// A chat request also gets the account's memory, and what the model learned
+// from it is kept (memory.ts).
+//
 // The playground (playground/playground.ts) sends its requests through
 // forwardOnce, to one machine its owner picked: recorded the same way, but
 // with source "playground" and billable false.
@@ -22,6 +25,7 @@ import { pipeline } from 'node:stream/promises';
 import type { FastifyBaseLogger, FastifyReply, FastifyRequest } from 'fastify';
 import type { Config } from '../config.js';
 import type { AccountRepo } from '../db/accounts.js';
+import type { MemoryRepo } from '../db/memories.js';
 import type { UsageEvent, UsageSource } from '../db/usage.js';
 import type { ModelListView } from '../docs/schemas.js';
 import { ApiError, badGateway, badRequest, unavailable } from '../errors.js';
@@ -30,6 +34,7 @@ import type { NetworkPool } from '../network/pool.js';
 import { type ModelSelector, describeSelector, parseSelector, servedModel, tierOfParameters } from '../network/routing.js';
 import { type Tier, dollars, requestCost } from '../pricing/rates.js';
 import { type Target, type UpstreamClient, UpstreamError, isNoConnection, readBody } from '../upstream/client.js';
+import { type Recall, learnedIn, withMemory } from './memory.js';
 import type { UsageRecorder } from './recorder.js';
 import { type Lease, NO_NETWORK_MACHINE, NO_OTHER_MACHINE, type Scheduler } from './scheduler.js';
 import { SseUsageTap, type TokenUsage, parseUsage } from './sse.js';
@@ -50,6 +55,8 @@ export interface ProxyDeps {
   accounts: AccountRepo;
   network: NetworkPool;
   log: FastifyBaseLogger;
+  /** For the account's memory, on API chat requests. */
+  memories?: MemoryRepo;
 }
 
 /** Why none of the caller's own machines could take a request, when the network may. */
@@ -84,6 +91,10 @@ export async function proxyCompletion(deps: ProxyDeps, route: Route, req: Fastif
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw badRequest('the request body must be a JSON object');
 
   const payload: Record<string, unknown> = { ...(body as Record<string, unknown>) };
+  const recall =
+    route === 'chat.completions' && deps.memories
+      ? await withMemory({ accounts: deps.accounts, memories: deps.memories }, principal.accountId, payload)
+      : undefined;
   const selector = parseSelector(payload.model);
   const stream = payload.stream === true;
   let clientWantsUsage = false;
@@ -114,6 +125,7 @@ export async function proxyCompletion(deps: ProxyDeps, route: Route, req: Fastif
     started,
     reportFailures: true,
     selector,
+    recall,
     base: {
       requestId: req.id,
       accountId: principal.accountId,
@@ -219,6 +231,8 @@ interface RequestContext {
   reportFailures: boolean;
   /** What the request's model field asked for. */
   selector: ModelSelector;
+  /** Whose memory the request has, to keep what the model learns. */
+  recall?: Recall | undefined;
   base: Pick<UsageEvent, 'requestId' | 'accountId' | 'apiKeyId' | 'route' | 'stream' | 'source' | 'billable' | 'startedAt'>;
 }
 
@@ -403,6 +417,7 @@ async function forward(ctx: RequestContext, lease: Lease): Promise<Attempt> {
       usage: tap.usage,
       timeToFirstByteMs,
     });
+    if (outcome === 'completed') await keep(ctx, tap.learned);
     return { done: true };
   }
 
@@ -423,9 +438,12 @@ async function forward(ctx: RequestContext, lease: Lease): Promise<Attempt> {
   await lease.release();
 
   let usage: TokenUsage | undefined;
+  let learned: string[] = [];
   if (status < 300) {
     try {
-      usage = parseUsage((JSON.parse(raw.toString('utf8')) as { usage?: unknown }).usage);
+      const answer = JSON.parse(raw.toString('utf8')) as { usage?: unknown; choices?: unknown };
+      usage = parseUsage(answer.usage);
+      learned = learnedIn(answer.choices, 'message');
     } catch {
       // Not JSON: relay as is.
     }
@@ -441,10 +459,24 @@ async function forward(ctx: RequestContext, lease: Lease): Promise<Attempt> {
   });
   if (ctx.clientSignal.aborted) {
     reply.hijack();
+    await keep(ctx, learned);
     return { done: true };
   }
   reply.code(status).headers(headers).type(contentType).send(raw);
+  await keep(ctx, learned);
   return { done: true };
+}
+
+/** Keeps what the model learned, for a request with memory. The log says how many facts, never what. */
+async function keep(ctx: RequestContext, learned: string[]) {
+  const { recall, deps } = ctx;
+  if (!recall || !deps.memories || learned.length === 0) return;
+  try {
+    const kept = await deps.memories.remember(recall.accountId, recall.user, learned);
+    if (kept > 0) deps.log.info({ accountId: recall.accountId, kept }, 'memory: kept facts');
+  } catch (err) {
+    deps.log.error({ err, accountId: recall.accountId }, 'could not keep what the model learned');
+  }
 }
 
 /**

@@ -16,6 +16,7 @@ export function inferenceRoutes(app: FastifyInstance, s: Services) {
     accounts: s.accounts,
     network: s.networkPool,
     log: s.log,
+    memories: s.memories,
   };
 
   app.post('/v1/chat/completions', auth, (req, reply) => proxyCompletion(deps, 'chat.completions', req, reply));

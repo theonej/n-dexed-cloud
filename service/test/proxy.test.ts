@@ -129,7 +129,8 @@ describe('proxying', () => {
     expect(res.body.choices[0].message.content).toBe('abc');
     expect(res.body.usage).toEqual({ prompt_tokens: 21, completion_tokens: 3, total_tokens: 24 });
     const sent = n.requests.find((r) => r.path === '/v1/chat/completions')!;
-    expect(sent.body).toEqual(chat('hello'));
+    // With the account's memory (memory.test.ts).
+    expect(sent.body).toEqual({ ...chat('hello'), memory: { facts: [], learn: true } });
     expect(sent.headers.authorization).toBe(`Bearer ${n.opts.apiKey}`);
 
     const usage = await usageOf(u.token, m.id);
