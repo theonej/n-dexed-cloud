@@ -47,8 +47,12 @@ export const UpdateAccountInput = z
     name: Name.optional(),
     email: Email.optional().describe('A new email address. Needs `currentPassword`.'),
     currentPassword: z.string().max(256).optional().describe('Required to change the email.'),
+    memory: z
+      .boolean()
+      .optional()
+      .describe("false turns memory off: the models neither get nor learn facts in the account's API chats. The facts kept so far stay until deleted."),
   })
-  .refine((v) => v.name !== undefined || v.email !== undefined, { message: 'nothing to change' });
+  .refine((v) => v.name !== undefined || v.email !== undefined || v.memory !== undefined, { message: 'nothing to change' });
 export const ChangePasswordInput = z.object({
   currentPassword: z.string().max(256),
   newPassword: Password.describe(`At least ${PASSWORD_MIN_LENGTH} characters.`),
@@ -72,6 +76,7 @@ export function accountView(a: Account, admin: boolean): AccountView {
     pendingEmail: a.pendingEmail ?? null,
     name: a.name,
     admin,
+    memory: a.memory !== false,
     createdAt: a.createdAt,
     updatedAt: a.updatedAt,
   };
@@ -223,6 +228,7 @@ export function accountRoutes(app: FastifyInstance, s: Services) {
       if (await s.accounts.findByEmail(email)) throw conflict('an account with this email already exists', 'email_taken');
     }
     if (input.name !== undefined) account = await s.accounts.updateName(account.accountId, input.name);
+    if (input.memory !== undefined) account = await s.accounts.setMemory(account.accountId, input.memory);
     if (email !== undefined && email !== account.email) {
       // The change happens when the new address is confirmed (POST /v1/auth/verify-email).
       account = await s.accounts.setPendingEmail(account.accountId, email);

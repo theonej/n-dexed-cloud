@@ -6,6 +6,7 @@
 //   Payment (credit)     ACCOUNT#<id>          PAYMENT#<paymentId>        (ids sort by time: db/payments.ts)
 //   Payout (earnings)    ACCOUNT#<id>          PAYOUT#<payoutId>          (one a month: db/payouts.ts)
 //   Payout run           PAYOUTS               RUN#<yyyy-mm>              (claimed by one task a month)
+//   Memory (one fact)    ACCOUNT#<id>          MEMORY#<scope>#<memoryId>  (what the models remember: db/memories.ts)
 //   Email (unique)       EMAIL#<email>         EMAIL
 //   API key              APIKEY#<sha256>       APIKEY                     ACCOUNT#<id> / APIKEY#<keyId>
 //   Machine              MACHINE#<id>          MACHINE                    ACCOUNT#<id> / MACHINE#<id>   HEALTH / <due ISO time>

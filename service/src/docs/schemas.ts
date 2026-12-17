@@ -52,6 +52,11 @@ export const Account = z.strictObject({
       "Whether the account administers this service: it can see every machine on the network, and manage private AI customers. False for nearly everyone.",
     examples: [false],
   }),
+  memory: z.boolean().meta({
+    description:
+      "Whether the models remember what people tell them in the account's API chats (see Memory). On unless turned off with `PATCH /v1/account`.",
+    examples: [true],
+  }),
   createdAt: timestamp,
   updatedAt: timestamp,
 });
@@ -97,6 +102,32 @@ export const CreatedApiKey = z.strictObject({
 });
 
 export const ApiKeyList = z.strictObject({ object: z.literal('list'), data: z.array(ApiKey) });
+
+// ---- memory ----
+
+export const Memory = z.strictObject({
+  id: z.string().meta({ examples: ['mem_0a1b2c3d4e5f60718293'] }),
+  object: z.literal('memory'),
+  fact: z.string().meta({ description: 'What the model learned, in the third person.', examples: ['The user is a nurse'] }),
+  user: z.string().nullable().meta({
+    description: 'The `user` of the requests it was learned from, or null for requests without one.',
+    examples: [null],
+  }),
+  createdAt: timestamp,
+});
+
+export const MemoryList = z.strictObject({
+  object: z.literal('list'),
+  enabled: z.boolean().meta({ description: 'Whether memory is on for the account (see Account.memory).', examples: [true] }),
+  data: z.array(Memory).meta({ description: 'Oldest first.' }),
+});
+
+export const DeletedMemory = z.strictObject({ id: z.string(), object: z.literal('memory'), deleted: z.literal(true) });
+
+export const DeletedMemories = z.strictObject({
+  object: z.literal('list'),
+  deleted: count.meta({ description: 'How many facts were deleted.' }),
+});
 
 // ---- machines ----
 
@@ -661,6 +692,14 @@ const OutputFile = z
   })
   .meta({ description: 'The reply as a file, when the request had output_file: with format auto, only when the last user message asked for one.' });
 
+const LearnedMemory = z
+  .looseObject({
+    learned: z.array(z.string()).meta({
+      description: 'New facts the last user message stated about its sender, such as `The user is a nurse`, which the cloud keeps. Empty when there are none.',
+    }),
+  })
+  .meta({ description: 'An n-dexed extension: what the model learned for memory. Only for requests with memory, from machines with a recent n-dexed.' });
+
 const WebSources = z
   .array(z.looseObject({ title: z.string().optional(), url: z.string() }))
   .meta({
@@ -677,7 +716,13 @@ export const ChatCompletion = z.looseObject({
   choices: z.array(
     z.looseObject({
       index: z.number().int(),
-      message: z.looseObject({ role: z.literal('assistant'), content: z.string(), file: OutputFile.optional(), sources: WebSources.optional() }),
+      message: z.looseObject({
+        role: z.literal('assistant'),
+        content: z.string(),
+        file: OutputFile.optional(),
+        sources: WebSources.optional(),
+        memory: LearnedMemory.optional(),
+      }),
       finish_reason: finishReason,
     }),
   ),
@@ -707,6 +752,7 @@ export const ChatCompletionChunk = z.looseObject({
               .meta({ description: 'The model is writing the file, whose text is not sent: how far it has got. About twice a second.' }),
             file: OutputFile.optional(),
             sources: WebSources.optional().meta({ description: 'The web pages the model read, in a chunk of their own after the first.' }),
+            memory: LearnedMemory.optional().meta({ description: 'What the model learned, in a chunk of its own before the last.' }),
           })
           .meta({
             description:
@@ -845,6 +891,28 @@ export const ChatCompletionRequest = z.looseObject({
       'An n-dexed extension: false answers without the web. Otherwise machines with a recent n-dexed, yours and those on the network, read the web for the model: ' +
       'the pages the last user message links to, or what a web search finds when the message asks about something current. ' +
       'The reply lists them in message.sources.',
+  }),
+  memory: z
+    .union([
+      z.literal(false),
+      z.looseObject({
+        facts: z.array(z.string()).max(100).meta({ description: 'Up to 100 facts, each up to 300 bytes.' }),
+        learn: z.boolean().optional().meta({ description: 'Ask the model what it learned, in message.memory.learned.' }),
+      }),
+    ])
+    .optional()
+    .meta({
+      description:
+        "An n-dexed extension. Without it, the request gets the account's memory: the facts the models learned in the account's earlier API chats, " +
+        "for the request's `user` if it names one. The machine puts them in the system prompt. After the reply, it asks the model which new lasting facts the last user message stated, " +
+        'such as a name, a job or how the user likes answers. They come back in message.memory.learned, and the cloud keeps them. ' +
+        'The question\'s tokens count, and are billed on the network. false leaves memory out of this request. An object sends your own facts, and the cloud keeps nothing from the request. ' +
+        'Facts go to the machine that answers, which may be another account\'s on the network. Machines with an older n-dexed ignore memory.',
+    }),
+  user: z.string().optional().meta({
+    description:
+      'Names the person an app talks to, as in the OpenAI API. Each user gets a memory of their own within the account, and requests without a user share the account\'s. At most 256 bytes.',
+    examples: ['user-1842'],
   }),
 });
 
@@ -1066,6 +1134,7 @@ export type ConversationMessageView = z.infer<typeof ConversationMessage>;
 export type AdminConversationView = z.infer<typeof AdminConversation>;
 export type AdminConversationMessageView = z.infer<typeof AdminConversationMessage>;
 export type ApiKeyView = z.infer<typeof ApiKey>;
+export type MemoryView = z.infer<typeof Memory>;
 export type CustomerView = z.infer<typeof Customer>;
 export type CustomerRouterView = z.infer<typeof CustomerRouter>;
 export type MachineView = z.infer<typeof Machine>;

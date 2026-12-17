@@ -275,6 +275,14 @@ describe('responses match the documentation', () => {
     check('POST /v1/chat/completions', await call('POST', '/v1/chat/completions', { token, body: { model: 'auto' } })); // the machine's 400
     check('POST /v1/chat/completions', await call('POST', '/v1/chat/completions', { token, body: [1] }));
 
+    // memory
+    await h.services.memories.remember(signup.body.account.id, 'alice', ['The user is a nurse', 'The user has a cat']);
+    const remembered = check('GET /v1/memories', await call('GET', '/v1/memories?user=alice', { token: apiKey }));
+    check('GET /v1/memories', await call('GET', '/v1/memories?all=maybe', { token }));
+    check('DELETE /v1/memories/{memoryId}', await call('DELETE', `/v1/memories/${remembered.body.data[0].id}`, { token: apiKey }));
+    check('DELETE /v1/memories/{memoryId}', await call('DELETE', `/v1/memories/${remembered.body.data[0].id}`, { token }));
+    check('DELETE /v1/memories', await call('DELETE', '/v1/memories?all=true', { token }));
+
     // playground
     const tried = check(
       'POST /v1/playground/chat/completions',
@@ -535,6 +543,8 @@ describe('responses match the documentation', () => {
       'PUT /v1/machines/{id}/models 404',
       'POST /v1/chat/completions 404',
       'POST /v1/chat/completions 400',
+      'GET /v1/memories 400',
+      'DELETE /v1/memories/{memoryId} 404',
       'POST /v1/playground/chat/completions 400',
       'POST /v1/playground/chat/completions 403',
       'POST /v1/playground/chat/completions 404',

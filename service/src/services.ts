@@ -8,6 +8,7 @@ import { SessionSigner } from './auth/sessions.js';
 import { BillingService } from './billing/service.js';
 import { AccountRepo } from './db/accounts.js';
 import { ApiKeyRepo } from './db/apiKeys.js';
+import { MemoryRepo } from './db/memories.js';
 import type { Db } from './db/client.js';
 import { ConversationRepo } from './db/conversations.js';
 import { type Customer, CustomerRepo } from './db/customers.js';
@@ -61,6 +62,7 @@ export interface Services {
   db: Db;
   accounts: AccountRepo;
   apiKeys: ApiKeyRepo;
+  memories: MemoryRepo;
   machines: MachineRepo;
   /** Private AI customers and their routers' reports. */
   customers: CustomerRepo;
@@ -158,6 +160,7 @@ export function createServices(
 ): Services {
   const accounts = new AccountRepo(db);
   const apiKeys = new ApiKeyRepo(db);
+  const memories = new MemoryRepo(db);
   const machines = new MachineRepo(db);
   const customers = new CustomerRepo(db);
   const usage = new UsageRepo(db, machines, config.usageRecordTtlDays);
@@ -238,6 +241,7 @@ export function createServices(
     db,
     accounts,
     apiKeys,
+    memories,
     machines,
     customers,
     usage,

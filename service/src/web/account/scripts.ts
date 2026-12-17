@@ -3219,9 +3219,10 @@ const API_KEYS = `
   clearOnInput([name]);
 
   async function load() {
-    const [k, a] = await Promise.all([
+    const [k, a, m] = await Promise.all([
       api("GET", "/v1/account/api-keys", undefined, token),
       api("GET", "/v1/account", undefined, token),
+      api("GET", "/v1/memories?all=true", undefined, token),
     ]);
     if (k.status === 401 || a.status === 401) return signOut();
     if (!k.ok || !k.body) {
@@ -3232,10 +3233,132 @@ const API_KEYS = `
       return;
     }
     keys = k.body.data;
-    if (a.ok && a.body) verified = a.body.emailVerified;
+    if (a.ok && a.body) {
+      verified = a.body.emailVerified;
+      memoryOn = a.body.memory !== false;
+    }
+    if (m.ok && m.body) {
+      memories = m.body.data;
+      $("memory-error").textContent = "";
+    } else {
+      $("memory-error").textContent = trouble(m, "Could not load what the models remember");
+    }
     loaded = true;
     render();
+    renderMemory();
   }
+
+  // ---- memory ----
+
+  const memoryStatus = $("memory-status");
+  const memorySwitch = $("memory-switch");
+  let memories = [];
+  let memoryOn = true;
+
+  function renderMemory() {
+    memorySwitch.setAttribute("aria-checked", String(memoryOn));
+    $("memory-count").textContent = memories.length === 1 ? "1 fact" : count(memories.length) + " facts";
+    $("no-memories").hidden = memories.length > 0;
+    $("forget-all").hidden = memories.length === 0;
+    // By user: requests without a user first, then each user's.
+    const users = [...new Set(memories.map((x) => x.user))].sort((a, b) => (a === null ? -1 : b === null ? 1 : a.localeCompare(b)));
+    $("memories").replaceChildren(
+      ...users.map((user) => {
+        const group = make("div");
+        const heading = make("h3", "", user === null ? "Requests without a user" : "User ");
+        if (user !== null) heading.append(make("code", "", user));
+        const wrap = make("div", "table-wrap");
+        const table = make("table");
+        const head = make("thead");
+        const hr = make("tr");
+        for (const [text, cls] of [["Fact", ""], ["Learned", "opt"], ["", ""]]) {
+          const th = make("th", cls);
+          th.scope = "col";
+          if (text) th.textContent = text;
+          else th.append(make("span", "sr", "Actions"));
+          hr.append(th);
+        }
+        head.append(hr);
+        const body = make("tbody");
+        body.append(...memories.filter((x) => x.user === user).reverse().map(memoryRow));
+        table.append(head, body);
+        wrap.append(table);
+        group.append(heading, wrap);
+        return group;
+      }),
+    );
+  }
+
+  function memoryRow(x) {
+    const tr = make("tr");
+    const fact = make("td", "", x.fact);
+    const learned = make("td", "opt");
+    learned.append(time(x.createdAt, ago(x.createdAt)));
+    const act = make("td", "act");
+    const forget = make("button", "secondary danger-text", "Forget");
+    forget.type = "button";
+    forget.setAttribute("aria-label", "Forget: " + x.fact);
+    forget.addEventListener("click", async () => {
+      if (forget.disabled) return;
+      busy(forget, "Forgetting…");
+      const r = await api("DELETE", "/v1/memories/" + encodeURIComponent(x.id), undefined, token);
+      if (r.status === 401) return signOut();
+      // Already gone, perhaps from another tab: the same outcome.
+      if (!r.ok && r.status !== 404) {
+        idle(forget);
+        $("memory-error").textContent = trouble(r, "Could not forget the fact");
+        return;
+      }
+      memories = memories.filter((y) => y.id !== x.id);
+      renderMemory();
+      memoryStatus.textContent = "Forgot it.";
+      $("memory-title").focus();
+    });
+    act.append(forget);
+    tr.append(fact, learned, act);
+    return tr;
+  }
+
+  memorySwitch.addEventListener("click", async () => {
+    if (memorySwitch.disabled) return;
+    const on = !memoryOn;
+    memorySwitch.disabled = true;
+    $("memory-error").textContent = "";
+    const r = await api("PATCH", "/v1/account", { memory: on }, token);
+    memorySwitch.disabled = false;
+    if (r.status === 401) return signOut();
+    if (!r.ok || !r.body) {
+      $("memory-error").textContent = trouble(r, on ? "Could not turn memory on" : "Could not turn memory off");
+      return;
+    }
+    memoryOn = r.body.memory !== false;
+    renderMemory();
+    memoryStatus.textContent = memoryOn ? "Memory is on." : "Memory is off.";
+  });
+
+  const askToForget = confirmer(
+    $("forget-dialog"),
+    { text: $("forget-text"), error: $("forget-error"), cancel: $("forget-cancel"), confirm: $("forget-confirm"), busyLabel: "Forgetting…" },
+    $("memory-title"),
+  );
+  $("forget-all").addEventListener("click", (event) => {
+    askToForget(
+      "The models forget all " + (memories.length === 1 ? "1 fact" : count(memories.length) + " facts") + " they learned, about everyone. This can't be undone.",
+      async () => {
+        const r = await api("DELETE", "/v1/memories?all=true", undefined, token);
+        if (r.status === 401) {
+          signOut();
+          return "";
+        }
+        if (!r.ok) return trouble(r, "Could not forget the facts");
+        memories = [];
+        renderMemory();
+        memoryStatus.textContent = "Forgot everything.";
+        return "";
+      },
+      event.currentTarget,
+    );
+  });
 
   const FULL = "Your account has as many keys as it can have. Revoke one to create another.";
 

@@ -1,11 +1,13 @@
 // Watches an OpenAI-style server-sent event stream as it passes through, to
-// pick up the usage figures. The proxy always asks the machine for them
+// pick up the usage figures, and what the model learned for memory
+// (proxy/memory.ts). The proxy always asks the machine for the usage
 // (stream_options.include_usage); if the client did not, the extra final
 // chunk, which has an empty "choices" array, is dropped, as clients that
 // did not ask may index choices[0].
 
 import { StringDecoder } from 'node:string_decoder';
 import { Transform, type TransformCallback } from 'node:stream';
+import { learnedIn } from './memory.js';
 
 export interface TokenUsage {
   promptTokens: number;
@@ -19,6 +21,8 @@ export class SseUsageTap extends Transform {
   /** Events that carried output (non-empty choices). Approximates tokens when usage is missing. */
   outputEvents = 0;
   sawError = false;
+  /** The facts in delta.memory.learned. */
+  learned: string[] = [];
   private buf = '';
   private readonly decoder = new StringDecoder('utf8');
 
@@ -68,6 +72,7 @@ export class SseUsageTap extends Transform {
     if (Array.isArray(obj.choices)) {
       if (obj.choices.length > 0) {
         if (hasText(obj.choices[0])) this.outputEvents++;
+        this.learned.push(...learnedIn(obj.choices, 'delta'));
       } else if (usage && this.dropUsageChunk) {
         return false;
       }
