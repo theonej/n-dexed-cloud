@@ -181,5 +181,5 @@ ${notes.map((s) => `<p style="margin:0 0 10px;color:#62656d;font-size:13px">${es
 </body>
 </html>
 `;
-  return { subject, text, html };
+  return { kind: 'daily_report', subject, text, html };
 }

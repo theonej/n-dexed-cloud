@@ -209,12 +209,12 @@ describe('the customers page', () => {
   it('sits under the Admin tab, which only administrators see', async () => {
     const html = await (await fetch(`${h.base}/customers`)).text();
     const nav = html.match(/<nav class="nav"[^>]*>(.*?)<\/nav>/s)![1];
-    expect(nav).toContain('<a href="/admin" aria-current="page">Admin</a>');
-    expect(nav).not.toContain('/customers');
+    expect(nav).toContain('<div class="drop"><button type="button" class="drop-button current"');
+    expect(nav).toContain('<a href="/customers" aria-current="page">Customers</a>');
     expect(html).toContain('<a href="/admin">Admin</a> page');
     const adminPage = await (await fetch(`${h.base}/admin`)).text();
     expect(adminPage).toContain('<a href="/customers">Customers</a> page');
     const account = await (await fetch(`${h.base}/account`)).text();
-    expect(account).toContain('<a href="/admin" hidden>Admin</a>');
+    expect(account).toContain('<div class="drop" hidden><button type="button" class="drop-button"');
   });
 });

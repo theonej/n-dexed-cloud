@@ -16,6 +16,8 @@
 //   Email link token     TOKEN#<sha256>        TOKEN                      (verify an email, reset a password)
 //   Site stats/day       STATS                 DAY#<yyyy-mm-dd>           (page views, sign-ups: db/stats.ts)
 //   Stats start, report  STATS                 SINCE, REPORT#<yyyy-mm-dd>
+//   Email sent           ACCOUNT#<id>          SENT#<ISO time>#<emailId>  EMAILS / <ISO time>#<emailId> (db/emails.ts)
+//   Email sent, no acct  EMAILS                SENT#<ISO time>#<emailId>  EMAILS / <ISO time>#<emailId>
 //   Customer             CUSTOMER#<id>         CUSTOMER                   CUSTOMERS / CUSTOMER#<created>#<id>
 //   Customer's router    CUSTOMER#<id>         ROUTER#<routerId>
 //   Customer peak/day    CUSTOMER#<id>         REPORT#D#<yyyy-mm-dd>      (most machines reported that day)
@@ -24,8 +26,8 @@
 // Customers are companies that run the n-dexed router (private AI): see
 // db/customers.ts.
 //
-// GSI1 lists an account's machines and API keys, all customers, and the
-// accounts that have set up payouts (payees). GSI2 is
+// GSI1 lists an account's machines and API keys, all customers, the emails
+// sent, and the accounts that have set up payouts (payees). GSI2 is
 // sparse (only enabled machines carry it) and keys-only: it finds machines
 // whose health check is due.
 // "expiresAt" is the TTL attribute (epoch seconds).

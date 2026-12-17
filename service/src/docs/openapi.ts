@@ -42,7 +42,8 @@ import { CREDIT_MAX_USD, CREDIT_MIN_USD, CheckoutInput } from '../billing/servic
 import { BTCPAY_INVOICE_MINUTES } from '../billing/btcpay.js';
 import { STRIPE_CHECKOUT_MINUTES } from '../billing/stripe.js';
 import { MAX_ROUTERS_PER_CUSTOMER } from '../db/customers.js';
-import { AdminMachinesQuery, CUSTOMER_DAYS, CreateCustomerInput, NOTES_MAX_LENGTH, UpdateCustomerInput } from '../routes/admin.js';
+import { EMAIL_LOG_DAYS } from '../db/emails.js';
+import { AdminEmailsQuery, AdminMachinesQuery, CUSTOMER_DAYS, CreateCustomerInput, NOTES_MAX_LENGTH, UpdateCustomerInput } from '../routes/admin.js';
 import { PaymentsQuery } from '../routes/billing.js';
 import { CONTACTS_PER_HOUR_PER_IP, ContactInput } from '../routes/contact.js';
 import { DownloadFileQuery, DownloadLinkQuery } from '../routes/downloads.js';
@@ -162,6 +163,8 @@ const RESPONSE_SCHEMAS = {
   AdminMachineList: S.AdminMachineList,
   AdminUser: S.AdminUser,
   AdminUserList: S.AdminUserList,
+  AdminEmail: S.AdminEmail,
+  AdminEmailList: S.AdminEmailList,
 } satisfies Record<string, z.ZodType>;
 
 // ---- operations ----
@@ -1553,6 +1556,24 @@ export function buildOperations(config: Config): Operation[] {
       auth: 'session',
       responses: {
         '200': { description: 'The accounts.', schema: S.AdminUserList },
+        '401': unauthenticated,
+        '403': error('An API key was sent, or the account is not an administrator of this service (`admin_only`).'),
+      },
+    },
+    {
+      method: 'get',
+      path: '/v1/admin/emails',
+      operationId: 'listEmails',
+      tag: 'Admin',
+      summary: 'Emails sent',
+      description:
+        'The emails the service sent, or failed to send, newest first: what each was, its address, the account it was about and whether the mail service accepted it. ' +
+        `Never the message itself, whose links sign people in. Each is kept for ${EMAIL_LOG_DAYS} days, and deleting an account deletes its emails. For the [emails page](/emails).`,
+      auth: 'session',
+      query: queryParams(AdminEmailsQuery, { days: `The emails of the last this many days, 1 to ${EMAIL_LOG_DAYS}.` }),
+      responses: {
+        '200': { description: 'The emails.', schema: S.AdminEmailList },
+        '400': invalid,
         '401': unauthenticated,
         '403': error('An API key was sent, or the account is not an administrator of this service (`admin_only`).'),
       },

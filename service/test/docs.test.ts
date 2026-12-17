@@ -402,6 +402,11 @@ describe('responses match the documentation', () => {
     expect(everyone.body.data.map((u: { email: string }) => u.email)).toContain(ADMIN);
     check('GET /v1/admin/users', await call('GET', '/v1/admin/users', { token })); // not an administrator
     check('GET /v1/admin/users', await call('GET', '/v1/admin/users'));
+    const sent = check('GET /v1/admin/emails', await call('GET', '/v1/admin/emails?days=90', { token: admin.token }));
+    expect(sent.body.data.map((e: { kind: string }) => e.kind)).toContain('verify_email');
+    check('GET /v1/admin/emails', await call('GET', '/v1/admin/emails?days=91', { token: admin.token }));
+    check('GET /v1/admin/emails', await call('GET', '/v1/admin/emails', { token })); // not an administrator
+    check('GET /v1/admin/emails', await call('GET', '/v1/admin/emails'));
 
     // private AI: an admin adds a customer, whose router reports its machines and downloads with the license key
     check('GET /v1/admin/customers', await call('GET', '/v1/admin/customers', { token })); // 403: not an admin
@@ -514,6 +519,9 @@ describe('responses match the documentation', () => {
       'GET /v1/admin/machines 403',
       'GET /v1/admin/users 401',
       'GET /v1/admin/users 403',
+      'GET /v1/admin/emails 400',
+      'GET /v1/admin/emails 401',
+      'GET /v1/admin/emails 403',
       'GET /v1/admin/customers 403',
       'POST /v1/admin/customers 400',
       'GET /v1/admin/customers/{id} 404',

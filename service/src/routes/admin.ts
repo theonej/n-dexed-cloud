@@ -1,17 +1,19 @@
 // For the people who run the service: every machine enrolled in the network,
-// whoever owns it; every account that has signed up; and the companies that
+// whoever owns it; every account that has signed up; the emails sent; and the
+// companies that
 // run private AI with the n-dexed router, their license keys, and the
 // machines their routers report (db/customers.ts). Only a session (never an
 // API key) of an account whose verified address is one of ADMIN_EMAILS gets
-// in; anyone else gets 403. /admin, /users and /customers are the pages for
-// people.
+// in; anyone else gets 403. /admin, /users, /emails and /customers are the
+// pages for people.
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Config } from '../config.js';
 import type { Account } from '../db/accounts.js';
 import { type Customer, type CustomerRouter, counts } from '../db/customers.js';
-import type { AdminUserListView, CustomerRouterView, CustomerView } from '../docs/schemas.js';
+import { EMAIL_LIST_MAX, EMAIL_LOG_DAYS } from '../db/emails.js';
+import type { AdminEmailListView, AdminUserListView, CustomerRouterView, CustomerView } from '../docs/schemas.js';
 import { forbidden, notFound, parse, unauthorized } from '../errors.js';
 import { machineView } from '../machines/service.js';
 import type { Services } from '../services.js';
@@ -19,6 +21,10 @@ import { dayPeriod } from '../util.js';
 
 export const AdminMachinesQuery = z.object({
   includeRemoved: z.enum(['true', 'false']).default('false'),
+});
+
+export const AdminEmailsQuery = z.object({
+  days: z.coerce.number().int().min(1).max(EMAIL_LOG_DAYS).default(30),
 });
 
 /** Longest name of a customer. (routes/account.ts imports this module, so its limits are not used here.) */
@@ -153,6 +159,32 @@ export function adminRoutes(app: FastifyInstance, s: Services) {
         machines: owned.get(a.accountId)?.machines ?? 0,
         onlineMachines: owned.get(a.accountId)?.online ?? 0,
         createdAt: a.createdAt,
+      })),
+    };
+  });
+
+  // The emails sent in the last `days` days, newest first. The record began
+  // when it was added, and keeps each email EMAIL_LOG_DAYS days.
+  app.get('/v1/admin/emails', session, async (req): Promise<AdminEmailListView> => {
+    const account = admin(req);
+    const q = parse(AdminEmailsQuery, req.query);
+    const since = new Date(Date.now() - q.days * 86_400_000).toISOString();
+    const { emails, more } = await s.emails.listSince(since, EMAIL_LIST_MAX);
+    req.log.info({ accountId: account.accountId, days: q.days, emails: emails.length }, 'admin listed the emails sent');
+    return {
+      object: 'list',
+      days: q.days,
+      since,
+      truncated: more,
+      data: emails.map((e) => ({
+        id: e.emailId,
+        object: 'email',
+        kind: e.kind,
+        to: e.to,
+        accountId: e.accountId ?? null,
+        status: e.status,
+        error: e.error ?? null,
+        sentAt: e.sentAt,
       })),
     };
   });

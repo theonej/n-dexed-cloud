@@ -220,6 +220,49 @@ select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px
   white-space: nowrap;
 }
 .logout:hover { color: var(--text); border-color: var(--faint); }
+/*
+ * The Admin tab: a button like the tabs, opening a menu of the administrators'
+ * pages. The menu hangs from the bar (the script places it below the button),
+ * so tabs that scroll sideways on narrow screens never cut it off.
+ */
+.drop { display: flex; }
+.drop-button {
+  display: inline-flex;
+  gap: 0.15rem;
+  align-items: center;
+  justify-content: center;
+  padding: 0.5rem 0.4rem 0.5rem 0.6rem;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  transition: background-color 0.12s, color 0.12s;
+}
+.drop-button .icon { width: 14px; height: 14px; transition: transform 0.12s; }
+.drop-button[aria-expanded="true"] .icon { transform: rotate(180deg); }
+.drop-button:hover, .drop-button[aria-expanded="true"] { color: var(--text); background: var(--code); }
+.drop-button.current { color: var(--accent); background: color-mix(in srgb, var(--accent) 11%, transparent); }
+.drop-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.drop-menu {
+  position: absolute;
+  z-index: 11;
+  display: grid;
+  gap: 0.1rem;
+  min-width: 11rem;
+  padding: 0.35rem;
+  background: var(--field);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.12);
+}
+.nav .drop-menu a { display: block; flex: none; padding: 0.5rem 0.75rem; font-size: 14px; text-align: left; }
+@media (prefers-color-scheme: dark) {
+  .drop-menu { box-shadow: 0 12px 32px rgb(0 0 0 / 0.45); }
+}
 .signed + main { padding-top: 3.5rem; }
 .signed + main.wide { padding-top: 2.75rem; }
 
@@ -520,6 +563,7 @@ td .finish { margin-left: 0.35rem; font-size: 13px; white-space: nowrap; }
 /* The admin page: every machine, in a table that can be searched, filtered and sorted. */
 .refresh { display: flex; gap: 0.75rem; align-items: center; }
 .refresh .secondary { padding: 0.3rem 0.75rem; font-size: 13px; }
+.refresh select { flex: none; padding: 0.3rem 1.8rem 0.3rem 0.6rem; background-position: right 0.6rem center; font-size: 13px; }
 .tiles.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .filters { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; margin: 0 0 1rem; }
 .filters .field { gap: 0.3rem; }
@@ -565,7 +609,8 @@ code.cell-sub { padding: 0; background: none; font-size: 11.5px; word-break: bre
 
 /* With the Admin tab there are eight tabs: a little tighter, so they fit beside Log out. Narrower, they get a row of their own. */
 @media (min-width: 921px) {
-  .nav:has(a[href="/admin"]:not([hidden])) a { padding-left: 0.45rem; padding-right: 0.45rem; }
+  .nav:has(.drop:not([hidden])) > a { padding-left: 0.45rem; padding-right: 0.45rem; }
+  .nav:has(.drop:not([hidden])) .drop-button { padding-left: 0.45rem; padding-right: 0.3rem; }
 }
 @media (max-width: 760px) {
   .playground { grid-template-columns: minmax(0, 1fr); }
@@ -577,6 +622,8 @@ code.cell-sub { padding: 0; background: none; font-size: 11.5px; word-break: bre
   .masthead { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "brand out" "nav nav"; gap: 0.55rem 1rem; padding: 0.7rem 1.5rem 0.55rem; }
   .nav { margin: 0 -0.25rem; overflow-x: auto; scrollbar-width: none; }
   .nav a { flex: 1 0 auto; padding: 0.5rem; text-align: center; }
+  .drop { flex: 1 0 auto; }
+  .drop-button { flex: 1 0 auto; padding: 0.5rem 0.35rem 0.5rem 0.5rem; }
 }
 @media (max-width: 640px) {
   .masthead { padding: 0.7rem 1rem 0.55rem; }
@@ -590,6 +637,7 @@ code.cell-sub { padding: 0; background: none; font-size: 11.5px; word-break: bre
 /* Phones: tighter tabs, so more of the seven fit on one row; the rest scroll. */
 @media (max-width: 420px) {
   .nav a { padding: 0.4rem 0.3rem; font-size: 13px; }
+  .drop-button { padding: 0.4rem 0.2rem 0.4rem 0.3rem; font-size: 13px; }
 }
 @media (max-width: 480px) {
   main { padding-top: 3rem; }
@@ -609,6 +657,7 @@ code.cell-sub { padding: 0; background: none; font-size: 11.5px; word-break: bre
 /* The narrowest phones: tighter still, and tighter tables. Below 360px wide the tabs scroll. */
 @media (max-width: 380px) {
   .nav a { padding: 0.4rem 0.25rem; font-size: 12.5px; }
+  .drop-button { padding: 0.4rem 0.15rem 0.4rem 0.25rem; font-size: 12.5px; }
   th, td { padding-left: 0.4rem; padding-right: 0.4rem; }
   th .prefix { white-space: normal; word-break: break-all; }
 }

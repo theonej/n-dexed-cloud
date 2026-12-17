@@ -277,18 +277,26 @@ describe('what the pages rely on from the API', () => {
 });
 
 describe('the machines and API keys pages', () => {
-  const SIGNED_IN = ['account', 'chat', 'machines', 'playground', 'api-keys', 'earnings', 'billing', 'admin'] as const;
+  const TABS = ['account', 'chat', 'machines', 'playground', 'api-keys', 'earnings', 'billing'] as const;
+  const ADMIN_PAGES = ['admin', 'users', 'emails', 'customers'] as const;
+  const SIGNED_IN = [...TABS, ...ADMIN_PAGES] as const;
 
   it('link the signed-in pages to one another, each marking itself, in a bar with the mark and Log out', () => {
     for (const page of SIGNED_IN) {
       const bar = html[page].match(/<header class="top signed">[\s\S]*?<\/header>/)?.[0] ?? '';
       const nav = bar.match(/<nav class="nav" aria-label="Your account">[\s\S]*?<\/nav>/)?.[0] ?? '';
-      expect([...nav.matchAll(/href="\/([\w-]+)"/g)].map((m) => m[1]), page).toEqual([...SIGNED_IN]);
+      // The tabs, then the Admin tab's menu of the administrators' pages.
+      expect([...nav.matchAll(/href="\/([\w-]+)"/g)].map((m) => m[1]), page).toEqual([...TABS, ...ADMIN_PAGES]);
       expect(nav, page).toContain(`<a href="/${page}" aria-current="page">`);
       expect(nav.match(/aria-current/g), page).toHaveLength(1);
-      // The Admin tab is hidden until the script knows an administrator is signed in, except on its own page.
-      expect(nav, page).toContain(page === 'admin' ? '<a href="/admin" aria-current="page">Admin</a>' : '<a href="/admin" hidden>Admin</a>');
-      expect(nav.match(/ hidden/g) ?? [], page).toHaveLength(page === 'admin' ? 0 : 1);
+      const admin = (ADMIN_PAGES as readonly string[]).includes(page);
+      // The Admin tab is a button opening a closed menu. It is hidden until the script knows an
+      // administrator is signed in, except on the administrators' pages, where it is marked.
+      expect(nav, page).toContain(
+        `<div class="drop"${admin ? '' : ' hidden'}><button type="button" class="drop-button${admin ? ' current' : ''}" aria-expanded="false" aria-controls="admin-menu">Admin<svg`,
+      );
+      expect(nav, page).toMatch(/<div class="drop-menu" id="admin-menu" hidden><a href="\/admin"[^>]*>All machines<\/a><a href="\/users"[^>]*>Users<\/a><a href="\/emails"[^>]*>Emails<\/a><a href="\/customers"[^>]*>Customers<\/a><\/div><\/div><\/nav>$/);
+      expect(nav.match(/ hidden/g) ?? [], page).toHaveLength(admin ? 1 : 2);
       // The mark leads to the website; Log out comes after the tabs.
       expect(bar, page).toMatch(/^<header class="top signed"><div class="masthead"><a class="brand" href="\/"><svg class="mark"/);
       expect(bar.indexOf('id="logout"'), page).toBeGreaterThan(bar.indexOf('</nav>'));
