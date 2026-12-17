@@ -20,6 +20,8 @@
 //   reportHourUtc   the hour (UTC, 0-23) after which the previous day's report is sent (default 13)
 //   adminEmails     addresses, separated by commas, of the accounts that administer the service:
 //                   signed in with one, verified, the /admin page lists every machine (default none)
+//   salesEmailTo    the one address that messages from the contact form on /private-ai go to
+//                   (default: the service's, sales@n-dexed.com)
 //   certificateArn  an existing ACM certificate for HTTPS, instead of the one domainName creates
 //   binariesBucket  S3 bucket of n-dexed binaries that people download, laid out as
 //                   n-dexed's scripts/publish.sh uploads them (default n-dexed-binaries;
@@ -93,6 +95,7 @@ new ServiceStack(app, `${prefix}Service`, {
     hourUtc: ctx('reportHourUtc') === undefined ? undefined : num('reportHourUtc', 13),
   },
   adminEmails: (ctx('adminEmails') ?? '').split(','),
+  salesEmailTo: ctx('salesEmailTo'),
   binaries: binariesBucket === 'none' ? undefined : { bucket: binariesBucket, region: ctx('binariesRegion') },
   payments: { secretName: ctx('paymentsSecretName'), btcpayUrl: ctx('btcpayUrl'), btcpayStoreId: ctx('btcpayStoreId') },
   payouts: {

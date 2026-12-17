@@ -258,6 +258,7 @@ The sender's domain must be verified in SES. While the SES account is in the san
 | `reportEmailTo` | none | Addresses, separated by commas, that get the daily report of page views and sign-ups. Without it, no report is sent. |
 | `reportHourUtc` | 13 | The hour (UTC, 0–23) after which the previous day's report is sent. |
 | `adminEmails` | none | Addresses, separated by commas, of the accounts that administer the service: signed in with one, once it is verified, `/admin` lists every machine, `/users` every account, `/emails` the emails sent, and `/customers` manages private AI customers. Without it, nobody can open them. |
+| `salesEmailTo` | sales@n-dexed.com | The one address that messages from the contact form on `/private-ai` go to (`SALES_EMAIL_TO`). |
 | `certificateArn` | none | An existing ACM certificate for HTTPS, instead of the one `domainName` creates. Without either, the API is plain HTTP (testing only). |
 | `binariesBucket` | `n-dexed-binaries` | The S3 bucket of n-dexed binaries offered for download. The task may only list it and read from it. `none` turns downloads off. |
 | `binariesRegion` | the stack's region | Region of that bucket. |
@@ -309,6 +310,7 @@ The workflow stores no AWS keys. Its deploy job swaps a GitHub OIDC token for an
 | `DOMAIN_NAME` | recommended | As `domainName`: HTTPS and the DNS record. The deploy warns without it (or `CERTIFICATE_ARN`). |
 | `SITE_DOMAIN_NAME`, `HOSTED_ZONE_NAME`, `CERTIFICATE_ARN`, `PUBLIC_URL`, `SES_REGION`, `SES_CONFIGURATION_SET`, `REPORT_EMAIL_TO`, `REPORT_HOUR_UTC`, `BINARIES_BUCKET`, `BINARIES_REGION`, `PAYMENTS_SECRET_NAME`, `BTCPAY_URL`, `BTCPAY_STORE_ID`, `PAYOUTS_ENABLED`, `PAYOUT_DAY`, `PAYOUT_MINIMUM_USD`, `PAYOUT_HOLD_DAYS`, `NAT_GATEWAYS`, `MIN_TASKS`, `MAX_TASKS`, `STACK_PREFIX` | optional | As the context options above. |
 | `ADMIN_EMAILS` (a secret, not a variable) | optional | As the `adminEmails` context. Set it as an environment secret of `production`: run logs show variables' values, and a public repository's logs are public, while secrets are masked. |
+| `SALES_EMAIL_TO` (a secret, not a variable) | optional | As the `salesEmailTo` context, and kept out of the logs for the same reason. |
 | `DEPLOY_RUNNER` | `ubuntu-24.04` | Runner for the deploy job. An x64 runner builds the arm64 image under emulation, which is slower; `ubuntu-24.04-arm` builds natively, if the repository can use it. |
 
 If a required variable is missing, the deploy stops with an error that names it. Actions are pinned to commit SHAs, with the version in a comment beside each.

@@ -58,6 +58,7 @@ jobs:
       # A secret, not a variable: this repository is public, and so are its
       # run logs, which show variables' values but mask secrets.
       ADMIN_EMAILS: ${{ secrets.ADMIN_EMAILS }}
+      SALES_EMAIL_TO: ${{ secrets.SALES_EMAIL_TO }}
       BINARIES_BUCKET: ${{ vars.BINARIES_BUCKET }}
       BINARIES_REGION: ${{ vars.BINARIES_REGION }}
       PAYMENTS_SECRET_NAME: ${{ vars.PAYMENTS_SECRET_NAME }}
@@ -132,6 +133,7 @@ jobs:
           context reportEmailTo "$REPORT_EMAIL_TO"
           context reportHourUtc "$REPORT_HOUR_UTC"
           context adminEmails "$ADMIN_EMAILS"
+          context salesEmailTo "$SALES_EMAIL_TO"
           context binariesBucket "$BINARIES_BUCKET"
           context binariesRegion "$BINARIES_REGION"
           context paymentsSecretName "$PAYMENTS_SECRET_NAME"
